@@ -25,9 +25,14 @@ export function mayWrite({ settings, store, kind, tenant }) {
   if (store && settings.pausedStores.includes(store)) return { allowed: false, reason: `${store} is paused` };
   if (kind === 'xero') {
     if (!tenant?.expected || !tenant?.actual) return { allowed: false, reason: 'the Xero organisation was not verified' };
+    // A blank never matches a blank: an organisation with no id, legal name or ABN on record is not verified.
+    const text = (v) => String(v ?? '').trim().toLowerCase();
+    const abn = (v) => String(v ?? '').replace(/\D/g, '');
+    const known = [tenant.expected, tenant.actual].every((t) => text(t.tenantId) && text(t.legalName) && abn(t.abn).length === 11);
+    if (!known) return { allowed: false, reason: 'the Xero organisation has no ABN or legal name on record, so it was not verified' };
     const same = tenant.expected.tenantId === tenant.actual.tenantId &&
-      String(tenant.expected.legalName).trim().toLowerCase() === String(tenant.actual.legalName).trim().toLowerCase() &&
-      String(tenant.expected.abn).replace(/\s/g, '') === String(tenant.actual.abn).replace(/\s/g, '');
+      text(tenant.expected.legalName) === text(tenant.actual.legalName) &&
+      abn(tenant.expected.abn) === abn(tenant.actual.abn);
     if (!same) return { allowed: false, reason: `this Xero organisation is not ${store}'s` };
   }
   return { allowed: true, reason: 'ok' };

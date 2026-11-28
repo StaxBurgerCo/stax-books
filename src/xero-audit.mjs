@@ -187,19 +187,26 @@ export function compareCharts(a, b) {
   return { same, differences };
 }
 
-/** Every coded line from bills, sales invoices, spend and receive money, and manual journals, in one shape. */
-export function documentLines({ invoices = [], moneyInAndOut = [], manualJournals = [] }) {
+/**
+ * Every coded line from bills, sales invoices, credit notes, spend and receive money, and manual journals, in one shape.
+ * `netCents` is the amount as written on the document. `debitCents` is what the line does to the account:
+ * positive adds to a cost (or takes from income), negative adds to income (or takes from a cost).
+ */
+export function documentLines({ invoices = [], moneyInAndOut = [], manualJournals = [], creditNotes = [] }) {
   const out = [];
-  const push = (source, doc, id, number, lines, amountTypes) => {
+  // `side` is +1 when the document debits its lines (bills, spend money, journals as written) and -1 when it credits them (sales, receive money).
+  const push = (source, doc, id, number, lines, amountTypes, sign = 1, side = 1) => {
     for (const line of lines ?? []) {
       if (!line.AccountCode) continue;
-      const amount = cents(line.LineAmount), tax = cents(line.TaxAmount);
+      const amount = sign * cents(line.LineAmount), tax = sign * cents(line.TaxAmount);
       out.push({ source, id, number: number ?? null, date: day(doc.DateString ?? doc.Date), contact: doc.Contact?.Name ?? null, accountCode: String(line.AccountCode), taxType: line.TaxType ?? null,
-        netCents: amountTypes === 'Inclusive' ? amount - tax : amount, taxCents: tax, description: line.Description ?? '' });
+        netCents: amountTypes === 'Inclusive' ? amount - tax : amount, taxCents: tax, debitCents: side * (amountTypes === 'Inclusive' ? amount - tax : amount), description: line.Description ?? '' });
     }
   };
-  for (const d of invoices) if (!['VOIDED', 'DELETED'].includes(d.Status)) push(d.Type === 'ACCPAY' ? 'bill' : 'sales invoice', d, d.InvoiceID, d.InvoiceNumber, d.LineItems, d.LineAmountTypes);
-  for (const d of moneyInAndOut) if (d.Status !== 'DELETED' && d.Status !== 'VOIDED') push(String(d.Type).startsWith('SPEND') ? 'spend money' : 'receive money', d, d.BankTransactionID, d.Reference, d.LineItems, d.LineAmountTypes);
+  for (const d of invoices) if (['AUTHORISED', 'PAID'].includes(d.Status)) push(d.Type === 'ACCPAY' ? 'bill' : 'sales invoice', d, d.InvoiceID, d.InvoiceNumber, d.LineItems, d.LineAmountTypes, 1, d.Type === 'ACCPAY' ? 1 : -1);
+  for (const d of moneyInAndOut) if (d.Status === 'AUTHORISED') push(String(d.Type).startsWith('SPEND') ? 'spend money' : 'receive money', d, d.BankTransactionID, d.Reference, d.LineItems, d.LineAmountTypes, 1, String(d.Type).startsWith('SPEND') ? 1 : -1);
+  // A credit note takes away from what the bill or sale put on the account, so its lines are negative.
+  for (const d of creditNotes) if (['AUTHORISED', 'PAID'].includes(d.Status)) push(d.Type === 'ACCPAYCREDIT' ? 'supplier credit note' : 'customer credit note', d, d.CreditNoteID, d.CreditNoteNumber, d.LineItems, d.LineAmountTypes, -1, d.Type === 'ACCPAYCREDIT' ? 1 : -1);
   for (const d of manualJournals) if (d.Status === 'POSTED') push('manual journal', d, d.ManualJournalID, d.Narration, d.JournalLines, d.LineAmountTypes);
   return out;
 }

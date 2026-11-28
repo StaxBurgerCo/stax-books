@@ -84,7 +84,7 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
     const connections = await call('GET', CONNECTIONS_URL, { tenant: false });
     const linked = (connections ?? []).some((c) => c.tenantId === tenantId);
     const org = (await get('accounting', 'Organisation'))?.Organisations?.[0];
-    return { tenantId: linked ? tenantId : null, legalName: org?.LegalName ?? null, abn: org?.TaxNumber ?? null, name: org?.Name ?? null, isDemo: Boolean(org?.IsDemoCompany) };
+    return { tenantId: linked ? tenantId : null, legalName: org?.LegalName ?? null, abn: org?.TaxNumber || org?.RegistrationNumber || null, name: org?.Name ?? null, isDemo: Boolean(org?.IsDemoCompany) };
   }
 
   async function write({ action, api, method = 'POST', path, body, detail }) {
@@ -122,10 +122,14 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
       return out;
     },
     trialBalance: async ({ date }) => { const body = await get('accounting', 'Reports/TrialBalance', { date }); return { rows: trialBalanceRows(body) }; },
-    /** Bills and sales invoices with their lines, from a date ('YYYY-MM-DD'). Voided and deleted ones are left out. */
-    invoices: ({ from, modifiedSince } = {}) => pages('accounting', 'Invoices', 'Invoices', { where: from ? `Date>=${xeroDate(from)}` : undefined, Statuses: 'DRAFT,SUBMITTED,AUTHORISED,PAID' }, { modifiedSince }),
+    /** Approved and paid bills and sales invoices with their lines, from a date ('YYYY-MM-DD'). Drafts are left out: they are not in the books yet. */
+    invoices: ({ from, modifiedSince } = {}) => pages('accounting', 'Invoices', 'Invoices', { where: from ? `Date>=${xeroDate(from)}` : undefined, Statuses: 'AUTHORISED,PAID' }, { modifiedSince }),
     /** Spend and receive money with their lines, from a date. */
     moneyInAndOut: ({ from, modifiedSince } = {}) => pages('accounting', 'BankTransactions', 'BankTransactions', { where: from ? `Date>=${xeroDate(from)}` : undefined }, { modifiedSince }),
+    /** Supplier and customer credit notes with their lines, from a date. Voided and deleted ones are left out by documentLines. */
+    creditNotes: ({ from, modifiedSince } = {}) => pages('accounting', 'CreditNotes', 'CreditNotes', { where: from ? `Date>=${xeroDate(from)}` : undefined }, { modifiedSince }),
+    /** Every contact (suppliers and customers), for their default accounts and tax codes. */
+    contacts: () => pages('accounting', 'Contacts', 'Contacts'),
     manualJournals: ({ from, modifiedSince } = {}) => pages('accounting', 'ManualJournals', 'ManualJournals', { where: from ? `Date>=${xeroDate(from)}` : undefined }, { modifiedSince }),
     /** Everything Xero holds that has not been matched to a bank statement line. */
     unreconciled: async () => ({
@@ -137,6 +141,12 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
     bankTransactions: ({ modifiedSince } = {}) => pages('accounting', 'BankTransactions', 'BankTransactions', {}, { modifiedSince }),
     payRuns: () => pages('payroll', 'PayRuns', 'PayRuns'),
     payRun: async (id) => (await get('payroll', `PayRuns/${encodeURIComponent(id)}`))?.PayRuns?.[0] ?? null,
+    // Look-only payroll reads for the pay run checks, super and leave (src/payroll-run.mjs).
+    payslip: async (id) => (await get('payroll', `Payslip/${encodeURIComponent(id)}`))?.Payslip ?? null,
+    payrollEmployees: () => pages('payroll', 'Employees', 'Employees'),
+    payrollEmployee: async (id) => (await get('payroll', `Employees/${encodeURIComponent(id)}`))?.Employees?.[0] ?? null,
+    payItems: async () => (await get('payroll', 'PayItems'))?.PayItems ?? {},
+    payrollSettings: async () => (await get('payroll', 'Settings'))?.Settings ?? {},
     /** Post a draft pay run. Only after checkPayRun passes. Goes through the guard like every write. */
     postPayRun: (id, detail = {}) => write({ action: 'post-pay-run', api: 'payroll', path: `PayRuns/${encodeURIComponent(id)}`, body: [{ PayRunStatus: 'POSTED' }], detail: { payRunId: id, ...detail } }),
     write,

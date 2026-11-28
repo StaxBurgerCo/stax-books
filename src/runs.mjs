@@ -10,6 +10,7 @@ import { workforceBooksLoader } from './workforce-feed.mjs';
 import { fetchCloseFeed } from './kitchen-feed.mjs';
 import { createCloseStore } from './close-store.mjs';
 import { addDays, pullCloses } from './nightly-close.mjs';
+import { payrollJobFromEnv } from './payroll-run.mjs';
 
 const SITES = ['prospect', 'grove'];
 const adelaideToday = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Adelaide' }).format(new Date(ms));
@@ -24,7 +25,7 @@ const wholeCents = (value, fallback) => (Number.isInteger(Number(value)) && Numb
  *   audit, settings  the audit log and the Books settings (mode, paused)
  * @returns {{ invoices, closes, start(): () => void, status(): Array<{ name, state: 'running'|'waiting'|'failed', detail }> }}
  */
-export function createRuns({ env = process.env, mail = null, payees = null, audit, settings, fetcher = fetch, now = () => Date.now() }) {
+export function createRuns({ env = process.env, mail = null, xero = null, payees = null, audit, settings, fetcher = fetch, now = () => Date.now() }) {
   const dataDir = env.BOOKS_DATA_DIR ?? './private';
   const last = { feedError: null, closes: null, closesError: null };
 
@@ -61,8 +62,12 @@ export function createRuns({ env = process.env, mail = null, payees = null, audi
     },
   };
 
+  // Payroll: checks the draft pay run against Workforce, tracks super and leave. Posting stays off unless
+  // BOOKS_PAYRUN_POST says otherwise, and even then goes through the write guard. See docs/payroll.md.
+  const payroll = payrollJobFromEnv({ env, xeroLink: xero, audit, settings, fetcher, now });
+
   return {
-    invoices, closes,
+    invoices, closes, payroll,
     /** Starts both on their timers. Returns a function that stops them. */
     start({ invoiceMinutes = 15, closeHours = 3 } = {}) {
       const stops = [];
@@ -73,6 +78,8 @@ export function createRuns({ env = process.env, mail = null, payees = null, audi
         closes.runOnce();
         stops.push(() => clearInterval(timer));
       }
+      const stopPayroll = payroll.start({ everyMinutes: 30 });
+      if (typeof stopPayroll === 'function') stops.push(stopPayroll);
       return () => stops.forEach((stop) => stop());
     },
     /** One line per job for the Connections page. */
@@ -94,6 +101,7 @@ export function createRuns({ env = process.env, mail = null, payees = null, audi
       return [
         { name: 'Supplier invoices', every: 'Every 15 minutes', state: invoiceLine[0], detail: invoiceLine[1], at: run?.at ?? null },
         { name: 'Nightly till closes', every: 'Every 3 hours', state: closeLine[0], detail: closeLine[1], at: last.closes?.at ?? null },
+        payroll.status(),
       ];
     },
   };

@@ -76,12 +76,13 @@ test('xero link: a real organisation is refused until it is allowed, and must be
   await assert.rejects(right.link.finish({ state: right.link.start('grove').state, code: 'c' }), /already connected as prospect/);
 });
 
-test('xero link: two organisations approved at once must be chosen between; an old connection is not picked up by mistake', async () => {
+test('xero link: with two organisations ticked the demo company is taken while only it is allowed; an old connection is not picked up by mistake', async () => {
   const connections = [{ tenantId: DEMO, tenantType: 'ORGANISATION', tenantName: 'Demo Company (AU)', authEventId: 'event-1' }, { tenantId: REAL, tenantType: 'ORGANISATION', tenantName: 'Old one', authEventId: 'event-0' }];
   const one = setUp(fakeIdentity({ connections }));
   assert.equal((await one.link.finish({ state: one.link.start('grove').state, code: 'c' })).tenantId, DEMO);
   const both = setUp(fakeIdentity({ connections: connections.map((c) => ({ ...c, authEventId: 'event-1' })) }));
-  await assert.rejects(both.link.finish({ state: both.link.start('grove').state, code: 'c' }), (e) => e.choices.length === 2);
+  // Both ticked at once (Xero ticks every organisation already connected): while only the demo company is allowed, it is the one taken.
+  assert.equal((await both.link.finish({ state: both.link.start('grove').state, code: 'c' })).tenantId, DEMO);
 });
 
 test('xero link: the sign-in is renewed once when it is about to run out, and the new one is saved', async () => {
@@ -120,6 +121,12 @@ test('xero: a read-only link sends nothing but GET', async () => {
   assert.match(r.reason, /read-only/);
   assert.equal(rows.at(-1).action, 'would:post-pay-run');
   assert.ok(calls.every((m) => m === 'GET'));
+});
+
+test('xero: the ABN is read from the registration number when Xero leaves the tax number blank', async () => {
+  const fetcher = async (url) => Response.json(new URL(url).pathname === '/connections' ? [{ tenantId: DEMO }] : { Organisations: [{ LegalName: 'EXAMPLE BURGERS PTY LTD', TaxNumber: '', RegistrationNumber: '11222333444' }] });
+  const xero = createXero({ store: 'prospect', tenantId: DEMO, getAccessToken: async () => 't', settings: loadSettings({}), audit: { record: () => ({ seq: 1 }) }, fetcher });
+  assert.equal((await xero.identify()).abn, '11222333444');
 });
 
 test('xero: months, dates and report figures are read exactly', () => {
@@ -170,9 +177,12 @@ test('audit: coding mistakes are found with exact counts and totals', () => {
     bill(11, 'Void Co', [line('429', 999, 'INPUT', 99.9)], { Status: 'VOIDED' }),
   ];
   const moneyInAndOut = [{ Type: 'RECEIVE', BankTransactionID: 't1', Status: 'AUTHORISED', DateString: '2026-10-06T00:00:00', LineAmountTypes: 'Exclusive', Contact: { Name: 'Till' }, LineItems: [line('200', 500, 'EXEMPTOUTPUT', 0)] }];
-  const lines = documentLines({ invoices, moneyInAndOut });
-  assert.equal(lines.length, 13);
+  const creditNotes = [{ Type: 'ACCPAYCREDIT', CreditNoteID: 'c1', CreditNoteNumber: 'CN-1', Status: 'AUTHORISED', DateString: '2026-10-08T00:00:00', LineAmountTypes: 'Inclusive', Contact: { Name: 'Gas Co' }, LineItems: [line('469', 22, 'INPUT', 2)] }, { Type: 'ACCPAYCREDIT', CreditNoteID: 'c2', Status: 'VOIDED', LineItems: [line('469', 5, 'INPUT', 0.5)] }];
+  const lines = documentLines({ invoices, moneyInAndOut, creditNotes });
+  assert.equal(lines.length, 14);
+  assert.deepEqual([lines.find((l) => l.id === 'c1').source, lines.find((l) => l.id === 'c1').netCents, lines.find((l) => l.id === 'c1').taxCents], ['supplier credit note', -2000, -200]);
   assert.equal(lines.find((l) => l.id === 'b9').netCents, 10000);
+  assert.deepEqual(['b9', 't1', 'c1'].map((id) => lines.find((l) => l.id === id).debitCents), [10000, -50000, -2000]); // a bill adds to a cost, money received adds to income, a supplier credit takes from the cost
   const r = auditCoding({ accounts: chart, lines });
   const by = Object.fromEntries(r.findings.map((f) => [f.code, f]));
   assert.deepEqual(by['coded-to-missing-account'].items.map((i) => [i.account, i.lines, i.netCents]), [['499 Old Account', 1, 1000], ['999', 1, 500]]);
@@ -237,6 +247,7 @@ test('audit: the whole run reads both stores with GET only, reports what Xero wo
       if (path === 'Invoices') return Response.json({ Invoices: [bill(7, 'Temp Staff Co', [line('477', 200, 'INPUT', 20)])] });
       if (path === 'BankTransactions') return Response.json({ BankTransactions: u.searchParams.get('where')?.includes('IsReconciled') ? [{ Type: 'SPEND', Total: 12, DateString: '2026-11-01T00:00:00', BankAccount: { AccountID: 'id-090' } }] : [] });
       if (path === 'ManualJournals') return refuseJournals ? new Response('', { status: 401, headers: { 'www-authenticate': 'Bearer error="insufficient_scope"' } }) : Response.json({ ManualJournals: [] });
+      if (path === 'CreditNotes') return Response.json({ CreditNotes: [{ Type: 'ACCPAYCREDIT', CreditNoteID: 'c1', CreditNoteNumber: 'CN-1', Status: 'PAID', DateString: '2026-10-07T00:00:00', LineAmountTypes: 'Exclusive', Contact: { Name: 'Temp Staff Co' }, LineItems: [line('469', 30, 'INPUT', 3)] }] });
       if (path === 'Payments') return Response.json({ Payments: [] });
       if (path === 'BankTransfers') return Response.json({ BankTransfers: [] });
       return new Response('', { status: 404 });

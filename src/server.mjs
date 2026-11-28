@@ -20,6 +20,8 @@ import { createMailbox, storeMailboxes } from './mailbox.mjs';
 import { openPayees } from './payees.mjs';
 import { createRuns } from './runs.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
+import { payrollSnapshot } from './payroll-run.mjs';
+import { samplePayroll } from '../fixtures/payroll-sample.mjs';
 
 const webDir = fileURLToPath(new URL('../web/', import.meta.url));
 const STORE_NAME = { prospect: 'Prospect', grove: 'Golden Grove' };
@@ -36,7 +38,9 @@ export function createConnections({ env = process.env, fetcher = fetch, now = ()
     mkdirSync(dataDir, { recursive: true });
     const settings = xeroSettings({ ...env, ...(publicUrl && !env.BOOKS_XERO_REDIRECT_URI ? { BOOKS_XERO_REDIRECT_URI: `${publicUrl}/xero/callback` } : {}) });
     if (settings.clientId && settings.clientSecret) {
-      xero = createXeroLink({ settings, tokens: openTokenStore({ path: env.BOOKS_XERO_DB ?? `${dataDir}/xero.sqlite`, key }), demoOnly: env.BOOKS_XERO_ALLOW_REAL !== 'yes', fetcher, now });
+      // Which organisation each store must be, as read from Xero and set in the host's settings. A real connection to any other is refused.
+      const expected = Object.fromEntries([['prospect', 'PROSPECT'], ['grove', 'GROVE']].map(([store, K]) => [store, env[`BOOKS_XERO_${K}_LEGAL_NAME`] && env[`BOOKS_XERO_${K}_ABN`] ? { legalName: env[`BOOKS_XERO_${K}_LEGAL_NAME`], abn: env[`BOOKS_XERO_${K}_ABN`] } : null]).filter(([, v]) => v));
+      xero = createXeroLink({ settings, expected, tokens: openTokenStore({ path: env.BOOKS_XERO_DB ?? `${dataDir}/xero.sqlite`, key }), demoOnly: env.BOOKS_XERO_ALLOW_REAL !== 'yes', fetcher, now });
     }
     const config = { tenantId: (env.BOOKS_MAIL_TENANT_ID ?? '').trim(), clientId: (env.BOOKS_MAIL_CLIENT_ID ?? '').trim(), clientSecret: (env.BOOKS_MAIL_CLIENT_SECRET ?? '').trim(), redirectUri: `${publicUrl || 'http://localhost'}/mail/callback` };
     const boxes = storeMailboxes(env);
@@ -63,7 +67,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   // The confirmed payee list needs the key (it is encrypted) and a real sign-in (the password is asked again).
   const payees = env.BOOKS_KEY && access.state === 'ready' ? openPayees({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payees.sealed`, key: env.BOOKS_KEY }) : null;
   // The jobs Books runs by itself. They exist only on the hosted service with a sign-in, and start only when asked to.
-  if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, payees, audit, settings, fetcher, now });
+  if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, xero, payees, audit, settings, fetcher, now });
   const stopRuns = startRuns && runs ? runs.start() : null;
   const addressOf = (req) => String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? 'unknown').split(',')[0].trim();
 
@@ -124,7 +128,11 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       if (req.method === 'POST' && path === '/logout') return sameSite(req) ? redirect(res, 'login', { 'set-cookie': access.signOut() }) : send(res, 403, { error: 'Not allowed.' });
 
       if (get && path === '/') return send(res, 200, await readFile(`${webDir}dashboard.html`, 'utf8'), 'text/html; charset=utf-8');
-      if (get && path === '/api/dashboard') return send(res, 200, { ...buildSnapshot(await loadBooks(), settings), signedIn: access.state === 'ready' });
+      if (get && path === '/api/dashboard') {
+        // Payroll is drawn from the made-up sample too, until the dashboard moves to the real links.
+        const snapshot = buildSnapshot(await loadBooks(), settings);
+        return send(res, 200, { ...snapshot, payroll: payrollSnapshot(samplePayroll(snapshot.asOf), { today: snapshot.asOf }), signedIn: access.state === 'ready' });
+      }
       if (req.method === 'POST' && path === '/api/pause') {
         // Without a sign-in (a laptop, sample numbers) the switch only works in test mode.
         if (!sameSite(req) || (access.state !== 'ready' && settings.mode !== 'test')) return send(res, 403, { error: 'Not allowed.' });

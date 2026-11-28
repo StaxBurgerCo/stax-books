@@ -30,6 +30,15 @@ services:
       # Encrypts the saved Xero and mailbox sign-ins and signs the owner session. Render makes it once.
       - key: BOOKS_KEY
         generateValue: true
+      # The Xero organisation each store must be (public company details, read from Xero 29 Nov 2026).
+      - key: BOOKS_XERO_PROSPECT_LEGAL_NAME
+        value: STAX (ADELAIDE) PTY LTD
+      - key: BOOKS_XERO_PROSPECT_ABN
+        value: "84641268297"
+      - key: BOOKS_XERO_GROVE_LEGAL_NAME
+        value: STAX GG PTY LTD
+      - key: BOOKS_XERO_GROVE_ABN
+        value: "54641238128"
       # The owner's password, 12 or more characters. Until it is set every page is shut.
       # (BOOKS_OWNER_PASSWORD_HASH from `node scripts/hash-password.mjs` works instead.)
       - key: BOOKS_OWNER_PASSWORD

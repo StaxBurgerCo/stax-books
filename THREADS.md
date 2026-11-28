@@ -17,8 +17,10 @@ The code lives in the private GitHub repo `StaxBurgerCo/stax-books` (since 29 No
 | Lightspeed nightly close | Feed Lightspeed nightly close to Books | Kitchen PR 6; `src/{lightspeed-close,kitchen-feed,close-store,nightly-close}.mjs`, `scripts/pull-closes.mjs`, `tests/nightly-close.test.mjs`, `docs/lightspeed-reconciliations.md` |
 | One set of profit and loss lines for both stores | Unify the Xero accounts across both stores | `src/chart-of-accounts.mjs`, `tests/chart-of-accounts.test.mjs`, `docs/chart-of-accounts.md` |
 | Supplier invoices, one mailbox per store (`BOOKS_MAIL_PROSPECT`, `BOOKS_MAIL_GROVE`) | Read supplier invoices from accounts inbox | `src/mailbox*.mjs`, `src/invoice-reader*.mjs`, `scripts/read-invoice.mjs`, `tests/invoices.test.mjs`, `docs/accounts-mailbox.md`; output fits `checkInvoice(invoice, …)` in `src/invoice-checks.mjs` |
+| Payroll: pay run checks against Workforce, posting, super, leave, award rates | Automate pay runs and super in Books | `src/{xero-payroll,payroll-feed,payroll-match,payroll-run,super-tracker,leave-owed,award-rates}.mjs`, `scripts/payroll.mjs`, `tests/payroll.test.mjs`, `fixtures/payroll-sample.mjs`, `docs/payroll.md`; Workforce side `server/books-payroll-feed.mjs` |
 
 ## How the pieces meet
 - Invoice reader → `checkInvoice` → `planPaymentRun` → `buildAba`.
 - `pullCloses` (morning run) → close store → `nightlyReport` (uses `checkNightlyClose` and `reconcileTakings`) → `weekResult` → `buildSnapshot` → dashboard. Shown on the dashboard as the nightly till count.
 - `createXero` reads feed `loadBooks` in `src/server.mjs` (today it returns `fixtures/sample.mjs`); writes only via `xero.write` / `guardedWrite`.
+- Workforce pay week feed + Xero draft pay run → `checkDraftPayRun` (which also runs `checkPayRun`) → `xero.postPayRun` → `trackSuper`; `payrollSnapshot` gives the dashboard its payroll block and `payrollJobFromEnv` the job. See `docs/payroll.md`.
