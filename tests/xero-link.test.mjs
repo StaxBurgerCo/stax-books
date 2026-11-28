@@ -98,6 +98,13 @@ test('xero link: the sign-in is renewed once when it is about to run out, and th
   assert.match(fake.calls.at(-1).body, /refresh_token=refresh-1/);
   await assert.rejects(link.accessToken('grove'), /not connected/);
 
+  // A connect link lasts 10 minutes unless a longer life is asked for.
+  const short = link.start('grove').state; const long = link.start('grove', { minutes: 600 }).state;
+  tick(11 * 60_000);
+  await assert.rejects(link.finish({ state: short, code: 'c' }), /ran out/);
+  assert.equal((await link.finish({ state: long, code: 'c' })).store, 'grove');
+  assert.throws(() => link.start('grove', { minutes: 5000 }), /between 1 minute and a day/);
+
   const dead = fakeIdentity({ tokenStatus: 400, tokenError: 'invalid_grant' });
   const again = createXeroLink({ settings: xeroSettings(env), tokens, fetcher: dead.fetcher, now: () => 1_900_000_000_000 });
   await assert.rejects(again.accessToken('prospect'), /Connect Xero again/);
