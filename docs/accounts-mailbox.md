@@ -177,3 +177,13 @@ Books holds for that supplier. It is never entered as a bill.
 
 "Paid" comes from the core thread (`paid` on a known invoice). Until payments run through Books, nothing is
 marked paid, so a statement can only show invoices that are missing or differ.
+
+## Not paying twice (audit, 29 Nov 2026)
+
+- The very same file (same fingerprint) arriving again, re-sent or in the other store's mailbox, is not read again.
+  It is kept as a `copy` that points at the first read.
+- An email whose read keeps failing no longer blocks its mailbox or gets retried every 15 minutes for ever. The
+  first two failures stop the mailbox, as an outage would. From the third it is stepped over and waits longer each
+  time (up to 6 hours). It is given up on, as unreadable for the owner, only with proof the trouble is that email:
+  the reader worked on another file in the same run, or it has failed for a whole day. A set-up fault (the key, a
+  rejected request) is never held against an email.

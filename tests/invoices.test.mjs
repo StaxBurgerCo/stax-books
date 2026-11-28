@@ -5,7 +5,7 @@ import { createMailbox, memoryTokens, checkScopes, attachmentKind, storeMailboxe
 import { cleanRead, createInvoiceReader, SCHEMA, ReaderError } from '../src/invoice-reader.mjs';
 import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, prepareInvoice, catalogueFor, kilosPerUnit } from '../src/invoice-reader-match.mjs';
 import { fromWorkforce } from '../src/invoice-reader-workforce.mjs';
-import { checkReading, checkStatement, processMessage, readInbox, memorySeen, rememberPrices, subjectSaysNotAnInvoice, subjectSaysStatement } from '../src/mailbox-invoices.mjs';
+import { checkReading, checkStatement, processMessage, readInbox, memorySeen, memoryStrikes, rememberPrices, subjectSaysNotAnInvoice, subjectSaysStatement } from '../src/mailbox-invoices.mjs';
 import { STATEMENT_SCHEMA, cleanStatement, reconcileStatement } from '../src/invoice-reader-statement.mjs';
 import { openAudit } from '../src/audit.mjs';
 import { fetchWorkforceFeed, feedToBooks, workforceBooksLoader } from '../src/workforce-feed.mjs';
@@ -673,7 +673,7 @@ test('two mailboxes: the mailbox decides the store, and an invoice made out to t
 
   const box = (store, address, id) => createMailbox({ mailbox: address, store, config: { tenantId: 't', clientId: 'c' },
     tokens: memoryTokens({ refreshToken: 'r', accessToken: 'a', expires: Date.now() + 3600000, scope: 'Mail.Read' }),
-    fetcher: fakeGraph({ pages: [{ value: [graphMessage(id)] }], attachments: { [id]: [pdf()] } }).fetcher });
+    fetcher: fakeGraph({ pages: [{ value: [graphMessage(id)] }], attachments: { [id]: [{ ...pdf(), contentBytes: id === 'p1' ? 'JVBERi0=' : 'JVBERi1=' }] } }).fetcher });
   const reader = { read: async ({ email: e }) => cleanRead(e.subject === 'Invoice' ? greensRaw({ customer_account: null, deliver_to: null, invoice_number: `SG-${reads += 1}`,
     lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '2', unit: 'CTN', unit_price: '32.00', line_total: '64.00' }], subtotal: '64.00', total: '64.00' }) : {}) };
   let reads = 0;
@@ -686,6 +686,51 @@ test('inbox: the same invoice attached twice is caught as a copy', async () => {
   const results = await processMessage({ message: email(), files: [{ name: 'a.pdf', type: 'application/pdf', data: 'AAAA' }, { name: 'b.pdf', type: 'application/pdf', data: 'BBBB' }], reader, books: books() });
   assert.equal(results[0].bill.status, 'ready');
   assert.ok(results[1].check.issues.some((i) => i.code === 'duplicate'));
+});
+
+test('saving credits: the very same file arriving again is not read twice, here or in the other store', async () => {
+  let reads = 0;
+  const reader = { read: async () => { reads += 1; return cleanRead(greensRaw()); } };
+  const same = { name: 'SG-1001.pdf', type: 'application/pdf', data: 'AAAA' };
+  const b = books();
+  await processMessage({ message: email({ mailbox: 'prospect.accounts@stax.example' }), files: [same], reader, books: b });
+  const again = await processMessage({ message: email({ id: 'm2', internetMessageId: '<m2@x.example>', mailbox: 'gg.accounts@stax.example', store: 'grove' }), files: [{ ...same, name: 'copy.pdf' }], reader, books: b });
+  assert.deepEqual([reads, again[0].kind, again[0].copyOf.number, again[0].decision.action], [1, 'copy', 'SG-1001', 'file']);
+  assert.match(again[0].summary, /already read.*prospect\.accounts/);
+  // The fingerprints come back from the kept results after a restart.
+  const store = openInvoiceStore();
+  store.save({ kind: 'invoice', message: { id: 'a', mailbox: 'p', receivedAt: '2026-11-24T05:10:00Z' }, file: { name: 'a.pdf', sha256: 'f'.repeat(64) }, invoice: { number: 'SG-9' } });
+  store.save({ kind: 'copy', notRead: true, message: { id: 'b' }, file: { name: 'b.pdf', sha256: 'e'.repeat(64) } });
+  assert.deepEqual([...store.known().readFiles], [['f'.repeat(64), { kind: 'invoice', number: 'SG-9', at: '2026-11-24T05:10:00Z', mailbox: 'p' }]]);
+});
+
+test('inbox: an email that keeps failing is stepped over, waits longer each time, and is given up on only with proof it is the email', async () => {
+  let clock = Date.parse('2026-11-30T00:00:00Z'), fail = new Set(['bad']), tries = 0;
+  const now = () => clock;
+  const box = { mailbox: 'prospect.accounts@stax.example', store: 'prospect',
+    listMessages: async () => ['bad', 'good'].map((id) => ({ id, internetMessageId: `<${id}@x.example>`, receivedAt: '2026-11-29T00:00:00Z', from: 'accounts@samplegreens.example', subject: 'Invoice', text: '', hasAttachments: true })),
+    attachments: async (id) => ({ files: [{ name: `${id}.pdf`, type: 'application/pdf', data: id === 'bad' ? 'AAAA' : 'BBBB' }] }) };
+  const reader = { enabled: true, read: async ({ files }) => { if (files[0].data === 'AAAA' && fail.has('bad')) { tries += 1; throw new ReaderError('unavailable', 'The invoice reader did not answer.'); } return cleanRead(greensRaw()); } };
+  const strikes = memoryStrikes(), seen = memorySeen();
+  const go = () => readInbox({ mailbox: box, reader, books: books(), seen, strikes, now });
+  // First two failures look like an outage: the mailbox stops and the good email waits.
+  let out = await go();
+  assert.deepEqual([out.read, tries, Boolean(out.stopped)], [0, 1, true]);
+  out = await go(); // straight away again: inside the wait, the bad email is not tried and no longer blocks
+  assert.deepEqual([out.read, tries, out.results[0].kind], [1, 1, 'invoice']);
+  clock += 16 * 60000; await go(); assert.equal(tries, 2);
+  clock += 31 * 60000; out = await go();
+  // Third failure, and nothing else was read in this run to prove the reader works: still not written off.
+  assert.deepEqual([tries, out.results.length, seen.has('prospect.accounts@stax.example|<bad@x.example>')], [3, 0, false]);
+  clock += 30 * 60000; await go(); assert.equal(tries, 3); // waiting an hour now
+  // A day after the first failure it goes to the owner as unreadable and is never tried again.
+  clock += 24 * 3600000; out = await go();
+  assert.deepEqual([tries, out.results[0].kind, out.results[0].gaveUp, out.results[0].decision.action], [4, 'unreadable', true, 'ask-owner']);
+  await go(); assert.equal(tries, 4);
+  // A set-up fault (the key is refused) is never held against an email.
+  const s2 = memoryStrikes();
+  await readInbox({ mailbox: box, reader: { read: async () => { throw new ReaderError('key', 'The Anthropic key was not accepted.'); } }, books: books(), seen: memorySeen(), strikes: s2, now });
+  assert.equal(s2.get('prospect.accounts@stax.example|<bad@x.example>'), null);
 });
 
 test('workforce: bank details and "confirmed" only ever come from the Books payee list', () => {

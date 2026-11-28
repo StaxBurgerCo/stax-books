@@ -136,6 +136,14 @@ export async function processMessage({ message, files = [], reader, books }) {
   const ask = async (how) => { try { return await how(); } catch (error) { if (error instanceof ReaderError && error.code === 'refused') return null; throw error; } };
   for (const f of skip ? [] : files) {
     const file = { name: f.name, sha256: sha(f.data) };
+    // The very same file again (sent to both stores, or re-sent) is not paid for twice: it points at the first read.
+    const first = (books.readFiles ??= new Map()).get(file.sha256);
+    if (first) {
+      results.push({ kind: 'copy', message: brief(message), file, copyOf: first, flags: [], forOwner: false, freezeSupplier: false, notRead: true,
+        summary: `The same file was already read${first.at ? ` on ${String(first.at).slice(0, 10)}` : ''}${first.number ? ` (${first.number})` : ''}${first.mailbox && first.mailbox !== (message.mailbox ?? null) ? ` in ${first.mailbox}` : ''}. Not read again.` });
+      continue;
+    }
+    const remember = (r) => { books.readFiles.set(file.sha256, { kind: r.kind, number: r.invoice?.number ?? null, at: message.receivedAt ?? null, mailbox: message.mailbox ?? null }); return r; };
     // A statement gets the short statement reading. Whichever reading goes first, a document that turns out to be
     // the other kind is read again the right way: that costs a second read, and it is rare.
     let statement = saysStatement ? await ask(() => readStatement(reader, { files: [f], email: cover })) : undefined;
@@ -144,9 +152,9 @@ export async function processMessage({ message, files = [], reader, books }) {
     if (reading?.readable && reading.documentType === 'statement') { statement = await ask(() => readStatement(reader, { files: [f], email: cover })); reading = null; }
     if (!reading) {
       if (statement === null) statement = { readable: false, unclear: [], problems: 'The file could not be read.', mentionsBankChange: false, entries: [] };
-      results.push(statement.readable && statement.documentType !== 'statement'
+      results.push(remember(statement.readable && statement.documentType !== 'statement'
         ? { kind: 'not-an-invoice', documentType: statement.documentType, message: brief(message), file, ...(statement.usage ? { usage: statement.usage } : {}), issuer: { name: statement.supplierName, abn: statement.supplierAbn }, flags: [], forOwner: false, freezeSupplier: false, summary: NOT_INVOICES[statement.documentType] ?? NOT_INVOICES.other }
-        : checkStatement({ statement, message, file, books }));
+        : checkStatement({ statement, message, file, books })));
       continue;
     }
     const result = checkReading({ reading, message, file, books });
@@ -156,7 +164,7 @@ export async function processMessage({ message, files = [], reader, books }) {
       rememberPrices(books.lastPrices ??= {}, result);
       if (result.order && result.bill?.status === 'ready') (books.usedOrderIds ??= new Set()).add(result.order.id);
     }
-    results.push(result);
+    results.push(remember(result));
   }
   const noticed = results.some((r) => r.flags?.some((f) => f.code === 'bank-change-notice'));
   if (!noticed && mentionsBankChange(emailText)) {
@@ -177,6 +185,16 @@ export function memorySeen(initial = []) {
   return { has: (id) => set.has(id), add: (id) => { set.add(id); }, all: () => [...set] };
 }
 
+/** How many times an email has failed to be read, and when. The service swaps in a kept store. */
+export function memoryStrikes() {
+  const map = new Map();
+  return { get: (key) => map.get(key) ?? null, clear: (key) => { map.delete(key); },
+    add: (key, at) => { const had = map.get(key); map.set(key, { count: (had?.count ?? 0) + 1, firstAt: had?.firstAt ?? at, lastAt: at }); return map.get(key); } };
+}
+const STRIKES = 3, GIVE_UP_AFTER_MS = 24 * 3600000, WAIT_MS = 15 * 60000, MAX_WAIT_MS = 6 * 3600000;
+// A fault in how Books is set up (no key, a request the reader rejects) is never held against an email.
+const setUpFault = (error) => error instanceof ReaderError && ['key', 'request', 'off'].includes(error.code);
+
 /**
  * Read everything new in each store's inbox once.
  * @param {object} input { mailboxes: [mailbox with .store], reader, books, seen, audit, settings, since, keep, limit }
@@ -186,9 +204,10 @@ export function memorySeen(initial = []) {
  *          run must start from, so the rest are not skipped.
  * @returns {Promise<{ results: Array, read: number, stopped: string|null, more: string|null }>}
  */
-export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since, keep = null, limit = 1000 }) {
+export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since, keep = null, limit = 1000, strikes = memoryStrikes(), now = () => Date.now() }) {
   const results = [];
-  let read = 0, stopped = null, more = null;
+  let read = 0, stopped = null, more = null, readerWorked = false, waiting = 0;
+  const suspects = [];
   for (const box of mailboxes ?? [mailbox]) {
     let messages;
     try {
@@ -207,19 +226,42 @@ export async function readInbox({ mailboxes, mailbox, reader, books, seen = memo
       const message = { ...listed, mailbox: box.mailbox, store: box.store ?? null };
       const key = `${box.mailbox}|${message.internetMessageId ?? message.id}`;
       if (seen.has(key)) continue;
+      // An email that keeps failing waits longer each time (15 minutes, 30, an hour, up to 6 hours), and does not hold up the emails behind it.
+      const struck = strikes.get(key);
+      if (struck && now() - Date.parse(struck.lastAt) < Math.min(MAX_WAIT_MS, WAIT_MS * 2 ** (struck.count - 1)) - 60000) { waiting += 1; if (struck.count >= STRIKES) suspects.push({ key, message, box, struck }); continue; }
       try {
         const { files } = message.hasAttachments ? await box.attachments(message.id) : { files: [] };
         const found = await processMessage({ message, files, reader, books });
         if (keep) await keep({ key, found, message }); else seen.add(key);
+        strikes.clear(key);
+        if (found.some((r) => r.file && !r.notRead)) readerWorked = true;
         results.push(...found); read += 1;
         audit?.record({ store: box.store ?? undefined, action: 'read:accounts-email', mode: settings.mode, detail: { message: brief(message), found: found.map((r) => ({ kind: r.kind, supplier: r.supplier?.name ?? null, number: r.invoice?.number ?? null, summary: r.summary, held: r.bill?.heldFor ?? [] })) } });
       } catch (error) {
-        // An outage is not a verdict on the invoice: stop this mailbox, leave the email unseen and pick it up on the next run.
+        // An outage is not a verdict on the invoice: leave the email unseen and pick it up on a later run.
         stopped = String(error?.message ?? error);
         audit?.record({ store: box.store ?? undefined, action: 'failed:read-accounts-email', mode: settings.mode, detail: { message: brief(message), error: stopped } });
-        break;
+        if (setUpFault(error)) break;
+        const strike = strikes.add(key, new Date(now()).toISOString());
+        // The first failures stop this mailbox, as an outage would. An email that has failed three times is stepped over instead.
+        if (strike.count < STRIKES) break;
+        suspects.push({ key, message, box, struck: strike, error: stopped });
       }
     }
   }
-  return { results, read, stopped, more };
+  // Giving up on an email is a verdict, so it needs proof the trouble is that email and not an outage: the reader
+  // worked on another file in this same run, or the email has been failing for a whole day. It then goes to the owner.
+  for (const { key, message, box, struck, error } of suspects) {
+    if (!(readerWorked || now() - Date.parse(struck.firstAt) >= GIVE_UP_AFTER_MS)) continue;
+    const gaveUp = { kind: 'unreadable', message: brief(message), file: null, flags: [], forOwner: true, freezeSupplier: false, gaveUp: true,
+      summary: `This email could not be read after ${struck.count} tries${error ? ` (${error})` : ''}. Open the original email.` };
+    gaveUp.decision = decide(gaveUp, { register: books.register ?? [], knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {} });
+    try {
+      if (keep) await keep({ key, found: [gaveUp], message }); else seen.add(key);
+      strikes.clear(key); results.push(gaveUp); read += 1; if (!error) waiting -= 1;
+      audit?.record({ store: box.store ?? undefined, action: 'gave-up:accounts-email', mode: settings.mode, detail: { message: brief(message), tries: struck.count } });
+    } catch { /* kept for the next run */ }
+  }
+  // `waiting` is how many emails are sitting out a wait: the caller must keep looking back far enough to meet them again.
+  return { results, read, stopped, more, waiting };
 }
