@@ -155,7 +155,9 @@ export function createInvoiceReader({ apiKey = process.env.ANTHROPIC_API_KEY ?? 
           body: JSON.stringify({ model, max_tokens: 16000,
             // If the model declines a file, Anthropic re-runs the request on its default fallback model.
             fallbacks: 'default',
-            output_config: { effort: 'high', format: { type: 'json_schema', schema: SCHEMA } },
+            // Copying figures off a page is not hard thinking, and thinking is most of what a read costs. Every figure is
+            // checked afterwards (lines must add up to the total, anything inexact is held), so medium is enough.
+            output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
             system: SYSTEM, messages: [{ role: 'user', content: [...blocks, { type: 'text', text: cover }] }] }) });
       } catch { throw new ReaderError('unavailable', 'The invoice reader did not answer.'); }
       if (response.status === 401 || response.status === 403) throw new ReaderError('key', 'The Anthropic key was not accepted.');
@@ -178,7 +180,9 @@ export function createInvoiceReader({ apiKey = process.env.ANTHROPIC_API_KEY ?? 
       const answer = (message.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('');
       let raw;
       try { raw = JSON.parse(answer); } catch { return unreadable('The reader gave an answer that could not be used.'); }
-      return cleanRead(raw);
+      // What the read cost, in tokens, so the spend per invoice can be seen and tuned. No content.
+      const u = message.usage ?? {};
+      return { ...cleanRead(raw), usage: { inputTokens: Number(u.input_tokens ?? 0) + Number(u.cache_read_input_tokens ?? 0) + Number(u.cache_creation_input_tokens ?? 0), outputTokens: Number(u.output_tokens ?? 0), model: String(message.model ?? model) } };
     },
   };
 }

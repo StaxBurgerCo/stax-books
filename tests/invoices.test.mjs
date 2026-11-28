@@ -5,7 +5,7 @@ import { createMailbox, memoryTokens, checkScopes, attachmentKind, storeMailboxe
 import { cleanRead, createInvoiceReader, SCHEMA, ReaderError } from '../src/invoice-reader.mjs';
 import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, prepareInvoice, catalogueFor, kilosPerUnit } from '../src/invoice-reader-match.mjs';
 import { fromWorkforce } from '../src/invoice-reader-workforce.mjs';
-import { checkReading, processMessage, readInbox, memorySeen, rememberPrices } from '../src/mailbox-invoices.mjs';
+import { checkReading, processMessage, readInbox, memorySeen, rememberPrices, subjectSaysNotAnInvoice } from '../src/mailbox-invoices.mjs';
 import { openAudit } from '../src/audit.mjs';
 import { fetchWorkforceFeed, feedToBooks, workforceBooksLoader } from '../src/workforce-feed.mjs';
 import { openInvoiceStore, createInvoiceRun } from '../src/mailbox-run.mjs';
@@ -373,6 +373,28 @@ test('scheduled run: verdicts from the rejected first run are forgotten so those
   assert.equal(store.seen.has('prospect.accounts@stax.example|<b@x.example>'), true);
   assert.equal(store.list().length, 1);
   assert.equal(store.forgetRejectedReads(), 0);
+});
+
+test('saving credits: an email whose subject says it is not an invoice is not sent to the reader', async () => {
+  for (const s of ['Statement from Sample Packs for Stax', '[Sample Linen] Customer 139830 Statement - October 2026', 'Sales Order Confirmation : SO1352502', 'Sample Greens - Delivery notification', 'Account Summary for 0001428834', 'Outstanding Account/s - Stax Prospect']) assert.equal(subjectSaysNotAnInvoice(s), true, s);
+  for (const s of ['Invoice F62014678 - FRI 27/11 - Sample Wholesalers', 'Sample Greens Invoice(s)', 'Your Sample Gas Invoice or Statement is here', 'Sample Pest Invoice - 90 days Overdue', '0390432137 - TAX INVOICE', 'From Sample Food Co', '']) assert.equal(subjectSaysNotAnInvoice(s), false, s);
+  let reads = 0;
+  const reader = { enabled: true, read: async () => { reads += 1; return cleanRead(greensRaw()); } };
+  const file = { name: 's.pdf', type: 'application/pdf', data: 'JVBERi0=' };
+  const skipped = await processMessage({ message: email({ subject: 'Statement from Sample Greens' }), files: [file], reader, books: books() });
+  assert.deepEqual([reads, skipped[0].kind, skipped[0].notRead], [0, 'not-an-invoice', true]);
+  // A bank notice in the email text is still caught without reading the attachment.
+  const notice = await processMessage({ message: email({ subject: 'Statement', text: 'Our bank details have changed.' }), files: [file], reader, books: books() });
+  assert.deepEqual([reads, notice.map((r) => r.kind)], [0, ['not-an-invoice', 'bank-notice']]);
+  await processMessage({ message: email({ subject: 'Invoice SG-1001' }), files: [file], reader, books: books() });
+  assert.equal(reads, 1);
+});
+
+test('saving credits: each read records the tokens it used', async () => {
+  const fetcher = async () => ({ ok: true, status: 200, json: async () => ({ model: 'claude-opus-5-5', stop_reason: 'end_turn', usage: { input_tokens: 4100, output_tokens: 900 }, content: [{ type: 'text', text: JSON.stringify(greensRaw()) }] }) });
+  const r = await createInvoiceReader({ apiKey: 'k', fetcher }).read({ files: [{ name: 'a.pdf', type: 'application/pdf', data: 'JVBERi0=' }] });
+  assert.deepEqual(r.usage, { inputTokens: 4100, outputTokens: 900, model: 'claude-opus-5-5' });
+  assert.deepEqual(checkReading({ reading: r, message: email(), file: { name: 'a.pdf', sha256: 'x' }, books: books() }).usage, r.usage);
 });
 
 // ---- the mailbox ----
