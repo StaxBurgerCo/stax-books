@@ -53,7 +53,13 @@ test('performance: delivery app commission comes off profit, and two stores add 
 test('snapshot: the dashboard figures come out of the real checks', () => {
   const snap = buildSnapshot(sampleBooks('2026-11-28'));
   assert.equal(snap.sample, true);
-  assert.deepEqual(snap.holds.map((h) => [h.store, h.kind]), [['grove', 'Bank details changed'], ['prospect', 'Over the per-bill cap'], ['grove', 'First pay']]);
+  assert.deepEqual(snap.holds.map((h) => [h.store, h.kind]), [['grove', 'Bank details changed'], ['prospect', '$25.00 short at close'], ['prospect', 'Over the per-bill cap'], ['grove', 'First pay']]);
+  // The nightly till count: Prospect was $25 short at one close, Golden Grove counted every night.
+  assert.equal(snap.stores.prospect.nightly.countedNights, 6);
+  assert.equal(snap.stores.prospect.nightly.totalNights, 7);
+  assert.equal(snap.stores.prospect.nightly.varianceCents, -2500);
+  assert.deepEqual(snap.stores.prospect.nightly.nights.find((n) => n.status === 'variance').lines.map((l) => l.tender), ['cash']);
+  assert.equal(snap.stores.grove.nightly.countedNights, 7);
   for (const key of ['prospect', 'grove']) {
     const weeks = snap.stores[key].weeks;
     assert.equal(weeks.length, 9);

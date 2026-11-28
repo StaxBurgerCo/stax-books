@@ -8,6 +8,8 @@ import { checkInvoice, canAutoApprove, priceChanges, TO_OWNER } from './invoice-
 import { planPaymentRun } from './payment-run.mjs';
 import { checkPayRun } from './payrun-checks.mjs';
 import { superDeadline } from './business-days.mjs';
+import { nightlyReport } from './nightly-close.mjs';
+import { formatCents } from './money.mjs';
 
 const KIND = {
   'bank-details-changed': ['Bank details changed', 'crit'],
@@ -29,6 +31,21 @@ function storeSnapshot(key, store, books, log) {
   const current = store.weeks[store.weeks.length - 1];
   const recentDates = [...store.weeks[store.weeks.length - 2].weekDates, ...current.weekDates].filter((d) => d <= today);
   const takingsLines = takings.lines.filter((l) => l.status !== 'matched' && l.to >= recentDates[0]);
+
+  // The nightly till close: what staff counted against what the till recorded.
+  let nightly = null;
+  if (store.closes) {
+    const dates = Array.from({ length: 7 }, (_, i) => addDays(today, i - 7));
+    const report = nightlyReport({ feeds: store.closes, dates, today, toleranceCents: store.closeTolerance ?? {} });
+    const nights = report.nights.map((n) => ({ date: n.date, status: n.status, varianceCents: n.varianceCents, flags: n.flags,
+      lines: n.lines.filter((l) => l.status === 'short' || l.status === 'over').map((l) => ({ tender: l.tender, tillCents: l.tillCents, countedCents: l.countedCents, varianceCents: l.varianceCents })) }));
+    nightly = { nights, countedNights: nights.filter((n) => n.status === 'ok').length, totalNights: nights.length, varianceCents: report.varianceCents };
+    for (const n of nights) {
+      if (n.status === 'variance') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: `${formatCents(Math.abs(n.varianceCents))} ${n.varianceCents < 0 ? 'short' : 'over'} at close`, level: 'warn', cents: 0, ref: n.date });
+      else if (n.status === 'not-closed') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: 'Till was not closed in Lightspeed', level: 'warn', cents: 0, ref: n.date });
+      else if (n.status === 'check') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: n.flags[0] ?? 'Needs a look', level: 'warn', cents: 0, ref: n.date });
+    }
+  }
 
   // Supplier invoices.
   const suppliers = structuredClone(store.suppliers);
@@ -78,7 +95,7 @@ function storeSnapshot(key, store, books, log) {
   const sup = superDeadline({ payDay: store.lastPayRun.payDay, today, receivedOn: store.lastPayRun.receivedOn, holidays: books.holidays });
 
   return {
-    holds, weeks, checked,
+    holds, weeks, checked, nightly,
     takings: { lines: takingsLines, outCents: takingsLines.filter((l) => l.status !== 'waiting').reduce((t, l) => t + Math.abs(l.differenceCents), 0), matchedDays: recentDates.filter((d) => takings.days[d] === 'matched').length, totalDays: recentDates.length },
     out: {
       billsCents: plan.totalCents, billsCount: counts.queued, canRelease: plan.canRelease, skipped: plan.skipped.filter((s) => !['not due yet', 'not approved'].includes(s.reason)),
@@ -89,6 +106,7 @@ function storeSnapshot(key, store, books, log) {
   };
 }
 
+const label = (s) => new Date(utc(s)).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 const utc = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
 const addDays = (s, n) => new Date(utc(s) + n * 86400000).toISOString().slice(0, 10);
 
@@ -111,7 +129,7 @@ export function buildSnapshot(books, settings = { mode: 'test', paused: false })
 
   const stores = {};
   for (const k of keys) {
-    stores[k] = { name: books.stores[k].name, weeks: per[k].weeks, takings: per[k].takings, out: per[k].out, invoices: per[k].invoices };
+    stores[k] = { name: books.stores[k].name, weeks: per[k].weeks, takings: per[k].takings, nightly: per[k].nightly, out: per[k].out, invoices: per[k].invoices };
   }
   const nWeeks = per[keys[0]].weeks.length;
   const both = Array.from({ length: nWeeks }, (_, i) => combineWeeks(keys.map((k) => per[k].weeks[i])));

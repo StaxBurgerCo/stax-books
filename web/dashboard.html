@@ -73,6 +73,10 @@
   .cash { display: grid; grid-template-columns: minmax(200px, 1fr) 2fr; gap: 16px; align-items: center; }
   .cash .chart { min-width: 0; }
   .card.fold { padding: 0; }
+  .nights { display: flex; gap: 4px; flex: none; }
+  .nights i { width: 10px; height: 10px; border-radius: 50%; background: currentColor; color: #5a5a5a; }
+  .nights i.good { color: hsl(var(--good)); }
+  .nights i.warn { color: hsl(var(--warn)); }
   .fold summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 20px; }
   .fold summary::-webkit-details-marker { display: none; }
   .fold summary .label { flex: 1; }
@@ -176,6 +180,9 @@ function render() {
   const holds = snap.holds.filter((h) => store === 'both' || h.store === store);
   const heldTotal = holds.reduce((t, h) => t + h.cents, 0);
   const sum = (path) => ks.reduce((t, k) => t + path(snap.stores[k]), 0);
+  const closeNights = ks.flatMap((k) => (snap.stores[k].nightly?.nights ?? []).map((n) => ({ ...n, store: k })));
+  const closeBad = closeNights.filter((n) => ['variance', 'not-closed', 'check'].includes(n.status));
+  const closeOk = closeNights.filter((n) => n.status === 'ok').length;
   const tillOut = sum((s) => s.takings.outCents);
   const tillLines = ks.flatMap((k) => snap.stores[k].takings.lines.map((l) => ({ ...l, store: k })));
   const tillBad = tillLines.filter((l) => l.status !== 'waiting');
@@ -240,6 +247,9 @@ function render() {
       `<div class="row"><div class="main"><b>Sales so far</b><span>From the till, GST out. Not final until the money is matched.</span></div><div class="fig">${money(now.salesCents, { whole: true })}</div></div>
        ${now.open.map((o) => `<div class="row"><div class="main"><b style="font-weight:500;white-space:normal">${esc(o[0].toUpperCase() + o.slice(1))}</b></div><span class="pill warn">Open</span></div>`).join('')}
        <div class="row"><div class="main"><span style="white-space:normal">No profit figure is shown for a week until every one of these is closed.</span></div></div>`) : ''}
+    ${closeNights.length ? fold('close', 'Nightly till count', closeBad.length ? `<span class="warn">${closeBad.length} to look at</span>` : `<span class="good">${closeOk} of ${closeNights.length} counted</span>`,
+      `${ks.filter((k) => snap.stores[k].nightly).map((k) => `<div class="row">${tag(k)}<div class="main"><b style="font-weight:500">${snap.stores[k].nightly.countedNights} of ${snap.stores[k].nightly.totalNights} nights counted to the till</b><span>From the close staff do in Lightspeed</span></div><div class="nights">${snap.stores[k].nightly.nights.map((n) => `<i class="${n.status === 'ok' ? 'good' : n.status === 'not-read' ? '' : 'warn'}" title="${day(n.date)}"></i>`).join('')}</div></div>`).join('')}
+       ${closeBad.map((n) => `<div class="row">${tag(n.store)}<div class="main"><b>${day(n.date)}</b><span style="white-space:normal">${n.status === 'variance' ? n.lines.map((l) => `${TENDER[l.tender] ?? esc(l.tender)}: till ${plain(l.tillCents)}, counted ${plain(l.countedCents)}`).join('. ') : n.status === 'not-closed' ? 'The till was not closed in Lightspeed.' : esc(n.flags[0] ?? 'Needs a look.')}</span></div><div class="fig warn">${n.status === 'variance' ? plain(n.varianceCents) : ''}</div></div>`).join('')}`) : ''}
     ${fold('till', 'Till to bank', tillOut ? `<span class="crit">${plain(tillOut)} out</span>` : `<span class="good">Matched</span>`,
       `${tillBad.map((l) => `<div class="row">${tag(l.store)}<div class="main"><b>${TENDER[l.tender] ?? esc(l.tender)} · ${day(l.from)}</b><span style="white-space:normal">${esc(l.note)} Till ${plain(l.expectedCents)}, bank ${plain(l.receivedCents)}.</span></div><div class="fig crit">${plain(l.differenceCents)}</div></div>`).join('') || `<div class="row"><div class="main"><b class="good">Every closed day matches</b></div></div>`}
        <div class="row"><div class="main"><b style="font-weight:500">Not due in the bank yet</b><span>Today's cards and cash, this week's delivery payout</span></div><div class="fig">${money(tillWaiting, { whole: true })}</div></div>`)}

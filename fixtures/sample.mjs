@@ -57,7 +57,23 @@ function buildStore({ key, name, seed, dailySalesCents, foodRate, labourRate, ru
     });
     if (!current) stock = closing;
   }
-  return { key, name, pos, bank, weeks, takingsRules: { eftpos: { settleDays: 2 }, cash: { settleDays: 7 }, uber: { settleDays: 10, maxFeeRate: 0.35 } } };
+  // The last seven nights' till closes, in the shape Kitchen's Books feed returns them.
+  const closes = [];
+  for (let n = 7; n >= 1; n--) {
+    const date = addDays(today, -n);
+    const till = Object.fromEntries(pos.filter((p) => p.date === date).map((p) => [p.tender, p.grossCents]));
+    const notClosed = quirks.notClosedOn === date;
+    const cashCounted = till.cash - (quirks.cashShortOn === date ? quirks.cashShortCents : 0);
+    closes.push({ schema: 'stax-books-close', version: 1, site: key, date, closed: !notClosed, pulledAt: `${addDays(date, 1)}T20:30:00Z`, reconciliations: notClosed ? [] : [{
+      id: `${key}-close-${date}`, level: 'site', createdAt: `${date}T12:45:00Z`,
+      payments: [
+        { name: 'EFTPOS', sales: { recordedCents: till.eftpos, countedCents: till.eftpos } },
+        { name: 'Cash', sales: { recordedCents: till.cash, countedCents: cashCounted } },
+        { name: 'Uber Eats', sales: { recordedCents: till.uber, countedCents: null } },
+      ],
+    }] });
+  }
+  return { key, name, pos, bank, weeks, closes, closeTolerance: { cash: 500 }, takingsRules: { eftpos: { settleDays: 2 }, cash: { settleDays: 7 }, uber: { settleDays: 10, maxFeeRate: 0.35 } } };
 }
 
 const SUPPLIERS = {
@@ -133,7 +149,7 @@ function storeExtras(key, today) {
 export function sampleBooks(today = '2026-11-28') {
   const stores = {};
   const defs = [
-    { key: 'prospect', name: 'Prospect', seed: 7, dailySalesCents: 430000, foodRate: 0.312, labourRate: 0.274, runningCents: 520000, quirks: { invoicesOutstanding: 1 } },
+    { key: 'prospect', name: 'Prospect', seed: 7, dailySalesCents: 430000, foodRate: 0.312, labourRate: 0.274, runningCents: 520000, quirks: { invoicesOutstanding: 1, cashShortOn: addDays(today, -3), cashShortCents: 2500 } },
     { key: 'grove', name: 'Golden Grove', seed: 19, dailySalesCents: 360000, foodRate: 0.338, labourRate: 0.319, runningCents: 470000, quirks: { shortEftposOn: addDays(today, -2), shortByCents: 4000, invoicesOutstanding: 2 } },
   ];
   for (const def of defs) stores[def.key] = { ...buildStore({ ...def, today, weeksBack: 8 }), ...storeExtras(def.key, today) };
