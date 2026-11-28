@@ -125,3 +125,11 @@ Nothing real is kept in this repo; the notes below are about layout only.
 - Many invoices are not for goods ordered in Workforce (pest control, plumbing, cleaning, media, gas, linen). They have
   no order to match and need their own rule.
 - The Prospect mailbox is prospect.accounts@staxburger.co.
+
+## Weighed products (Zaynn, 29 Nov 2026)
+
+Billing by weight is normal for weighed products. More than 5 kg over what was ordered is not, and is queried with the
+supplier. Lines billed by weight carry `billedKg` and `orderedKg` (the order or delivery-check quantity times the kilos
+in one order unit, read from the Workforce unit or product name by `kilosPerUnit`). `orderedKg` is null when Workforce
+does not say how heavy the order unit is; nothing is assumed then, and the product needs its weight in Workforce.
+The allowance is `limits.weightOverKg`, 5 unless set; the comparison itself is in `invoice-checks.mjs`.

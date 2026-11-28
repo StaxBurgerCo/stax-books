@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMailbox, memoryTokens, checkScopes, attachmentKind, storeMailboxes, MailboxError } from '../src/mailbox.mjs';
 import { cleanRead, createInvoiceReader } from '../src/invoice-reader.mjs';
-import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, prepareInvoice, catalogueFor } from '../src/invoice-reader-match.mjs';
+import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, prepareInvoice, catalogueFor, kilosPerUnit } from '../src/invoice-reader-match.mjs';
 import { fromWorkforce } from '../src/invoice-reader-workforce.mjs';
 import { checkReading, processMessage, readInbox, memorySeen, rememberPrices } from '../src/mailbox-invoices.mjs';
 import { openAudit } from '../src/audit.mjs';
@@ -229,6 +229,21 @@ test('by weight: kilos as the quantity, or a weight column with a per-kilo price
   assert.equal(cartons.some((l) => l.byWeight), false);
   const r = run(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '60.28', unit: 'KILO', weight: null, unit_price: '16.85', line_total: '1015.72' }], subtotal: '1015.72', total: '1015.72' }));
   assert.equal(r.invoice.lines[0].byWeight, true);
+});
+
+test('by weight: the kilos ordered are worked out from Workforce so an overweight bill can be queried', () => {
+  assert.equal(kilosPerUnit({ unit: 'CTN', name: 'Tomatoes 10kg' }), 10);
+  assert.equal(kilosPerUnit({ unit: 'Box (6 x 2Kg)', name: 'Chips' }), 12);
+  assert.equal(kilosPerUnit({ unit: 'KG', name: 'Wingettes' }), 1);
+  assert.equal(kilosPerUnit({ unit: 'CTN', name: 'Burger Beef 125 per ctn' }), null);
+  const r = run(greensRaw({ lines: [
+    { code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '6', unit: 'CTN', weight: null, unit_price: '32.00', line_total: '192.00' },
+    { code: 'TOM10', description: 'TOMATOES 10KG', quantity: '47.5', unit: 'KG', weight: null, unit_price: '2.60', line_total: '123.50' }], subtotal: '315.50', total: '315.50' }));
+  const tom = r.invoice.lines.find((l) => l.sku === 'g-tom');
+  assert.deepEqual([tom.byWeight, tom.billedKg, tom.orderedKg], [true, 47.5, 40]);
+  // Workforce does not say how heavy a carton of lettuce is, so nothing is assumed.
+  const unknown = run(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '60.28', unit: 'KILO', weight: null, unit_price: '16.85', line_total: '1015.72' }], subtotal: '1015.72', total: '1015.72' }));
+  assert.deepEqual([unknown.invoice.lines[0].billedKg, unknown.invoice.lines[0].orderedKg], [60.28, null]);
 });
 
 test('invoice: billed more than was received is caught from the Workforce delivery check', () => {
