@@ -31,13 +31,25 @@ A supplier changing bank details reaches Zaynn three ways: details on an invoice
 ones (`bank-details-changed` in `checkInvoice`), the reader seeing a change notice on the document, and the words
 of the email itself, which are checked without the reader, so a plain email with no attachment is caught too.
 
+## Emailing a supplier about a wrong invoice
+
+Zaynn (28 Nov 2026): Books contacts suppliers itself when an invoice is wrong or does not add up.
+`src/mailbox-send.mjs` is the only file that can send. `supplierQuery(result, supplier)` writes the email from the
+issues `checkInvoice` addressed to the supplier (price, quantity, not ordered, sums, duplicate), and
+`sendSupplierQuery` sends it from the store's own accounts mailbox through `guardedWrite`: nothing leaves unless
+`BOOKS_MODE` is `live` and Books is not paused, and the same findings are never sent twice.
+
+- It writes only to the addresses Stax already holds for the supplier, never to an address taken from the invoice or its email.
+- Changed bank details, an unknown sender, a sender that belongs to another supplier and a wrong ABN are never raised with the sender. They go to Zaynn.
+- The mailbox must be created with `allowSend: true`, and the sign-in must have granted `Mail.Send`. A sign-in that can change or delete mail is still refused.
+
 ## Connecting the real mailbox (not done yet)
 
 A Microsoft app registration of its own, separate from the Workforce one that sends mail, so the sign-in can
 only ever read:
 
 1. Entra admin centre, App registrations, New registration. Name "Stax Books", this organisation only, Web redirect `https://books.staxburger.co/mail/callback`.
-2. API permissions: Microsoft Graph, delegated, `Mail.Read`, `offline_access`, `User.Read`. No Send. Add `Mail.Read.Shared` only if accounts@ is a shared mailbox (then create the mailbox with `shared: true`).
+2. API permissions: Microsoft Graph, delegated, `Mail.Read`, `Mail.Send`, `offline_access`, `User.Read`. Not `Mail.ReadWrite`. Add `Mail.Read.Shared` and `Mail.Send.Shared` only if accounts@ is a shared mailbox (then create the mailbox with `shared: true`).
 3. Certificates and secrets: a new client secret.
 4. Settings for Books: `BOOKS_MAIL_TENANT_ID`, `BOOKS_MAIL_CLIENT_ID`, `BOOKS_MAIL_CLIENT_SECRET`.
 5. Sign in once per mailbox, as that mailbox (one `createMailbox` per store, each with its own saved sign-in). Books refuses any other account, and refuses a sign-in that could send.

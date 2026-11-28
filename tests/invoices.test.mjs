@@ -7,6 +7,7 @@ import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, 
 import { fromWorkforce } from '../src/invoice-reader-workforce.mjs';
 import { checkReading, processMessage, readInbox, memorySeen } from '../src/mailbox-invoices.mjs';
 import { openAudit } from '../src/audit.mjs';
+import { supplierQuery, sendSupplierQuery, memorySent } from '../src/mailbox-send.mjs';
 
 // ---- sample books: a Workforce workspace state and Books' confirmed payee list ----
 const workforce = () => ({
@@ -385,4 +386,64 @@ test('workforce: bank details and "confirmed" only ever come from the Books paye
   assert.equal(suppliers.greens.confirmed, false);
   assert.equal(suppliers.packs.emails[0], 'sales@samplepacks.example');
   assert.deepEqual(orders.find((o) => o.id === 'ord-2').lines, [{ sku: 'g-lett', qty: 3, received: 2 }]);
+});
+
+// ---- emailing a supplier about a wrong invoice ----
+const priceRise = () => run(greensRaw({ lines: [
+  { code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '6', unit: 'CTN', unit_price: '35.00', line_total: '210.00' },
+  { code: 'TOM10', description: 'TOMATOES 10KG', quantity: '4', unit: 'CTN', unit_price: '26.00', line_total: '104.00' }], subtotal: '314.00', total: '314.00' }));
+
+test('supplier email: written only for things the supplier can fix, and only to addresses Stax already holds', () => {
+  const { suppliers } = books();
+  const { email: e } = supplierQuery(priceRise(), suppliers.greens);
+  assert.deepEqual(e.to, ['orders@samplegreens.example']);
+  assert.equal(e.subject, 'Query on invoice SG-1001 (Stax Burger Co Prospect)');
+  assert.match(e.body, /billed \$35\.00 each, agreed price is \$32\.00/);
+  assert.match(e.body, /amount in question is \$18\.00/);
+  assert.equal(e.body.includes('accounts@samplegreens.example'), false);
+  assert.equal(supplierQuery(run(greensRaw()), suppliers.greens).email, null);
+  assert.equal(supplierQuery(run(greensRaw({ total: '29?.00' })), suppliers.greens).email, null);
+  assert.equal(supplierQuery(priceRise(), { name: 'Sample Greens', emails: [] }).reason, 'no email address held for this supplier');
+});
+
+test('supplier email: bank changes, unknown senders and wrong ABNs are never raised with the sender', () => {
+  const { suppliers } = books();
+  const wrongPrice = { lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '6', unit: 'CTN', unit_price: '35.00', line_total: '210.00' }], subtotal: '210.00', total: '210.00' };
+  const bank = run(greensRaw({ ...wrongPrice, bank: { bsb: '484-799', account_number: '55556666', account_name: 'x' } }));
+  assert.equal(supplierQuery(bank, suppliers.greens).email, null);
+  const stranger = run(greensRaw(wrongPrice), email({ from: 'someone@gmail.com' }));
+  assert.ok(stranger.flags.some((f) => f.code === 'new-sender'));
+  assert.equal(supplierQuery(stranger, suppliers.greens).reason, 'goes to the owner, not the sender');
+  const notice = run(greensRaw(wrongPrice), email({ text: 'Our bank details have changed.' }));
+  assert.equal(supplierQuery(notice, suppliers.greens).email, null);
+});
+
+test('supplier email: nothing is sent unless Books is live, and never twice', async () => {
+  const { suppliers } = books();
+  const { email: e } = supplierQuery(priceRise(), suppliers.greens);
+  const posts = [];
+  const graph = fakeGraph({ scope: 'offline_access User.Read Mail.Read Mail.Send' });
+  const fetcher = async (url, init) => { if (url.endsWith('/sendMail')) { posts.push(JSON.parse(init.body)); return { ok: true, status: 202, json: async () => ({}) }; } return graph.fetcher(url, init); };
+  const tokens = () => memoryTokens({ refreshToken: 'r', accessToken: 'a', expires: Date.now() + 3600000, scope: 'Mail.Read Mail.Send' });
+  const sender = createMailbox({ mailbox: 'prospect.accounts@stax.example', store: 'prospect', allowSend: true, config: { tenantId: 't', clientId: 'c' }, tokens: tokens(), fetcher });
+  const audit = openAudit(), sent = memorySent();
+  const off = { mode: 'shadow', paused: false, pausedStores: [] };
+  assert.deepEqual(await sendSupplierQuery({ mailbox: sender, email: e, settings: off, audit, sent, fetcher }), { done: false, reason: 'mode is shadow, nothing is written' });
+  assert.equal(posts.length, 0);
+  assert.equal(audit.list()[0].action, 'would:email-supplier');
+  assert.match(audit.list()[0].detail.body, /agreed price is/);
+  const live = { mode: 'live', paused: false, pausedStores: [] };
+  assert.equal((await sendSupplierQuery({ mailbox: sender, email: e, settings: { ...live, paused: true }, audit, sent, fetcher })).done, false);
+  assert.equal((await sendSupplierQuery({ mailbox: sender, email: e, settings: live, audit, sent, fetcher })).done, true);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].message.toRecipients, [{ emailAddress: { address: 'orders@samplegreens.example' } }]);
+  assert.equal((await sendSupplierQuery({ mailbox: sender, email: e, settings: live, audit, sent, fetcher })).reason, 'already sent');
+  assert.equal(posts.length, 1);
+  // A mailbox connected for reading only cannot send even when Books is live.
+  const reader = createMailbox({ mailbox: 'prospect.accounts@stax.example', store: 'prospect', config: { tenantId: 't', clientId: 'c' }, tokens: tokens(), fetcher });
+  const refused = await sendSupplierQuery({ mailbox: reader, email: e, settings: live, audit, sent: memorySent(), fetcher });
+  assert.equal(refused.done, false);
+  assert.equal(posts.length, 1);
+  assert.throws(() => checkScopes('Mail.Read Mail.Send Mail.ReadWrite', { allowSend: true }), /Mail.ReadWrite/);
+  assert.deepEqual(checkScopes('Mail.Read Mail.Send', { allowSend: true }), ['Mail.Read', 'Mail.Send']);
 });
