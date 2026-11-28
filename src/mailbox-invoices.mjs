@@ -4,10 +4,12 @@
 // handed to the rest of Books, which enters it through guardedWrite.
 
 import { createHash } from 'node:crypto';
-import { checkInvoice, canAutoApprove, TO_OWNER } from './invoice-checks.mjs';
+import { checkInvoice, canAutoApprove, TO_OWNER, TO_SUPPLIER } from './invoice-checks.mjs';
 import { prepareInvoice, mentionsBankChange, matchSupplier, changesSinceLastInvoice } from './invoice-reader-match.mjs';
 import { unreadable, ReaderError } from './invoice-reader.mjs';
 import { decide } from './invoice-reader-decide.mjs';
+import { readStatement, reconcileStatement } from './invoice-reader-statement.mjs';
+import { formatCents } from './money.mjs';
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const brief = (m) => ({ id: m.internetMessageId ?? m.id, from: m.from, subject: m.subject, receivedAt: m.receivedAt, mailbox: m.mailbox ?? null, store: m.store ?? null });
@@ -72,10 +74,48 @@ export function checkReading({ reading, message, file, books }) {
     summary: ready ? `${supplier.name} invoice ${invoice.number} matched to its order. Bill ready.` : `${supplier?.name ?? 'Unknown sender'} invoice ${invoice.number ?? ''} held: ${heldFor.join(', ')}.` };
 }
 
+/**
+ * One read statement, compared with the invoices Books holds for that supplier. Pure. A statement is never a bill.
+ * What only the supplier can fix (an invoice Books never received, an amount that differs) is raised with them;
+ * an invoice Books has as paid that they still list goes to the owner.
+ * @returns {object} { kind: 'statement', supplier, store, statement, reconcile, check, flags, forOwner, freezeSupplier, summary }
+ */
+export function checkStatement({ statement, message, file, books }) {
+  const base = { message: brief(message), file: file ? { name: file.name, sha256: file.sha256 } : null, ...(statement.usage ? { usage: statement.usage } : {}),
+    issuer: { name: statement.supplierName ?? null, abn: statement.supplierAbn ?? null } };
+  const match = matchSupplier({ supplierAbn: statement.supplierAbn, supplierName: statement.supplierName }, message.from, books.suppliers);
+  const supplier = match.supplier;
+  const supplierOut = supplier ? { id: supplier.id, name: supplier.name, matchedBy: match.how } : null;
+  // Statements often come through a billing service. With the ABN matched, an unfamiliar sending address is not a worry here: nothing is paid from a statement.
+  const flags = match.flags.filter((f) => !(f.code === 'new-sender' && match.how === 'abn'));
+  // Words about new bank details on a statement go to the owner. Nothing is frozen: payments only ever use the confirmed payee list, and the invoice check compares the printed details.
+  if (statement.mentionsBankChange) flags.push({ code: 'bank-change-notice', to: TO_OWNER, freezeSupplier: false, message: `${supplier?.name ?? statement.supplierName ?? message.from}'s statement talks about new or changed bank details. Nothing is changed until you confirm by phone.` });
+  if (!statement.readable) {
+    const why = statement.problems || (statement.unclear.length ? `Could not read: ${statement.unclear.slice(0, 6).join(', ')}.` : 'Could not read this statement.');
+    return { ...base, kind: 'unreadable', documentType: 'statement', supplier: supplierOut, store: message.store ?? null, order: null, invoice: null, check: { issues: [], notes: [], heldCents: 0 }, flags, priceChanges: [], bill: null, forOwner: true, freezeSupplier: false, summary: why };
+  }
+  const held = supplier ? (books.knownInvoices ?? []).filter((k) => k.supplierId === supplier.id) : [];
+  const reconcile = reconcileStatement(statement, held);
+  const issue = (code, to, text, more = {}) => ({ code, to, message: text, ...more });
+  const issues = supplier ? [
+    ...reconcile.missing.map((m) => issue('statement-missing-invoice', TO_SUPPLIER, `Invoice ${m.reference} dated ${m.date} for ${formatCents(m.amountCents)} is on your statement but we have not received it.`, { reference: m.reference, cents: m.amountCents })),
+    ...reconcile.differs.map((m) => issue('statement-amount-differs', TO_SUPPLIER, `Invoice ${m.reference} is ${formatCents(m.statementCents)} on your statement but the invoice we hold is for ${formatCents(m.booksCents)}.`, { reference: m.reference })),
+    ...reconcile.paidButListed.map((m) => issue('statement-paid-listed', TO_OWNER, `${supplier.name} still lists invoice ${m.reference} (${formatCents(m.amountCents)}) as owing, and Books has it as paid.`, { reference: m.reference })),
+  ] : [];
+  const forOwner = !supplier || flags.length > 0 || issues.some((i) => i.to === TO_OWNER);
+  const summary = !supplier ? `A statement from ${statement.supplierName ?? message.from}, who is not a supplier Books knows.`
+    : !reconcile.comparedFrom ? `${supplier.name} statement: Books holds no invoices from them yet, so there is nothing to compare.`
+    : reconcile.agrees ? `${supplier.name} statement agrees with Books: ${reconcile.matched} invoice${reconcile.matched === 1 ? '' : 's'} matched.`
+    : `${supplier.name} statement does not agree with Books: ${[reconcile.missing.length && `${reconcile.missing.length} not received`, reconcile.differs.length && `${reconcile.differs.length} with a different amount`, reconcile.paidButListed.length && `${reconcile.paidButListed.length} paid but still listed`].filter(Boolean).join(', ')}.`;
+  return { ...base, kind: 'statement', supplier: supplierOut, store: message.store ?? null, statement: { date: statement.date, owingCents: statement.owingCents, rows: statement.entries.length },
+    reconcile, check: { issues, notes: [], heldCents: 0 }, flags, bill: null, forOwner, freezeSupplier: false, summary };
+}
+
 // Emails that say in their subject that they are not an invoice. Their attachments are not sent to the reader, which
 // saves about a third of the reading cost. A subject that also says "invoice" is always read: better to pay for a
 // read than to miss a bill. The email text is still checked for a bank-details notice either way.
 const NOT_INVOICE_SUBJECT = /\b(statements?|remittance|order confirmation|sales order|delivery notification|order reminder|account summary|outstanding accounts?|price ?list|newsletter|catalogue)\b/i;
+export const subjectSaysStatement = (subject) => /\b(statements?|account summary|outstanding accounts?)\b/i.test(String(subject ?? '')) && !/\binvoices?\b/i.test(String(subject ?? ''));
 export const subjectSaysNotAnInvoice = (subject) => NOT_INVOICE_SUBJECT.test(String(subject ?? '')) && !/\binvoices?\b/i.test(String(subject ?? ''));
 
 /**
@@ -86,14 +126,27 @@ export const subjectSaysNotAnInvoice = (subject) => NOT_INVOICE_SUBJECT.test(Str
 export async function processMessage({ message, files = [], reader, books }) {
   const results = [];
   const emailText = `${message.subject ?? ''}\n${message.text ?? ''}`;
-  const skip = files.length > 0 && subjectSaysNotAnInvoice(message.subject);
+  const saysStatement = subjectSaysStatement(message.subject);
+  const skip = files.length > 0 && !saysStatement && subjectSaysNotAnInvoice(message.subject);
   if (skip) results.push({ kind: 'not-an-invoice', documentType: 'other', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, notRead: true,
     summary: 'The subject says this is not an invoice, so the attachment was not read.' });
+  const cover = { from: message.from, subject: message.subject, text: message.text };
+  const ask = async (how) => { try { return await how(); } catch (error) { if (error instanceof ReaderError && error.code === 'refused') return null; throw error; } };
   for (const f of skip ? [] : files) {
     const file = { name: f.name, sha256: sha(f.data) };
-    let reading;
-    try { reading = await reader.read({ files: [f], email: { from: message.from, subject: message.subject, text: message.text } }); }
-    catch (error) { if (error instanceof ReaderError && error.code === 'refused') reading = unreadable('The file could not be read.'); else throw error; }
+    // A statement gets the short statement reading. Whichever reading goes first, a document that turns out to be
+    // the other kind is read again the right way: that costs a second read, and it is rare.
+    let statement = saysStatement ? await ask(() => readStatement(reader, { files: [f], email: cover })) : undefined;
+    const isInvoiceAfterAll = statement?.readable && ['invoice', 'credit_note'].includes(statement.documentType);
+    let reading = saysStatement && !isInvoiceAfterAll ? null : (await ask(() => reader.read({ files: [f], email: cover })) ?? unreadable('The file could not be read.'));
+    if (reading?.readable && reading.documentType === 'statement') { statement = await ask(() => readStatement(reader, { files: [f], email: cover })); reading = null; }
+    if (!reading) {
+      if (statement === null) statement = { readable: false, unclear: [], problems: 'The file could not be read.', mentionsBankChange: false, entries: [] };
+      results.push(statement.readable && statement.documentType !== 'statement'
+        ? { kind: 'not-an-invoice', documentType: statement.documentType, message: brief(message), file, ...(statement.usage ? { usage: statement.usage } : {}), issuer: { name: statement.supplierName, abn: statement.supplierAbn }, flags: [], forOwner: false, freezeSupplier: false, summary: NOT_INVOICES[statement.documentType] ?? NOT_INVOICES.other }
+        : checkStatement({ statement, message, file, books }));
+      continue;
+    }
     const result = checkReading({ reading, message, file, books });
     if (result.kind === 'invoice' && result.invoice.number) {
       // Later files in the same run see this invoice as known, so a copy attached twice is caught.

@@ -5,7 +5,7 @@
 //   enter-service-bill  from a known service supplier (pest control, linen, gas): no order is ever expected
 //   query-supplier      the supplier got something wrong: Books writes to them and holds the amount in question
 //   apply-credit        a credit note: take it off what is owed, or get it refunded if the invoice was already paid
-//   reconcile-statement a statement: compare it with what Books holds
+//   reconcile-statement a statement: compared with the invoices Books holds; a difference becomes query-supplier or ask-owner
 //   ask-owner           only Zaynn can settle it: unknown sender, changed bank details, unreadable, no order, over a cap
 //   file                nothing to do: marketing, delivery notices, order confirmations, remittances
 //
@@ -38,8 +38,18 @@ export function decide(result, { register = [], knownInvoices = [], limits = {} 
   if (result.kind === 'ignored') return d('file', 'No invoice attached.', tag);
   if (result.kind === 'not-an-invoice') {
     const statement = result.documentType === 'statement' || /\bstatements?\b|account summary|outstanding account/i.test(result.message?.subject ?? '');
-    if (statement) return { ...d('reconcile-statement', `A statement from ${who}. It should be compared with the bills Books holds.`, tag), ready: false, waitingOn: 'Reading and reconciling statements is not built yet.' };
+    if (statement) return { ...d('reconcile-statement', `A statement from ${who}. It should be compared with the bills Books holds.`, tag), ready: false, waitingOn: 'It has not been read as a statement yet.' };
     return d('file', result.summary ?? 'Not a supplier invoice.', tag);
+  }
+  if (result.kind === 'statement') {
+    const rec = result.reconcile ?? {};
+    const more = { ...tag, statement: { matched: rec.matched ?? 0, missing: rec.missing?.length ?? 0, differs: rec.differs?.length ?? 0, paidButListed: rec.paidButListed?.length ?? 0, owingCents: rec.owingCents ?? null } };
+    if (!result.supplier) return { ...d('reconcile-statement', result.summary, more), ready: false, waitingOn: 'They are not a supplier Books holds bills for.' };
+    if (!rec.comparedFrom) return { ...d('reconcile-statement', result.summary, more), ready: false, waitingOn: 'Books holds no invoices from them yet.' };
+    if (rec.agrees) return d('reconcile-statement', result.summary, more);
+    const toOwner = issues.filter((i) => i.to !== TO_SUPPLIER), toSupplier = issues.filter((i) => i.to === TO_SUPPLIER);
+    if (toOwner.length) return d('ask-owner', toOwner.map((i) => i.message).join(' '), { ...more, reasons: issues.map((i) => i.code) });
+    return d('query-supplier', `${who} statement: ${toSupplier.length === 1 ? toSupplier[0].message.replace('your statement', 'their statement').replace('we have not', 'Books has not').replace('the invoice we hold', 'the invoice Books holds') : result.summary} Books asks them for ${rec.missing?.length ? 'a copy' : 'the right figure'}.`, { ...more, reasons: toSupplier.map((i) => i.code) });
   }
   if (result.kind === 'unreadable') return d('ask-owner', `Could not read this document from ${who}: ${result.summary} Check the original.`, tag);
 

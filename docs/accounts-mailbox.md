@@ -145,7 +145,7 @@ Every email that lands in a store's accounts inbox now ends in exactly one decis
 | `enter-service-bill` | a known supplier that is never ordered from Workforce (pest control, linen, gas, Coca-Cola's portal) | enter it; not `ready` until they are on the confirmed payee list |
 | `query-supplier` | only the supplier can fix it (price, quantity, over 5 kg on a weighed line, not ordered) | write to them, hold the amount in question |
 | `apply-credit` | a credit note | take it off the invoice it names; `refund: true` when that invoice is already paid |
-| `reconcile-statement` | a statement | compare with the bills held. Not built yet, so `ready: false` |
+| `reconcile-statement` | a statement that agrees with the invoices Books holds | nothing more; `ready: false` when Books holds no invoices from them yet |
 | `ask-owner` | changed bank details (`urgent`), unknown sender, unreadable, no order, over a cap | Zaynn settles it |
 | `file` | marketing, delivery notices, order confirmations | nothing |
 
@@ -157,5 +157,23 @@ only counts when no ABN says otherwise. It says whether a business is stock (exp
 an order). It holds no bank details. `books.register` adds or overrides entries without a code change;
 `limits.serviceBillCents` caps a bill with no order.
 
-Still to come: reading statements (their own, cheaper reading) and the account for each line (`placeBillLine` from
-the shared account list, once that is on main).
+Still to come: the account for each line (`placeBillLine` from the shared account list, once that is on main).
+
+## Statements
+
+A statement is read with its own short reading (`src/invoice-reader-statement.mjs`: supplier, date, each row's
+kind, date, number and amount, and the total owing; no lines, no bank details), then compared with the invoices
+Books holds for that supplier. It is never entered as a bill.
+
+- An invoice on the statement that Books never received, or one with a different amount: `query-supplier`, and
+  the draft email asks for a copy or the right figure. The same findings are asked once, not every month.
+- An invoice Books has as paid that the supplier still lists as owing: `ask-owner`.
+- Rows dated before Books' first invoice from that supplier are not judged: Books only knows what it has read.
+- Words about new bank details on a statement go to the owner. Nothing is frozen from a statement, because
+  payments only ever use the confirmed payee list and the invoice check compares the printed details.
+- An email whose subject says statement gets the statement reading first. If either reading finds the other
+  kind of document, it is read again the right way (a second read, rare).
+- Statements skipped before this existed are forgotten once by the scheduled run and read again.
+
+"Paid" comes from the core thread (`paid` on a known invoice). Until payments run through Books, nothing is
+marked paid, so a statement can only show invoices that are missing or differ.
