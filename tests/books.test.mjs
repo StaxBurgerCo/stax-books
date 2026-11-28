@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { toCents, formatCents } from '../src/money.mjs';
 import { buildAba, readAba } from '../src/aba.mjs';
 import { addBusinessDays, superDeadline } from '../src/business-days.mjs';
-import { checkInvoice, canAutoApprove } from '../src/invoice-checks.mjs';
+import { checkInvoice, canAutoApprove, priceChanges } from '../src/invoice-checks.mjs';
 import { checkPayRun } from '../src/payrun-checks.mjs';
 import { planPaymentRun } from '../src/payment-run.mjs';
 import { openAudit, redact } from '../src/audit.mjs';
@@ -127,6 +127,33 @@ test('invoice checks: duplicates, bad sums, unknown senders and unreadable invoi
   assert.ok(checkInvoice(cleanInvoice, { ...ctx, limits: { perBillCents: 10000 } }).issues.some((i) => i.code === 'over-cap'));
   assert.deepEqual(checkInvoice({ readable: false }, ctx).issues.map((i) => i.code), ['unreadable']);
   assert.ok(checkInvoice(cleanInvoice, { ...ctx, order: { store: 'prospect', lines: order.lines } }).issues.some((i) => i.code === 'wrong-store'));
+});
+
+test('invoice checks: price drops and unpriced items are reported but never hold the bill', () => {
+  const invoice = structuredClone(cleanInvoice);
+  invoice.lines[0] = { sku: 'TOM', description: 'Tomatoes 10kg', qty: 4, unitCents: 2250, lineCents: 9000 };
+  invoice.totalCents = 12600;
+  const result = checkInvoice(invoice, { ...ctx, catalogue: { TOM: { unitCents: 2500 }, LET: { unitCents: 0 } } });
+  assert.equal(canAutoApprove(result), true);
+  assert.deepEqual(result.notes.map((n) => n.code), ['price-drop', 'price-unknown']);
+  assert.equal(result.notes[0].percent, -10);
+  assert.equal(result.notes[0].savedCents, 1000);
+});
+
+test('price changes: rises and drops are listed, and a repeat at the same price is marked as likely permanent', () => {
+  const up = structuredClone(cleanInvoice);
+  up.lines[0] = { sku: 'TOM', description: 'Tomatoes 10kg', qty: 4, unitCents: 2750, lineCents: 11000 };
+  up.totalCents = 14600;
+  const down = structuredClone(cleanInvoice);
+  down.lines[1] = { sku: 'LET', description: 'Lettuce', qty: 2, unitCents: 1710, lineCents: 3420 };
+  down.totalCents = 13420;
+  const rows = priceChanges([
+    { supplierName: 'Fixture Produce', date: '2026-11-23', result: checkInvoice(up, ctx) },
+    { supplierName: 'Fixture Produce', date: '2026-11-30', result: checkInvoice(up, ctx) },
+    { supplierName: 'Fixture Produce', date: '2026-11-30', result: checkInvoice(down, ctx) },
+  ]);
+  assert.deepEqual(rows.map((r) => [r.sku, r.direction, r.percent, r.likelyPermanent]), [['TOM', 'up', 10, true], ['LET', 'down', -5, false]]);
+  assert.equal(rows[0].firstSeen, '2026-11-23');
 });
 
 const slip = (id, gross, extra = {}) => ({ employeeId: id, name: `Person ${id}`, grossCents: gross, taxCents: 0, superCents: Math.round(gross * 0.12), netCents: gross, hours: gross / 3000, ...extra });

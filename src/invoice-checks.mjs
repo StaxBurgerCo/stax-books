@@ -11,6 +11,8 @@ export const TO_OWNER = 'owner';
 
 const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
+const percent = (from, to) => Math.round(((to - from) / from) * 1000) / 10;
+
 function issue(code, to, message, extra = {}) {
   return { code, to, message, ...extra };
 }
@@ -24,15 +26,16 @@ function issue(code, to, message, extra = {}) {
  *                           catalogue: { [sku]: { unitCents } },
  *                           knownInvoices: [{ supplierId, number, date, totalCents }],
  *                           limits: { perBillCents, priceToleranceCents } }
- * @returns {{ issues: Array, heldCents: number }}
+ * @returns {{ issues: Array, notes: Array, heldCents: number }}
  */
 export function checkInvoice(invoice, context) {
   const { supplier, order, catalogue = {}, knownInvoices = [], limits = {} } = context;
   const issues = [];
+  const notes = []; // things worth telling the owner that do not hold the bill
   const tolerance = limits.priceToleranceCents ?? 0;
 
   if (invoice.readable === false) {
-    return { issues: [issue('unreadable', TO_OWNER, 'Could not read this invoice. Amounts are never guessed.')], heldCents: 0 };
+    return { issues: [issue('unreadable', TO_OWNER, 'Could not read this invoice. Amounts are never guessed.')], notes: [], heldCents: 0 };
   }
   assertCents(invoice.totalCents, 'Invoice total');
 
@@ -107,11 +110,22 @@ export function checkInvoice(invoice, context) {
         heldCents += over;
       }
       const agreed = catalogue[line.sku]?.unitCents;
-      if (agreed != null && line.unitCents != null && line.unitCents - agreed > tolerance) {
+      const name = line.description ?? line.sku;
+      if (line.unitCents == null) continue;
+      if (!agreed) {
+        // The catalogue has no price (or a zero price) for this item, so there is nothing to compare.
+        notes.push({ code: 'price-unknown', sku: line.sku, unitCents: line.unitCents, message: `"${name}" has no agreed price in the catalogue. Billed ${line.unitCents} cents each.` });
+      } else if (line.unitCents - agreed > tolerance) {
         const over = Math.round((line.unitCents - agreed) * line.qty);
         issues.push(issue('price', TO_SUPPLIER,
-          `"${line.description ?? line.sku}": billed ${line.unitCents} cents each, agreed price is ${agreed} cents.`, { sku: line.sku, cents: over }));
+          `"${name}": billed ${line.unitCents} cents each, agreed price is ${agreed} cents.`,
+          { sku: line.sku, cents: over, fromCents: agreed, toCents: line.unitCents, percent: percent(agreed, line.unitCents) }));
         heldCents += over;
+      } else if (agreed - line.unitCents > tolerance) {
+        // A price drop never holds a bill. It is recorded so the owner hears about it and the catalogue can follow.
+        notes.push({ code: 'price-drop', sku: line.sku, fromCents: agreed, toCents: line.unitCents, percent: percent(agreed, line.unitCents),
+          savedCents: Math.round((agreed - line.unitCents) * line.qty),
+          message: `"${name}" dropped from ${agreed} to ${line.unitCents} cents each.` });
       }
     }
   }
@@ -119,10 +133,34 @@ export function checkInvoice(invoice, context) {
   if (limits.perBillCents != null && invoice.totalCents > limits.perBillCents) {
     issues.push(issue('over-cap', TO_OWNER, 'This bill is over the per-bill cap.'));
   }
-  return { issues, heldCents };
+  return { issues, notes, heldCents };
 }
 
 /** A bill may be approved for payment on its own only when nothing at all was found. */
 export function canAutoApprove(result) {
   return result.issues.length === 0;
+}
+
+/**
+ * Price movements across many checked invoices, for the price alert and the monthly price watch.
+ * @param {Array} results  [{ supplierName, date, result }] where result came from checkInvoice
+ * @returns {Array} one row per supplier and item, latest movement, biggest change first
+ */
+export function priceChanges(results) {
+  const latest = new Map();
+  for (const { supplierName, date, result } of results) {
+    const moves = [
+      ...result.issues.filter((i) => i.code === 'price').map((i) => ({ ...i, direction: 'up' })),
+      ...result.notes.filter((n) => n.code === 'price-drop').map((n) => ({ ...n, direction: 'down' })),
+    ];
+    for (const m of moves) {
+      const key = `${supplierName}|${m.sku}`;
+      const seen = latest.get(key);
+      const row = { supplierName, sku: m.sku, direction: m.direction, fromCents: m.fromCents, toCents: m.toCents, percent: m.percent, firstSeen: seen?.firstSeen ?? date, lastSeen: date, times: (seen?.toCents === m.toCents ? seen.times : 0) + 1 };
+      if (!seen || date >= seen.lastSeen) latest.set(key, row);
+    }
+  }
+  // Seen on two invoices in a row at the same new price: likely a real price change, not a one-off mistake.
+  return [...latest.values()].map((r) => ({ ...r, likelyPermanent: r.times >= 2 }))
+    .sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent));
 }
