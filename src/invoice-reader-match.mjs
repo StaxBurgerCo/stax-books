@@ -106,6 +106,20 @@ export function changesSinceLastInvoice({ lines, supplier, basis, last = {}, tol
 
 const WEIGHT_UNIT = /^(kg|kgs|kilo|kilos|kilogram|kilograms)$/i;
 
+/**
+ * Kilos in one order unit of a product, from what Workforce says about it: 1 when it is ordered by the kilo, otherwise
+ * a weight in its unit or name ("Bag 10kg", "6 x 2kg"). null when Workforce does not say, and then nothing is assumed.
+ */
+export function kilosPerUnit(product) {
+  if (!product) return null;
+  if (WEIGHT_UNIT.test(String(product.unit ?? '').trim())) return 1;
+  const text = `${product.unit ?? ''} ${product.name ?? ''}`;
+  const packs = /(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*kg\b/i.exec(text);
+  if (packs) return Number(packs[1]) * Number(packs[2]);
+  const one = /(\d+(?:\.\d+)?)\s*kg\b/i.exec(text);
+  return one && Number(one[1]) > 0 ? Number(one[1]) : null;
+}
+
 /** Give every invoice line the catalogue product it is, by the supplier's code first and the name second. */
 export function matchLines(reading, supplier) {
   const products = (supplier?.products ?? []);
@@ -125,7 +139,8 @@ export function matchLines(reading, supplier) {
     const perKilo = l.weightKg != null && !times(l.qty) && times(l.weightKg);
     const byWeight = !extra && (perKilo || WEIGHT_UNIT.test(String(l.unit ?? '').trim()));
     return { sku, description: l.description || l.code || sku, qty: l.qty, unitCents: l.unitCents, lineCents: l.lineCents, unit: l.unit, code: l.code, listed: Boolean(product), extra,
-      sumChecked: times(l.qty) || perKilo, byWeight, ...(l.weightKg != null ? { weightKg: l.weightKg } : {}) };
+      sumChecked: times(l.qty) || perKilo, byWeight, ...(l.weightKg != null ? { weightKg: l.weightKg } : {}),
+      ...(byWeight ? { billedKg: perKilo ? l.weightKg : l.qty, kgPerUnit: kilosPerUnit(product) } : {}) };
   });
 }
 
@@ -187,11 +202,19 @@ export function prepareInvoice({ reading, sender, emailText = '', mailboxStore =
     if (!store && order) store = order.store;
     if (!store) flags.push(flag('store-unknown', 'Could not tell which store this invoice is for.'));
   }
+  // Weighed products: how many kilos the order (or the delivery check) comes to, so the checker can query a supplier
+  // who bills more than the allowed kilos over it (limits.weightOverKg, 5 kg unless set).
+  for (const l of lines) {
+    if (!l.byWeight || !order) continue;
+    const want = order.lines.find((o) => o.sku === l.sku);
+    if (want && l.kgPerUnit != null) l.orderedKg = Math.round((want.received ?? want.qty) * l.kgPerUnit * 1000) / 1000;
+  }
   const basis = lineBasis(reading);
   const catalogueTrusted = books.catalogueTrusted === true;
   const invoice = { supplierId: supplier?.id ?? null, number: reading.number, date: reading.date, dueDate: reading.dueDate, store,
     totalCents: reading.totalCents, gstCents: reading.gstCents ?? 0, readable: reading.readable,
-    lines: lines.map(({ sku, description, qty, unitCents, lineCents, sumChecked, extra, byWeight }) => ({ sku, description, qty, unitCents, lineCents, ...(sumChecked ? { sumChecked: true } : {}), ...(extra ? { extra: true } : {}), ...(byWeight ? { byWeight: true } : {}) })),
+    lines: lines.map(({ sku, description, qty, unitCents, lineCents, sumChecked, extra, byWeight, billedKg, orderedKg }) => ({ sku, description, qty, unitCents, lineCents, ...(sumChecked ? { sumChecked: true } : {}), ...(extra ? { extra: true } : {}),
+      ...(byWeight ? { byWeight: true, billedKg: billedKg ?? null, orderedKg: orderedKg ?? null } : {}) })),
     bank: reading.bank?.bsb && reading.bank?.accountNumber ? { bsb: reading.bank.bsb, accountNumber: reading.bank.accountNumber } : null };
   const context = { supplier: supplier ? { id: supplier.id, name: supplier.name, confirmed: supplier.confirmed === true, bank: supplier.bank ?? null } : null,
     order: order ? { store: order.store, lines: order.lines.map((l) => ({ sku: l.sku, qty: l.qty, ...(l.received != null ? { received: l.received } : {}) })) } : null,
