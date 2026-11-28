@@ -31,12 +31,13 @@ const SCHEMA = { type: 'object', additionalProperties: false,
     deliver_to: text('The deliver-to or ship-to name and address as printed, on one line.'),
     prices_include_gst: { type: ['boolean', 'null'], description: 'true when the unit prices and line totals printed on the lines include GST, false when GST is added after, null when it cannot be told.' },
     lines: { type: 'array', description: 'Every charged line, in the order printed, including freight, levies and surcharges.', items: { type: 'object', additionalProperties: false,
-      required: ['code', 'description', 'quantity', 'unit', 'unit_price', 'line_total'],
+      required: ['code', 'description', 'quantity', 'unit', 'weight', 'unit_price', 'line_total'],
       properties: {
         code: text('The supplier\'s product code for the line, if printed.'),
         description: { type: 'string', description: 'The product description as printed.' },
         quantity: text('The quantity supplied or charged, as printed, for example "6" or "12.5".'),
         unit: text('The unit the quantity is in, as printed, for example CTN, KG, EA.'),
+        weight: text('Only when the line prints a weight in its own column beside the quantity (meat and chicken billed per kilo): the weight in kilograms as printed, for example "20.2220". Otherwise null.'),
         unit_price: text('The unit price exactly as printed, for example "34.50".'),
         line_total: text('The line total exactly as printed, for example "207.00". Negative for a credit.'),
       } } },
@@ -85,7 +86,7 @@ const quantity = (v) => {
 /**
  * Turn the model's answer into a checked reading. Pure.
  * @returns {object} { readable, documentType, confidence, supplierName, supplierAbn, number, date, dueDate, orderReference,
- *   customerAccount, billTo, deliverTo, pricesIncludeGst, lines: [{ code, description, qty, unit, unitCents, unitPrice, lineCents }],
+ *   customerAccount, billTo, deliverTo, pricesIncludeGst, lines: [{ code, description, qty, unit, weightKg, unitCents, unitPrice, lineCents }],
  *   subtotalCents, gstCents, totalCents, bank: { bsb, accountNumber, accountName } | null, mentionsBankChange, problems, unclear: [] }
  */
 export function cleanRead(raw) {
@@ -96,8 +97,10 @@ export function cleanRead(raw) {
     const q = quantity(l?.quantity), u = unitCents(l?.unit_price), t = cents(l?.line_total);
     if (!q.ok) unclear.push(`line ${i + 1} quantity`);
     if (!u.ok) unclear.push(`line ${i + 1} unit price`);
+    const w = quantity(String(l?.weight ?? '').replace(/\s*kgs?$/i, '') || null);
+    if (!w.ok) unclear.push(`line ${i + 1} weight`);
     if (!t.ok || t.value == null) unclear.push(`line ${i + 1} total`);
-    return { code: clip(l?.code, 60), description: clip(l?.description, 200) ?? '', qty: q.value, unit: clip(l?.unit, 20), unitCents: u.value, unitPrice: u.exact, lineCents: t.value };
+    return { code: clip(l?.code, 60), description: clip(l?.description, 200) ?? '', qty: q.value, unit: clip(l?.unit, 20), weightKg: w.value, unitCents: u.value, unitPrice: u.exact, lineCents: t.value };
   });
   const bank = raw?.bank && (raw.bank.bsb || raw.bank.account_number)
     ? { bsb: clip(raw.bank.bsb, 12), accountNumber: clip(raw.bank.account_number, 20), accountName: clip(raw.bank.account_name, 100) } : null;
