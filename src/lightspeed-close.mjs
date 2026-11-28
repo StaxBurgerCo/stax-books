@@ -6,14 +6,13 @@ import { assertCents } from './money.mjs';
 
 // Lightspeed payment method name → the tender Books matches to the bank. Checked in order.
 // The stores' real names, read 29 Nov 2026: App Payments, Cash, DoorDash, Loke, Tyro (both stores).
-// Loke and App Payments are kept apart because they may pay into the bank separately.
+// "App Payments" is Loke too (Zaynn, 29 Nov 2026), so both are the one tender, paid into the income accounts.
 const DEFAULT_TENDERS = [
   [/cash/i, 'cash'],
   [/uber/i, 'uber'],
   [/door\s*dash/i, 'doordash'],
   [/menulog/i, 'menulog'],
-  [/loke/i, 'loke'],
-  [/app\s*payments?/i, 'app-payments'],
+  [/loke|app\s*payments?/i, 'loke'],
   [/eftpos|card|visa|master|amex|tyro|credit|debit/i, 'eftpos'],
   [/online|web/i, 'online'],
 ];
@@ -32,6 +31,8 @@ const add = (values) => {
  *   counted: [{ date, tender, countedCents }]
  *   unmapped: payment method names Books does not recognise (kept under their own name, and flagged)
  *   notCounted: tenders the till recorded but nobody counted
+ *   adjustments: { [tender]: { moneyInCents, moneyOutCents } } money put in or taken out at close (null = unknown).
+ *     At Stax the cash "money in" is the float (Zaynn, 29 Nov 2026).
  *   mixedLevels: the day has closes at more than one level (whole store, per till, per person). Lightspeed
  *     does not say whether those overlap, so the sums may count the same money twice: treat the day as unproven.
  */
@@ -41,6 +42,7 @@ export function closeToRows(feed, { tenders = [] } = {}) {
   const recorded = new Map();
   const counted = new Map();
   const unmapped = new Set();
+  const adjustments = new Map();
 
   for (const close of feed.reconciliations ?? []) {
     for (const method of close.payments ?? []) {
@@ -50,6 +52,10 @@ export function closeToRows(feed, { tenders = [] } = {}) {
       const parts = [method.sales, method.accounts, method.laybys];
       const rec = add(parts.map((p) => p?.recordedCents));
       const cnt = add(parts.map((p) => p?.countedCents));
+      // Money put in or taken out of the till at close, per tender. Unknown stays null.
+      const adj = adjustments.get(tender) ?? { moneyInCents: null, moneyOutCents: null };
+      for (const key of ['moneyInCents', 'moneyOutCents']) if (method[key] !== null && method[key] !== undefined) adj[key] = (adj[key] ?? 0) + assertCents(method[key], 'Till adjustment');
+      adjustments.set(tender, adj);
       if (rec !== null) recorded.set(tender, (recorded.get(tender) ?? 0) + rec);
       if (cnt !== null) counted.set(tender, (counted.get(tender) ?? 0) + cnt);
     }
@@ -64,5 +70,6 @@ export function closeToRows(feed, { tenders = [] } = {}) {
     unmapped: [...unmapped].sort(),
     notCounted: [...recorded.keys()].filter((t) => recorded.get(t) !== 0 && !counted.has(t)).sort(),
     levels, mixedLevels: levels.length > 1,
+    adjustments: Object.fromEntries(adjustments),
   };
 }

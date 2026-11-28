@@ -68,7 +68,8 @@ function buildStore({ key, name, seed, dailySalesCents, foodRate, labourRate, ru
       id: `${key}-close-${date}`, level: 'site', createdAt: `${date}T12:45:00Z`,
       payments: [
         { name: 'EFTPOS', sales: { recordedCents: till.eftpos, countedCents: till.eftpos } },
-        { name: 'Cash', sales: { recordedCents: till.cash, countedCents: cashCounted } },
+        // The stores count the float with the cash and enter it at close as "money in" (a made-up $300 here).
+        { name: 'Cash', sales: { recordedCents: till.cash, countedCents: cashCounted + 30000 }, moneyInCents: 30000, moneyOutCents: 0 },
         { name: 'Uber Eats', sales: { recordedCents: till.uber, countedCents: null } },
       ],
     }] });
