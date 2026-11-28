@@ -214,7 +214,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
 }
 
 const nav = (here) => `<nav><a href="./">‹ Books</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
-const KIND_WORD = { invoice: 'Invoice', 'credit-note': 'Credit note', unreadable: 'Could not be read', 'not-an-invoice': 'Not an invoice', 'bank-notice': 'Bank details notice', ignored: 'No invoice attached' };
+const KIND_WORD = { invoice: 'Invoice', 'credit-note': 'Credit note', unreadable: 'Could not be read', 'not-an-invoice': 'Not an invoice', 'bank-notice': 'Bank details notice', ignored: 'No invoice attached', statement: 'Statement' };
+const ACTION_WORD = { 'enter-bill': 'Enter the bill', 'enter-service-bill': 'Enter as a service bill', 'query-supplier': 'Ask the supplier', 'apply-credit': 'Apply the credit', 'reconcile-statement': 'Check the statement', 'ask-owner': 'Needs you', file: 'File, nothing to do' };
 const dollars = (cents) => (Number.isInteger(cents) ? `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '');
 const codeOf = (x) => (typeof x === 'string' ? x : x?.code ?? '');
 const lineOf = (x) => (typeof x === 'string' ? x : [x?.code, x?.message].filter(Boolean).join(': '));
@@ -225,21 +226,27 @@ const invoicesPage = (results, job) => {
     const state = r.kind === 'invoice' ? (r.bill?.status === 'ready' ? ['Ready', 'good'] : [r.bill?.status === 'held' ? 'Held' : String(r.bill?.status ?? 'Held'), 'bad']) : r.kind === 'unreadable' ? ['Unreadable', 'bad'] : [KIND_WORD[r.kind] ?? r.kind, ''];
     const reasons = [...(r.bill?.heldFor ?? []).map(lineOf), ...(r.check?.issues ?? []).map(lineOf), ...(r.flags ?? []).map(lineOf), r.summary]
       .filter(Boolean).map(String).filter((v, i, all) => all.indexOf(v) === i).slice(0, 8);
-    const who = r.supplier?.name ?? 'No supplier matched';
+    const who = r.supplier?.name ?? r.decision?.supplier?.name ?? r.issuer?.name ?? 'No supplier matched';
+    const d = r.decision ?? null;
+    const next = d ? `${d.urgent ? 'Urgent. ' : ''}Next: ${ACTION_WORD[d.action] ?? d.action}${d.action === 'file' || d.action === 'ask-owner' ? '' : d.ready ? ' (ready)' : ' (not ready yet)'}${d.waitingOn ? `, waiting on ${d.waitingOn}` : ''}. ${d.why ?? ''}`.trim() : null;
+    const owing = r.kind === 'statement' && Number.isInteger(r.statement?.owingCents) ? r.statement.owingCents : d?.amountCents;
     const weighed = (r.invoice?.lines ?? []).filter((l) => l.byWeight === true).length;
     const facts = [STORE_NAME[r.store] ?? null, String(r.invoice?.date ?? r.at ?? '').slice(0, 10), r.supplier?.matchedBy ? `matched by ${r.supplier.matchedBy}` : null, r.order?.id ? `order ${r.order.id}` : r.kind === 'invoice' ? 'no order' : null, weighed ? `${weighed} line${weighed === 1 ? '' : 's'} by weight` : null];
     const mail = [r.message?.from ?? r.message?.sender ?? null, r.message?.subject ? `"${String(r.message.subject).slice(0, 80)}"` : null, r.file?.name ?? (typeof r.file === 'string' ? r.file : null)];
     return `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b>${esc(who)}${r.invoice?.number ? ` · ${esc(r.invoice.number)}` : ''} <span class="pill ${state[1]}" style="margin-left:6px;vertical-align:1px">${esc(state[0])}</span></b>
       <span style="display:block">${esc(facts.filter(Boolean).join(' · '))}</span><span style="display:block">${esc(mail.filter(Boolean).join(' · '))}</span>
-      ${reasons.map((x) => `<span style="display:block;color:hsl(var(--foreground))">${esc(x.slice(0, 240))}</span>`).join('')}</div><b style="white-space:nowrap">${dollars(r.invoice?.totalCents)}</b></div>`;
+      ${next ? `<span style="display:block;color:hsl(var(--foreground));font-weight:500">${esc(next.slice(0, 320))}</span>` : ''}
+      ${reasons.filter((x) => x !== d?.why).map((x) => `<span style="display:block;color:hsl(var(--foreground))">${esc(x.slice(0, 240))}</span>`).join('')}</div><b style="white-space:nowrap">${dollars(r.invoice?.totalCents ?? owing)}</b></div>`;
   };
+  const ordered = [...results.filter((r) => r.decision?.urgent), ...results.filter((r) => !r.decision?.urgent)];
+  const actions = tally(results.map((r) => (r.decision ? ACTION_WORD[r.decision.action] ?? r.decision.action : null)));
   const kinds = tally(results.map((r) => (r.kind === 'invoice' ? `invoice ${r.bill?.status ?? 'held'}` : KIND_WORD[r.kind]?.toLowerCase() ?? r.kind)));
   const held = tally(results.flatMap((r) => [...(r.bill?.heldFor ?? []).map(codeOf), ...(r.bill?.heldFor?.length ? [] : (r.check?.issues ?? []).map(codeOf))]));
   return `${nav('invoices')}<h1>Invoices read</h1><p class="sub">What Books has read from the two accounts mailboxes, newest first. Test mode: nothing is entered, paid or sent.</p>
     ${job ? `<p class="sub">${esc(job.detail)}</p>` : ''}
-    ${results.length ? `<div class="card"><div class="label">Totals</div><div class="row"><div class="main"><b style="font-weight:500">${results.length} read: ${esc(kinds)}</b><span>${held ? `Held for: ${esc(held)}` : 'Nothing held.'}</span></div></div></div>` : ''}
+    ${results.length ? `<div class="card"><div class="label">Totals</div><div class="row"><div class="main"><b style="font-weight:500">${results.length} read: ${esc(kinds)}</b><span>${held ? `Held for: ${esc(held)}` : 'Nothing held.'}</span>${actions ? `<span>Next steps: ${esc(actions)}</span>` : ''}</div></div></div>` : ''}
     <div class="card"><div class="label">${results.length ? 'Each one' : 'Nothing read yet'}</div>
-    ${results.map(row).join('') || '<div class="row"><div class="main"><span>The first read happens within 15 minutes of a mailbox being connected.</span></div></div>'}</div>`;
+    ${ordered.map(row).join('') || '<div class="row"><div class="main"><span>The first read happens within 15 minutes of a mailbox being connected.</span></div></div>'}</div>`;
 };
 
 const noteLine = (note, ok) => (note ? `<p class="note ${ok ? 'ok' : ''}" role="${ok ? 'status' : 'alert'}">${esc(note)}</p>` : '');
