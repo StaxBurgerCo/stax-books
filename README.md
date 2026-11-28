@@ -37,3 +37,9 @@ tab, reports, and the scheduler. None of these can be finished without the acces
 - `src/lightspeed-close.mjs`: `closeToRows(feed)` turns the Kitchen `books-feed` answer (schema `stax-books-close`) into `pos` and `counted` rows for `checkNightlyClose` and `reconcileTakings`.
 - `src/activity-statement.mjs`: `statementFigures` (BAS or IAS labels in whole dollars), `checkStatement` (holds until the period is closed, wages and tax equal STP, sales equal the bank match, Xero agrees), `statementDue`.
 - Lightspeed reconciliation contract notes: `docs/lightspeed-reconciliations.md`.
+
+## Xero link, setup audit, Kitchen feed client
+
+- `src/xero.mjs`: `createXero` (one link per store; reads; every write through `guardedWrite` after proving the organisation), `refreshAccessToken`, `reportRows`.
+- `src/xero-audit.mjs`: `auditSetup` lists what to change in the chart of accounts so the P&L reads clearly. Read-only.
+- `src/kitchen-feed.mjs`: `fetchTillClose` reads the nightly till close from Kitchen (GET only).
