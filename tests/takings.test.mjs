@@ -53,3 +53,15 @@ test('week state: a week is final only when takings, pay run, invoices and stock
   assert.equal(open.final, false);
   assert.deepEqual(open.open, ['2 days of takings not matched to the bank', 'pay run not posted', '2 supplier invoices not in yet', 'stock not counted']);
 });
+
+import { checkNightlyClose } from '../src/takings.mjs';
+
+test('nightly close: the count is compared with the till the next morning', () => {
+  const pos = [{ date: '2026-11-23', tender: 'eftpos', grossCents: 312450 }, { date: '2026-11-23', tender: 'cash', grossCents: 41200 }, { date: '2026-11-24', tender: 'eftpos', grossCents: 298010 }, { date: '2026-11-24', tender: 'cash', grossCents: 38000 }, { date: '2026-11-25', tender: 'eftpos', grossCents: 100000 }];
+  const counted = [{ date: '2026-11-23', tender: 'eftpos', countedCents: 312450 }, { date: '2026-11-23', tender: 'cash', countedCents: 41000, by: 'Closer' }, { date: '2026-11-24', tender: 'eftpos', countedCents: 298010 }, { date: '2026-11-24', tender: 'cash', countedCents: 35500 }];
+  const r = checkNightlyClose({ pos, counted, dates: ['2026-11-23', '2026-11-24', '2026-11-25'], toleranceCents: { cash: 500 } });
+  assert.deepEqual(r.nights.map((n) => n.status), ['ok', 'variance', 'not-closed']);
+  assert.equal(r.nights[1].lines.find((l) => l.tender === 'cash').status, 'short');
+  assert.equal(r.varianceCents, -2500);
+  assert.equal(r.allClosed, false);
+});

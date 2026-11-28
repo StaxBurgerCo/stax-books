@@ -124,3 +124,42 @@ export function weekState({ takings, weekDates, payRunPosted, invoicesOutstandin
   if (!stockCounted) open.push('stock not counted');
   return { final: open.length === 0, open };
 }
+
+/**
+ * The stores close the till every night. This compares that nightly count with what the till
+ * recorded, per day and way of paying, so a variance is caught the next morning, days before
+ * the bank would show it. The bank match above then proves the counted money arrived.
+ *
+ * @param {object} input
+ * @param {Array} input.pos      [{ date, tender, grossCents }]
+ * @param {Array} input.counted  [{ date, tender, countedCents, by? }]  what staff counted at close
+ * @param {string[]} input.dates  the trading days to check
+ * @param {object} [input.toleranceCents] { cash: 500 }  allowed variance per tender (default 0)
+ * @returns {{ nights: Array, allClosed: boolean, varianceCents: number }}
+ */
+export function checkNightlyClose({ pos, counted, dates, toleranceCents = {} }) {
+  const key = (r) => `${r.date}|${r.tender}`;
+  const till = new Map();
+  for (const r of pos) till.set(key(r), (till.get(key(r)) ?? 0) + assertCents(r.grossCents, 'Till total'));
+  const count = new Map();
+  for (const r of counted) count.set(key(r), { cents: (count.get(key(r))?.cents ?? 0) + assertCents(r.countedCents, 'Counted amount'), by: r.by ?? null });
+
+  const nights = dates.map((date) => {
+    const tenders = [...new Set([...till.keys(), ...count.keys()].filter((k) => k.startsWith(`${date}|`)).map((k) => k.split('|')[1]))].sort();
+    const closed = tenders.some((t) => count.has(`${date}|${t}`));
+    const lines = tenders.map((tender) => {
+      const expected = till.get(`${date}|${tender}`) ?? 0;
+      const got = count.get(`${date}|${tender}`);
+      if (!got) return { tender, tillCents: expected, countedCents: null, varianceCents: null, status: closed ? 'not-counted' : 'not-closed' };
+      const variance = got.cents - expected;
+      return { tender, tillCents: expected, countedCents: got.cents, varianceCents: variance, by: got.by, status: Math.abs(variance) <= (toleranceCents[tender] ?? 0) ? 'ok' : variance < 0 ? 'short' : 'over' };
+    });
+    const status = !closed ? 'not-closed' : lines.every((l) => l.status === 'ok') ? 'ok' : 'variance';
+    return { date, status, lines, varianceCents: lines.reduce((t, l) => t + (l.status === 'ok' ? 0 : (l.varianceCents ?? 0)), 0) };
+  });
+  return {
+    nights,
+    allClosed: nights.every((n) => n.status !== 'not-closed'),
+    varianceCents: nights.reduce((t, n) => t + n.varianceCents, 0),
+  };
+}
