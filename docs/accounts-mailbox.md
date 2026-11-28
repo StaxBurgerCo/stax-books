@@ -57,8 +57,13 @@ To switch it on in the service:
       store: openInvoiceStore(`${dataDir}/invoices.sqlite`), audit, settings });
     invoices.start({ everyMinutes: 15 });
 
-`loadInvoiceBooks` must return `{ suppliers, orders, limits }` (see `fromWorkforce` in `invoice-reader-workforce.mjs`)
-once Books can read the Workforce suppliers and orders. That link does not exist yet.
+`loadInvoiceBooks` comes from `workforceBooksLoader` in `src/workforce-feed.mjs`, which reads Workforce's look-only
+Books feed (`GET /api/books/feed`, `server/books-feed.mjs` in StaxBurgerCo/stax) and adds the payee list:
+
+    const loadInvoiceBooks = workforceBooksLoader({ baseUrl: env.BOOKS_WORKFORCE_URL, token: env.BOOKS_WORKFORCE_FEED_TOKEN, payees, limits });
+
+The same secret is set on Workforce (Render) as `STAX_BOOKS_FEED_TOKEN`, 32 characters or more. Until it is set
+Workforce answers 503 and the run waits. The feed is a shared contract: change both sides or neither.
 
 ## Connecting the real mailbox (not done yet)
 
@@ -83,4 +88,4 @@ The sign-in must be kept encrypted by the service (`tokens.load` / `tokens.save`
 - Freight, levies and surcharges go to `checkInvoice` as `extra` lines. They pass up to `limits.extraChargeCents` (0 until Zaynn sets one) and otherwise go to the owner.
 - One file is read as one invoice. A PDF holding several invoices is not split yet.
 - Credit notes are recognised and sent to the owner; they are not yet applied against a bill.
-- Books cannot read the Workforce suppliers and orders yet, so the scheduled run has nothing to match against. That needs a read-only feed from Workforce (a change on both sides).
+- The Workforce feed is built on both sides but not switched on: it needs the Workforce pull request merged (Zaynn's word) and the shared secret set on both services.

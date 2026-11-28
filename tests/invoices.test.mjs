@@ -7,6 +7,7 @@ import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, 
 import { fromWorkforce } from '../src/invoice-reader-workforce.mjs';
 import { checkReading, processMessage, readInbox, memorySeen } from '../src/mailbox-invoices.mjs';
 import { openAudit } from '../src/audit.mjs';
+import { fetchWorkforceFeed, feedToBooks, workforceBooksLoader } from '../src/workforce-feed.mjs';
 import { openInvoiceStore, createInvoiceRun } from '../src/mailbox-run.mjs';
 import { supplierQuery, sendSupplierQuery, memorySent } from '../src/mailbox-send.mjs';
 
@@ -506,4 +507,45 @@ test('scheduled run: when Books is live the supplier query goes once', async () 
   assert.match(posts[0].message.body.content, /billed 9, ordered 6/);
   await run.runOnce();
   assert.equal(posts.length, 1);
+});
+
+// ---- the Workforce feed ----
+// The answer of GET /api/books/feed, as tests/server/books-feed.test.mjs in StaxBurgerCo/stax pins it.
+const feedAnswer = () => ({ schema: 'stax-books-suppliers-orders', version: 1, timezone: 'Australia/Adelaide', currency: 'AUD', generatedAt: '2030-03-04T00:00:00.000Z', revision: 7, from: '2030-01-03', to: '2030-03-04',
+  suppliers: [{ id: 'greens', name: 'Sample Greens', abn: '11222333444', emails: ['orders@samplegreens.example.test'], accounts: { prospect: 'STAXP', grove: '' }, active: true, priceListDate: '',
+    products: [{ id: 'g-lett', code: 'LET01', name: 'Lettuce Iceberg', unit: 'CTN', price: 32, taxMethod: 'gst-free', priceBasis: 'order-unit', active: true }] }],
+  orders: [
+    { id: 'ord-1', site: 'prospect', supplier: 'greens', delivery: '2030-03-01', status: 'confirmed-unsent', lines: [{ productId: 'g-lett', code: 'LET01', name: 'Lettuce Iceberg', unit: 'CTN', qty: 6, unitPrice: 32 }], received: null },
+    { id: 'ord-checked', site: 'grove', supplier: 'greens', delivery: '2030-03-01', status: 'confirmed-unsent', lines: [{ productId: 'g-lett', code: 'LET01', name: 'Lettuce Iceberg', unit: 'CTN', qty: 6, unitPrice: 32 }],
+      received: { at: '2030-03-01T02:00:00Z', lines: [{ productId: 'g-lett', receivedQty: 5, unitPrice: 32, condition: 'missing' }] } }] });
+
+test('workforce feed: read with GET and the key, turned into suppliers and orders, bank details only from the payee list', async () => {
+  const calls = [];
+  const fetcher = async (url, init) => { calls.push({ url, init }); return { ok: true, status: 200, json: async () => feedAnswer() }; };
+  const token = 'made-up-workforce-feed-key-'.padEnd(40, 'x');
+  const feed = await fetchWorkforceFeed({ baseUrl: 'https://workforce.example', token, from: '2030-01-03', fetcher });
+  assert.equal(calls[0].url, 'https://workforce.example/api/books/feed?from=2030-01-03');
+  assert.equal(calls[0].init.method, 'GET');
+  assert.equal(calls[0].init.headers.authorization, `Bearer ${token}`);
+  const { suppliers, orders } = feedToBooks(feed, { greens: { confirmed: true, bank: { bsb: '062-000', accountNumber: '12345678' } } });
+  assert.equal(suppliers.greens.products[0].unitCents, 3200);
+  assert.equal(suppliers.greens.confirmed, true);
+  assert.deepEqual(orders.map((o) => [o.id, o.store, o.supplierId, o.date]), [['ord-1', 'prospect', 'greens', '2030-03-01'], ['ord-checked', 'grove', 'greens', '2030-03-01']]);
+  assert.deepEqual(orders[1].lines, [{ sku: 'g-lett', qty: 6, received: 5 }]);
+  assert.equal(feedToBooks(feed).suppliers.greens.bank, null);
+  await assert.rejects(fetchWorkforceFeed({ baseUrl: 'http://workforce.example', token, fetcher }), /https/);
+  await assert.rejects(fetchWorkforceFeed({ baseUrl: 'https://workforce.example', token: 'short', fetcher }), /key is missing/);
+  await assert.rejects(fetchWorkforceFeed({ baseUrl: 'https://workforce.example', token, fetcher: async () => ({ ok: true, status: 200, json: async () => ({ schema: 'something-else' }) }) }), /understands/);
+});
+
+test('workforce feed: the invoice run waits while the feed is off or not answering', async () => {
+  const token = 'made-up-workforce-feed-key-'.padEnd(40, 'x');
+  assert.equal(await workforceBooksLoader({ baseUrl: '', token })(), null);
+  const errors = [];
+  const down = workforceBooksLoader({ baseUrl: 'https://workforce.example', token, fetcher: async () => ({ ok: false, status: 503, json: async () => ({}) }), onError: (e) => errors.push(e.status) });
+  assert.equal(await down(), null);
+  assert.deepEqual(errors, [503]);
+  const up = await workforceBooksLoader({ baseUrl: 'https://workforce.example', token, limits: () => ({ extraChargeCents: 2000 }), fetcher: async () => ({ ok: true, status: 200, json: async () => feedAnswer() }) })();
+  assert.equal(up.orders.length, 2);
+  assert.equal(up.limits.extraChargeCents, 2000);
 });
