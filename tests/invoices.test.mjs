@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMailbox, memoryTokens, checkScopes, attachmentKind, storeMailboxes, MailboxError } from '../src/mailbox.mjs';
 import { cleanRead, createInvoiceReader } from '../src/invoice-reader.mjs';
-import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, prepareInvoice, catalogueFor } from '../src/invoice-reader-match.mjs';
+import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, prepareInvoice, catalogueFor, kilosPerUnit } from '../src/invoice-reader-match.mjs';
 import { fromWorkforce } from '../src/invoice-reader-workforce.mjs';
 import { checkReading, processMessage, readInbox, memorySeen, rememberPrices } from '../src/mailbox-invoices.mjs';
 import { openAudit } from '../src/audit.mjs';
@@ -219,6 +219,33 @@ test('price list not trusted: the kept results give the last invoiced prices bac
   assert.deepEqual(store.known().lastPrices.greens['g-tom'], { unitCents: 2600, basis: 'ex', number: store.known().knownInvoices[0].number, date: store.known().knownInvoices[0].date });
 });
 
+test('by weight: kilos as the quantity, or a weight column with a per-kilo price, are marked for the checker', () => {
+  const { suppliers } = books();
+  const kilos = matchLines(cleanRead(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '60.28', unit: 'KILO', weight: null, unit_price: '16.85', line_total: '1015.72' }], subtotal: '1015.72', total: '1015.72' })), suppliers.greens);
+  assert.deepEqual([kilos[0].byWeight, kilos[0].sumChecked], [true, true]);
+  const column = matchLines(cleanRead(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '1', unit: null, weight: '20.2220 kg', unit_price: '6.10', line_total: '123.35' }], subtotal: '123.35', total: '123.35' })), suppliers.greens);
+  assert.deepEqual([column[0].byWeight, column[0].sumChecked, column[0].weightKg], [true, true, 20.222]);
+  const cartons = matchLines(cleanRead(greensRaw()), suppliers.greens);
+  assert.equal(cartons.some((l) => l.byWeight), false);
+  const r = run(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '60.28', unit: 'KILO', weight: null, unit_price: '16.85', line_total: '1015.72' }], subtotal: '1015.72', total: '1015.72' }));
+  assert.equal(r.invoice.lines[0].byWeight, true);
+});
+
+test('by weight: the kilos ordered are worked out from Workforce so an overweight bill can be queried', () => {
+  assert.equal(kilosPerUnit({ unit: 'CTN', name: 'Tomatoes 10kg' }), 10);
+  assert.equal(kilosPerUnit({ unit: 'Box (6 x 2Kg)', name: 'Chips' }), 12);
+  assert.equal(kilosPerUnit({ unit: 'KG', name: 'Wingettes' }), 1);
+  assert.equal(kilosPerUnit({ unit: 'CTN', name: 'Burger Beef 125 per ctn' }), null);
+  const r = run(greensRaw({ lines: [
+    { code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '6', unit: 'CTN', weight: null, unit_price: '32.00', line_total: '192.00' },
+    { code: 'TOM10', description: 'TOMATOES 10KG', quantity: '47.5', unit: 'KG', weight: null, unit_price: '2.60', line_total: '123.50' }], subtotal: '315.50', total: '315.50' }));
+  const tom = r.invoice.lines.find((l) => l.sku === 'g-tom');
+  assert.deepEqual([tom.byWeight, tom.billedKg, tom.orderedKg], [true, 47.5, 40]);
+  // Workforce does not say how heavy a carton of lettuce is, so nothing is assumed.
+  const unknown = run(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '60.28', unit: 'KILO', weight: null, unit_price: '16.85', line_total: '1015.72' }], subtotal: '1015.72', total: '1015.72' }));
+  assert.deepEqual([unknown.invoice.lines[0].billedKg, unknown.invoice.lines[0].orderedKg], [60.28, null]);
+});
+
 test('invoice: billed more than was received is caught from the Workforce delivery check', () => {
   const r = run(greensRaw({ invoice_number: 'SG-1002', customer_account: 'STAXG', deliver_to: 'Golden Grove',
     lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '3', unit: 'CTN', unit_price: '32.00', line_total: '96.00' }], subtotal: '96.00', total: '96.00' }));
@@ -272,12 +299,20 @@ test('bank details: an email that says the details changed goes to the owner, wi
   assert.equal(mentionsBankChange('We have updated our BSB and account number.'), true);
   assert.equal(mentionsBankChange('Our bank details have changed, effective today'), true);
   assert.equal(mentionsBankChange('Please pay to the account on your invoice. New season lettuce in stock.'), false);
-  const withInvoice = run(greensRaw(), email({ text: 'IMPORTANT: we have changed bank accounts, please update your records and pay to the new account.' }));
+  const withInvoice = run(greensRaw({ bank: null }), email({ text: 'IMPORTANT: we have changed bank accounts, please update your records and pay to the new account.' }));
   assert.deepEqual(withInvoice.flags.map((f) => f.code), ['bank-change-notice']);
   assert.equal(withInvoice.bill.status, 'held');
   assert.equal(withInvoice.freezeSupplier, true);
-  const flaggedByReader = run(greensRaw({ mentions_bank_change: true }));
+  const flaggedByReader = run(greensRaw({ mentions_bank_change: true, bank: { bsb: '484-799', account_number: '55556666', account_name: 'Sample Greens' } }));
   assert.equal(flaggedByReader.freezeSupplier, true);
+  // A supplier that prints "new bank details" on everything: no freeze while the printed details are the confirmed ones.
+  const standing = run(greensRaw({ mentions_bank_change: true }), email({ text: 'NEW BANK DETAILS EFFECTIVE 22/11/2025' }));
+  assert.deepEqual(standing.flags, []);
+  assert.equal(standing.freezeSupplier, false);
+  assert.equal(standing.bill.status, 'ready');
+  // The same notice from a supplier whose details Zaynn has not confirmed still goes to him.
+  const b = books(); b.suppliers.greens = { ...b.suppliers.greens, confirmed: false, bank: null };
+  assert.equal(run(greensRaw({ mentions_bank_change: true }), email(), b).freezeSupplier, true);
   const noAttachment = await processMessage({ message: email({ hasAttachments: false, subject: 'Change of bank details', text: 'Our bank details have changed.' }), files: [], reader: null, books: books() });
   assert.equal(noAttachment[0].kind, 'bank-notice');
   assert.equal(noAttachment[0].supplier.id, 'greens');
@@ -456,7 +491,7 @@ test('supplier email: bank changes, unknown senders and wrong ABNs are never rai
   const stranger = run(greensRaw(wrongPrice), email({ from: 'someone@gmail.com' }));
   assert.ok(stranger.flags.some((f) => f.code === 'new-sender'));
   assert.equal(supplierQuery(stranger, suppliers.greens).reason, 'goes to the owner, not the sender');
-  const notice = run(greensRaw(wrongPrice), email({ text: 'Our bank details have changed.' }));
+  const notice = run(greensRaw({ ...wrongPrice, bank: null }), email({ text: 'Our bank details have changed.' }));
   assert.equal(supplierQuery(notice, suppliers.greens).email, null);
 });
 

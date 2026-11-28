@@ -102,3 +102,34 @@ is not trusted. While it is not trusted:
   (`changesSinceLastInvoice`, kept across restarts by `openInvoiceStore().known().lastPrices`). They are for Zaynn's
   price watch only.
 - Turn it on only when Zaynn says the price list is right.
+
+## What the first real invoices showed (29 Nov 2026)
+
+Both store inboxes were read look-only for November 2026 (about 175 and 150 emails, 47 invoice files from 15 senders).
+Nothing real is kept in this repo; the notes below are about layout only.
+
+- Three suppliers carry a standing "new bank details" notice on every invoice or email, one dated a year back. A notice
+  no longer freezes the supplier when the details printed on the invoice are exactly the confirmed payee's. Any other
+  notice still freezes and goes to Zaynn.
+- Meat and chicken are billed by weight: quantity 1 with a weight and a per-kilo price, or the kilos as the quantity.
+  An order in cartons will not match the billed quantity for these, so quantity cannot be compared until the catalogue
+  says which products are sold by weight.
+- One produce supplier prints the unit inside the price ("$20.00 / Box 10pc") and totals without the last zero ("$40.0").
+- One supplier sends scans with no text layer; those can only be read as pictures.
+- Senders are often a billing service, not the supplier (Xero, MYOB, Ordermentum, Fresho, Tradify, ServiceM8, a payment
+  gateway). The supplier has to be found by the ABN on the invoice, not the sender's address.
+- Other things seen: a service fee line with GST on an otherwise GST-free invoice, a fuel surcharge, zero-price bonus
+  lines, the same product on several lines, GST marked per line with a star, two invoices as two files on one email,
+  credit notes with negative amounts, lines with quantity 0 ("not available"), and statements, overdue notices,
+  delivery notifications, order confirmations and marketing in the same inbox.
+- Many invoices are not for goods ordered in Workforce (pest control, plumbing, cleaning, media, gas, linen). They have
+  no order to match and need their own rule.
+- The Prospect mailbox is prospect.accounts@staxburger.co.
+
+## Weighed products (Zaynn, 29 Nov 2026)
+
+Billing by weight is normal for weighed products. More than 5 kg over what was ordered is not, and is queried with the
+supplier. Lines billed by weight carry `billedKg` and `orderedKg` (the order or delivery-check quantity times the kilos
+in one order unit, read from the Workforce unit or product name by `kilosPerUnit`). `orderedKg` is null when Workforce
+does not say how heavy the order unit is; nothing is assumed then, and the product needs its weight in Workforce.
+The allowance is `limits.weightOverKg`, 5 unless set; the comparison itself is in `invoice-checks.mjs`.

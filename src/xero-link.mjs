@@ -177,15 +177,33 @@ export function createXeroLink({ settings, tokens, expected = {}, demoOnly = tru
       const connections = (await apiGet(CONNECTIONS_URL, signIn.accessToken)).filter((c) => c.tenantType === 'ORGANISATION');
       let fresh = connections.filter((c) => event && c.authEventId === event);
       if (tenantId) fresh = connections.filter((c) => c.tenantId === tenantId);
-      if (fresh.length !== 1) {
-        const error = new Error(fresh.length ? 'More than one Xero organisation was approved. Choose the one for this store.' : 'No Xero organisation was approved.');
-        error.choices = (fresh.length ? fresh : connections).map((c) => ({ tenantId: c.tenantId, name: c.tenantName }));
-        throw error;
+      const describe = async (c) => {
+        const o = (await apiGet(ORGANISATION_URL, signIn.accessToken, c.tenantId))?.Organisations?.[0];
+        return o ? { name: o.Name ?? c.tenantName ?? null, legalName: o.LegalName ?? null, abn: o.TaxNumber || o.RegistrationNumber || null, isDemo: Boolean(o.IsDemoCompany), country: o.CountryCode ?? null } : null;
+      };
+      let chosen = fresh.length === 1 ? fresh[0] : null;
+      let organisation = chosen ? await describe(chosen) : null;
+      if (!chosen) {
+        // Organisations that were already connected to this app are not stamped again, and Xero ticks them all.
+        // So work out which one is this store's: the demo company while only that is allowed, else the one
+        // recorded for the store, else the only one whose name carries the store's name. Never a guess between two.
+        const pool = [];
+        for (const c of (fresh.length ? fresh : connections).slice(0, 10)) { const o = await describe(c); if (o) pool.push({ c, o }); }
+        const want = expected[store];
+        const words = { prospect: ['prospect'], grove: ['golden grove', 'grove'] }[store] ?? [store];
+        const named = (o) => words.some((w) => `${o.name ?? ''} ${o.legalName ?? ''}`.toLowerCase().includes(w));
+        const fits = demoOnly ? pool.filter((x) => x.o.isDemo)
+          : want ? pool.filter((x) => String(want.legalName).trim().toLowerCase() === String(x.o.legalName).trim().toLowerCase() && sameAbn(want.abn, x.o.abn))
+          : pool.filter((x) => !x.o.isDemo && named(x.o));
+        if (fits.length !== 1) {
+          const error = new Error(demoOnly && !fits.length ? "Only Xero's demo company may be connected until the real connection is approved, and it was not among the organisations ticked."
+            : `Could not tell which Xero organisation is ${store === 'grove' ? 'Golden Grove' : store === 'prospect' ? 'Prospect' : store}. On Xero's screen, tick only that one.`);
+          error.choices = pool.map((x) => ({ tenantId: x.c.tenantId, name: x.o.name }));
+          throw error;
+        }
+        chosen = fits[0].c; organisation = fits[0].o;
       }
-      const chosen = fresh[0];
-      const org = (await apiGet(ORGANISATION_URL, signIn.accessToken, chosen.tenantId))?.Organisations?.[0];
-      if (!org) throw new Error('Xero did not say which organisation this is.');
-      const organisation = { name: org.Name ?? chosen.tenantName ?? null, legalName: org.LegalName ?? null, abn: org.TaxNumber ?? null, isDemo: Boolean(org.IsDemoCompany), country: org.CountryCode ?? null };
+      if (!organisation) throw new Error('Xero did not say which organisation this is.');
 
       if (demoOnly && !organisation.isDemo) throw new Error(`"${organisation.name}" is a real organisation. Only Xero's demo company may be connected until the real connection is approved.`);
       const want = expected[store];

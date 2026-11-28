@@ -84,7 +84,7 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
     const connections = await call('GET', CONNECTIONS_URL, { tenant: false });
     const linked = (connections ?? []).some((c) => c.tenantId === tenantId);
     const org = (await get('accounting', 'Organisation'))?.Organisations?.[0];
-    return { tenantId: linked ? tenantId : null, legalName: org?.LegalName ?? null, abn: org?.TaxNumber ?? null, name: org?.Name ?? null, isDemo: Boolean(org?.IsDemoCompany) };
+    return { tenantId: linked ? tenantId : null, legalName: org?.LegalName ?? null, abn: org?.TaxNumber || org?.RegistrationNumber || null, name: org?.Name ?? null, isDemo: Boolean(org?.IsDemoCompany) };
   }
 
   async function write({ action, api, method = 'POST', path, body, detail }) {
@@ -126,6 +126,8 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
     invoices: ({ from, modifiedSince } = {}) => pages('accounting', 'Invoices', 'Invoices', { where: from ? `Date>=${xeroDate(from)}` : undefined, Statuses: 'DRAFT,SUBMITTED,AUTHORISED,PAID' }, { modifiedSince }),
     /** Spend and receive money with their lines, from a date. */
     moneyInAndOut: ({ from, modifiedSince } = {}) => pages('accounting', 'BankTransactions', 'BankTransactions', { where: from ? `Date>=${xeroDate(from)}` : undefined }, { modifiedSince }),
+    /** Every contact (suppliers and customers), for their default accounts and tax codes. */
+    contacts: () => pages('accounting', 'Contacts', 'Contacts'),
     manualJournals: ({ from, modifiedSince } = {}) => pages('accounting', 'ManualJournals', 'ManualJournals', { where: from ? `Date>=${xeroDate(from)}` : undefined }, { modifiedSince }),
     /** Everything Xero holds that has not been matched to a bank statement line. */
     unreconciled: async () => ({
