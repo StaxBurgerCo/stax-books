@@ -1,0 +1,125 @@
+// The accounts inbox, end to end: new emails -> their PDF and picture attachments -> a reading -> the supplier,
+// store and Workforce order -> checkInvoice -> a bill that is ready, or held with the reason and who it goes to.
+// Reads only. It sends nothing, changes nothing in the mailbox and writes nothing to Xero: a ready bill is
+// handed to the rest of Books, which enters it through guardedWrite.
+
+import { createHash } from 'node:crypto';
+import { checkInvoice, canAutoApprove, TO_OWNER } from './invoice-checks.mjs';
+import { prepareInvoice, mentionsBankChange, matchSupplier } from './invoice-reader-match.mjs';
+import { unreadable, ReaderError } from './invoice-reader.mjs';
+
+const sha = (data) => createHash('sha256').update(data).digest('hex');
+const brief = (m) => ({ id: m.internetMessageId ?? m.id, from: m.from, subject: m.subject, receivedAt: m.receivedAt });
+const NOT_INVOICES = { statement: 'A statement, not an invoice.', remittance: 'A remittance advice, not an invoice.', order_confirmation: 'An order confirmation, not an invoice.', other: 'Not a supplier invoice.' };
+
+/**
+ * One read document, checked. Pure apart from the reading it is given.
+ * @returns {object} { kind, message, file, supplier, store, order, invoice, check, flags, priceChanges, bill, forOwner, freezeSupplier, summary }
+ */
+export function checkReading({ reading, message, file, books }) {
+  const base = { message: brief(message), file: file ? { name: file.name, sha256: file.sha256 } : null };
+  const emailText = `${message.subject ?? ''}\n${message.text ?? ''}`;
+  if (reading.readable && NOT_INVOICES[reading.documentType]) {
+    const notice = reading.mentionsBankChange || mentionsBankChange(emailText);
+    return { ...base, kind: 'not-an-invoice', documentType: reading.documentType, summary: NOT_INVOICES[reading.documentType], flags: [], forOwner: notice, freezeSupplier: false };
+  }
+  const prepared = prepareInvoice({ reading, sender: message.from, emailText, books });
+  const { invoice, context, supplier, store, order, lines, flags } = prepared;
+  const supplierOut = supplier ? { id: supplier.id, name: supplier.name, matchedBy: prepared.how } : null;
+  if (!reading.readable) {
+    const check = checkInvoice({ ...invoice, readable: false }, context);
+    const why = reading.problems || (reading.unclear.length ? `Could not read: ${reading.unclear.slice(0, 6).join(', ')}.` : 'Could not read this invoice.');
+    return { ...base, kind: 'unreadable', supplier: supplierOut, store, order: null, invoice: null, check, flags, priceChanges: [], bill: null,
+      forOwner: true, freezeSupplier: flags.some((f) => f.freezeSupplier), summary: why };
+  }
+  if (reading.documentType === 'credit_note') {
+    return { ...base, kind: 'credit-note', supplier: supplierOut, store, order: order ? { id: order.id } : null, invoice, check: { issues: [], notes: [], heldCents: 0 }, flags,
+      priceChanges: [], bill: null, forOwner: true, freezeSupplier: flags.some((f) => f.freezeSupplier), summary: `Credit note ${invoice.number} from ${supplier?.name ?? 'an unknown sender'}.` };
+  }
+  const check = checkInvoice(invoice, context);
+  // A unit price printed to a fraction of a cent was already checked against its line with the exact figure.
+  const exact = new Set(lines.filter((l) => l.sumChecked).map((l) => l.sku));
+  check.issues = check.issues.filter((i) => !(i.code === 'line-sum' && exact.has(i.sku)));
+  const name = (sku) => lines.find((l) => l.sku === sku)?.description ?? sku;
+  const priceChanges = [
+    ...check.issues.filter((i) => i.code === 'price').map((i) => ({ sku: i.sku, name: name(i.sku), direction: 'up', fromCents: i.fromCents, toCents: i.toCents, percent: i.percent })),
+    ...check.notes.filter((n) => n.code === 'price-drop').map((n) => ({ sku: n.sku, name: name(n.sku), direction: 'down', fromCents: n.fromCents, toCents: n.toCents, percent: n.percent })),
+  ];
+  const freezeSupplier = [...check.issues, ...flags].some((i) => i.freezeSupplier);
+  const heldFor = [...check.issues, ...flags].map((i) => i.code);
+  const ready = canAutoApprove(check) && flags.length === 0;
+  // The bill never carries bank details from the invoice. Payment always uses the confirmed payee list.
+  const bill = supplier && store ? { supplierId: supplier.id, supplierName: supplier.name, store, number: invoice.number, date: invoice.date, dueDate: invoice.dueDate ?? null,
+    amountCents: invoice.totalCents, gstCents: invoice.gstCents, pricesIncludeGst: prepared.basis === 'inc', orderId: order?.id ?? null,
+    lines: lines.map((l) => ({ sku: l.sku, code: l.code ?? null, description: l.description, qty: l.qty, unitCents: l.unitCents, lineCents: l.lineCents })),
+    source: { ...base.message, file: base.file }, status: ready ? 'ready' : 'held', heldFor } : null;
+  return { ...base, kind: 'invoice', supplier: supplierOut, store, order: order ? { id: order.id } : null, invoice, check, flags, priceChanges, bill,
+    forOwner: freezeSupplier || [...check.issues, ...flags].some((i) => i.to === TO_OWNER), freezeSupplier,
+    summary: ready ? `${supplier.name} invoice ${invoice.number} matched to its order. Bill ready.` : `${supplier?.name ?? 'Unknown sender'} invoice ${invoice.number ?? ''} held: ${heldFor.join(', ')}.` };
+}
+
+/**
+ * One email. Each PDF or picture attachment is read on its own. An email with no invoice attached is still
+ * checked for a change-of-bank-details notice, which always goes to the owner.
+ * @returns {Promise<Array>} results from checkReading, or one 'bank-notice' / 'ignored' entry
+ */
+export async function processMessage({ message, files = [], reader, books }) {
+  const results = [];
+  const emailText = `${message.subject ?? ''}\n${message.text ?? ''}`;
+  for (const f of files) {
+    const file = { name: f.name, sha256: sha(f.data) };
+    let reading;
+    try { reading = await reader.read({ files: [f], email: { from: message.from, subject: message.subject, text: message.text } }); }
+    catch (error) { if (error instanceof ReaderError && error.code === 'refused') reading = unreadable('The file could not be read.'); else throw error; }
+    const result = checkReading({ reading, message, file, books });
+    if (result.kind === 'invoice' && result.invoice.number) {
+      // Later files in the same run see this invoice as known, so a copy attached twice is caught.
+      books.knownInvoices = [...(books.knownInvoices ?? []), { supplierId: result.invoice.supplierId, number: result.invoice.number, date: result.invoice.date, totalCents: result.invoice.totalCents }];
+      if (result.order && result.bill?.status === 'ready') (books.usedOrderIds ??= new Set()).add(result.order.id);
+    }
+    results.push(result);
+  }
+  const noticed = results.some((r) => r.flags?.some((f) => f.code === 'bank-change-notice'));
+  if (!noticed && mentionsBankChange(emailText)) {
+    const { supplier } = matchSupplier({ supplierAbn: null, supplierName: message.fromName }, message.from, books.suppliers);
+    results.push({ kind: 'bank-notice', message: brief(message), file: null, supplier: supplier ? { id: supplier.id, name: supplier.name } : null,
+      flags: [{ code: 'bank-change-notice', to: TO_OWNER, freezeSupplier: Boolean(supplier), message: `${supplier?.name ?? message.from} emailed about changed bank details. Nothing is changed${supplier ? ' and payments to them are frozen' : ''} until you confirm by phone.` }],
+      forOwner: true, freezeSupplier: Boolean(supplier), summary: 'An email about changed bank details. Goes to Zaynn.' });
+  }
+  if (!results.length) results.push({ kind: 'ignored', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, summary: 'No invoice attached.' });
+  return results;
+}
+
+/** Remembers which emails were handled, since the mailbox itself is never marked. */
+export function memorySeen(initial = []) {
+  const set = new Set(initial);
+  return { has: (id) => set.has(id), add: (id) => { set.add(id); }, all: () => [...set] };
+}
+
+/**
+ * Read everything new in the inbox once.
+ * @param {object} input { mailbox, reader, books, seen, audit, settings, since }
+ * @returns {Promise<{ results: Array, read: number, stopped: string|null }>}
+ */
+export async function readInbox({ mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since }) {
+  const messages = await mailbox.listMessages({ since });
+  const results = [];
+  let read = 0, stopped = null;
+  for (const message of messages) {
+    const key = message.internetMessageId ?? message.id;
+    if (seen.has(key)) continue;
+    try {
+      const { files } = message.hasAttachments ? await mailbox.attachments(message.id) : { files: [] };
+      const found = await processMessage({ message, files, reader, books });
+      results.push(...found);
+      seen.add(key); read += 1;
+      audit?.record({ action: 'read:accounts-email', mode: settings.mode, detail: { message: brief(message), found: found.map((r) => ({ kind: r.kind, supplier: r.supplier?.name ?? null, number: r.invoice?.number ?? null, summary: r.summary, held: r.bill?.heldFor ?? [] })) } });
+    } catch (error) {
+      // An outage is not a verdict on the invoice: stop, leave the email unseen and pick it up on the next run.
+      stopped = String(error?.message ?? error);
+      audit?.record({ action: 'failed:read-accounts-email', mode: settings.mode, detail: { message: brief(message), error: stopped } });
+      break;
+    }
+  }
+  return { results, read, stopped };
+}
