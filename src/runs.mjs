@@ -95,6 +95,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         : last.feedError ? ['failed', `Workforce did not answer: ${last.feedError}`]
         : !run ? ['running', 'First read has not finished yet.']
         : run.skipped ? ['waiting', `Waiting: ${run.skipped}.`]
+        : run.stopped ? ['failed', `The last read stopped early: ${String(run.stopped).slice(0, 300)}`]
         : ['running', `Last read found ${run.found} invoice${run.found === 1 ? '' : 's'}: ${run.ready} ready, ${run.held} held, ${run.supplierQueries} supplier quer${run.supplierQueries === 1 ? 'y' : 'ies'} (${run.sent} sent).`];
       const closeLine = !closesSet ? ['waiting', 'The Kitchen feed is not set up yet.']
         : last.closesError ? ['failed', `Could not read the closes: ${last.closesError}`]

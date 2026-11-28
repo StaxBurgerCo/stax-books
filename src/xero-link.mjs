@@ -32,6 +32,11 @@ export const XERO_READ_SCOPES = [
   'accounting.manualjournals.read',
   'accounting.reports.profitandloss.read',
   'accounting.reports.trialbalance.read',
+  // Look-only payroll, for the pay run check, super due and leave owed (docs/payroll.md).
+  'payroll.payruns.read',
+  'payroll.payslip.read',
+  'payroll.employees.read',
+  'payroll.settings.read',
 ];
 
 export function xeroSettings(env = process.env) {
