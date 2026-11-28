@@ -98,6 +98,13 @@ test('xero link: the sign-in is renewed once when it is about to run out, and th
   assert.match(fake.calls.at(-1).body, /refresh_token=refresh-1/);
   await assert.rejects(link.accessToken('grove'), /not connected/);
 
+  // A connect link lasts 10 minutes unless a longer life is asked for.
+  const short = link.start('grove').state; const long = link.start('grove', { minutes: 600 }).state;
+  tick(11 * 60_000);
+  await assert.rejects(link.finish({ state: short, code: 'c' }), /ran out/);
+  assert.equal((await link.finish({ state: long, code: 'c' })).store, 'grove');
+  assert.throws(() => link.start('grove', { minutes: 5000 }), /between 1 minute and a day/);
+
   const dead = fakeIdentity({ tokenStatus: 400, tokenError: 'invalid_grant' });
   const again = createXeroLink({ settings: xeroSettings(env), tokens, fetcher: dead.fetcher, now: () => 1_900_000_000_000 });
   await assert.rejects(again.accessToken('prospect'), /Connect Xero again/);
@@ -187,6 +194,7 @@ test('audit: unreconciled items are counted per bank account with money in and o
   assert.equal(r.count, 4);
   assert.equal(r.statementLinesRead, false);
   const b = r.banks[0];
+  assert.equal(b.isBank, true);
   assert.deepEqual([b.bank, b.count, b.moneyInCents, b.moneyOutCents, b.oldest, b.over30Days, b.over90Days], ['090 Business Bank', 4, 30000, -120050, '2026-07-01', 1, 1]);
 });
 
@@ -211,6 +219,7 @@ test('audit: the clear profit and loss is Xero’s own rows re-ordered, checked 
   assert.deepEqual([c.agreesWithXero, c.netCents, c.unplacedCents], [null, null, 4000]);        // an account not in the chart: not placed, no result
   assert.equal(r.allAgree, false);
   assert.equal(r.lines.find((l) => l.account === '205 Uber Eats Sales').channel, 'Uber Eats');
+  assert.deepEqual(r.negative, []);
 });
 
 test('audit: the whole run reads both stores with GET only, reports what Xero would not let it read, and compares the stores', async () => {
@@ -248,5 +257,6 @@ test('audit: the whole run reads both stores with GET only, reports what Xero wo
   assert.match(text, /GST claimed on wages or super/);
   assert.match(text, /manual journals: Xero answered 401/);
   assert.match(text, /Only in Prospect \(1\)/);
+  assert.match(text, /\*\*Bank accounts\*\*\n- 090 Business Bank/);
   assert.ok(!/STAX/.test(text));
 });

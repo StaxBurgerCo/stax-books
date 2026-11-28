@@ -139,12 +139,13 @@ export function createXeroLink({ settings, tokens, expected = {}, demoOnly = tru
   };
 
   return {
-    /** The address to open to approve the connection for one store. Good for 10 minutes. */
-    start(store) {
+    /** The address to open to approve the connection for one store. Good for 10 minutes unless told otherwise (a day at most). */
+    start(store, { minutes = 10 } = {}) {
       configured();
       if (!STORES.includes(store)) throw new Error('Choose prospect or grove.');
       const state = randomBytes(24).toString('base64url');
-      tokens.addPending(state, store, now() + 600_000);
+      if (!(minutes >= 1 && minutes <= 1440)) throw new Error('A connect link lasts between 1 minute and a day.');
+      tokens.addPending(state, store, now() + minutes * 60_000);
       const url = new URL(AUTHORISE_URL);
       url.search = new URLSearchParams({ response_type: 'code', client_id: settings.clientId, redirect_uri: settings.redirectUri, scope: settings.scopes.join(' '), state }).toString();
       return { url: url.href, state };

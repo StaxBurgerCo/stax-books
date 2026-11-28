@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Xero from the command line. Look-only.
 //   node scripts/xero.mjs status
-//   node scripts/xero.mjs connect prospect|grove      prints the address to open in a browser
+//   node scripts/xero.mjs connect prospect|grove [minutes]   prints the address to open (good for 10 minutes unless given)
 //   node scripts/xero.mjs finish "<the address Xero sent the browser back to>"
 //   node scripts/xero.mjs audit [report.md]           reads the connected stores and writes the audit
 // Settings: XERO_CLIENT_ID, XERO_CLIENT_SECRET, BOOKS_KEY (32 random bytes), BOOKS_XERO_REDIRECT_URI,
@@ -27,7 +27,7 @@ const adelaideToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Austra
 
 try {
   if (command === 'status') console.log(JSON.stringify(link.status(), null, 2));
-  else if (command === 'connect') console.log(link.start(rest[0]).url);
+  else if (command === 'connect') console.log(link.start(rest[0], rest[1] ? { minutes: Number(rest[1]) } : {}).url);
   else if (command === 'finish') { const done = await link.finish({ returned: rest[0], tenantId: rest[1] ?? null }); console.log(`Connected ${done.store} to "${done.organisation.name}"${done.organisation.isDemo ? ' (demo company)' : ''}.`); }
   else if (command === 'audit') {
     const books = loadSettings(env);

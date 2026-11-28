@@ -13,7 +13,7 @@ const WORDS = {
   superannuation: /super/i,
   delivery: /uber|door\s*dash|menulog|delivery|commission/i,
   merchant: /merchant|eftpos|card fee|tyro|square|bank fee/i,
-  dump: /general|sundry|miscellaneous|^other\b|suspense|uncoded|unallocated|ask my accountant/i,
+  dump: /\bgeneral (expenses?|costs?|purchases?)\b|^general$|sundry|miscellaneous|^other\b|suspense|uncoded|unallocated|ask my accountant/i,
 };
 const GST_ON_INCOME = new Set(['OUTPUT', 'OUTPUT2']);
 const NO_GST = new Set(['BASEXCLUDED', 'NONE']);
@@ -105,7 +105,7 @@ export function auditSetup({ store, accounts, pnl = null, otherAccounts = null, 
 // ---------------------------------------------------------------------------------------------
 
 const LABOUR = /wage|salar|payroll|superannuation|\bsuper\b|work\s*cover|workers?\s*comp|return\s*to\s*work|leave|staff (meal|amenit|train|uniform)/i;
-const CHANNELS = [['Uber Eats', /uber/i], ['DoorDash', /door\s*dash/i], ['Menulog', /menulog/i], ['Online orders', /online|loke|web\s*order|app order/i], ['Catering', /cater/i]];
+const CHANNELS = [['Loke', /loke/i], ['Uber Eats', /uber/i], ['DoorDash', /door\s*dash/i], ['Menulog', /menulog/i], ['Online orders', /online|loke|web\s*order|app order/i], ['Catering', /cater/i]];
 const TEN_PERCENT = new Set(['OUTPUT', 'INPUT', 'CAPEXINPUT', 'OUTPUT2', 'INPUT2']);
 const CLEARING = /clearing|suspense|rounding|unallocated|historical adjustment|tracking transfers/i;
 const liveAccount = (a) => a.Status !== 'ARCHIVED' && a.Status !== 'DELETED';
@@ -158,7 +158,7 @@ export function accountsFromCsv(text) {
  *   kind: 'only-a' | 'only-b' | 'name' | 'type' | 'tax' | 'code' (same name, different code)
  */
 export function compareCharts(a, b) {
-  const pick = (x) => (x ? { code: x.Code ?? '', name: x.Name, type: x.Type, tax: x.TaxType ?? null } : null);
+  const pick = (x) => (x ? { code: x.Code ?? '', name: x.Name, type: x.Type, tax: x.TaxType ?? null, onPnl: P_AND_L.has(x.Type) } : null);
   const A = a.filter(liveAccount), B = b.filter(liveAccount);
   const byCodeB = new Map(B.filter((x) => x.Code).map((x) => [x.Code, x]));
   const byNameB = new Map(B.map((x) => [tidy(x.Name), x]));
@@ -258,11 +258,13 @@ export function auditCoding({ accounts, lines }) {
 
 /**
  * What Xero holds that has not been matched to the bank, per bank account.
- * Money out is negative. Bank statement lines waiting to be matched are not included: Xero does
+ * Money out is negative. `isBank` is false for a loan or tax account that payments were made from:
+ * those have no bank feed, so their items can never be reconciled. Bank statement lines waiting to be matched are not included: Xero does
  * not give them to outside software, so `statementLinesRead` is always false.
  */
 export function unreconciledSummary({ unreconciled, accounts, today }) {
   const names = new Map(accounts.map((a) => [a.AccountID, a.Code ? `${a.Code} ${a.Name}` : a.Name]));
+  const realBanks = new Set(accounts.filter((a) => a.Type === 'BANK').map((a) => a.AccountID));
   const items = [];
   for (const t of unreconciled.moneyInAndOut ?? []) items.push({ kind: String(t.Type).startsWith('SPEND') ? 'spend money' : 'receive money', bank: t.BankAccount?.AccountID, date: day(t.DateString ?? t.Date), who: t.Contact?.Name ?? null, ref: t.Reference ?? null, cents: cents(t.Total) * (String(t.Type).startsWith('SPEND') ? -1 : 1) });
   for (const p of unreconciled.payments ?? []) { const out = ['ACCPAYPAYMENT', 'APCREDITPAYMENT', 'APOVERPAYMENTPAYMENT', 'APPREPAYMENTPAYMENT', 'ARCREDITPAYMENT'].includes(p.PaymentType); items.push({ kind: 'payment', bank: p.Account?.AccountID, date: day(p.Date), who: p.Invoice?.Contact?.Name ?? null, ref: p.Reference ?? p.Invoice?.InvoiceNumber ?? null, cents: cents(p.Amount) * (out ? -1 : 1) }); }
@@ -273,7 +275,7 @@ export function unreconciledSummary({ unreconciled, accounts, today }) {
   const age = (d) => (d ? Math.floor((Date.parse(today) - Date.parse(d)) / 86_400_000) : null);
   const banks = new Map();
   for (const item of items) {
-    const b = banks.get(item.bank) ?? { bank: names.get(item.bank) ?? '(unknown bank account)', count: 0, moneyInCents: 0, moneyOutCents: 0, oldest: null, over30Days: 0, over90Days: 0, items: [] };
+    const b = banks.get(item.bank) ?? { bank: names.get(item.bank) ?? '(unknown bank account)', isBank: realBanks.has(item.bank), count: 0, moneyInCents: 0, moneyOutCents: 0, oldest: null, over30Days: 0, over90Days: 0, items: [] };
     b.count += 1; if (item.cents >= 0) b.moneyInCents += item.cents; else b.moneyOutCents += item.cents;
     if (item.date && (!b.oldest || item.date < b.oldest)) b.oldest = item.date;
     const a = age(item.date); if (a !== null && a > 30) b.over30Days += 1; if (a !== null && a > 90) b.over90Days += 1;
@@ -333,7 +335,9 @@ export function clearPnl({ accounts, months }) {
     return { month, salesCents: sum.sales, salesByChannel: channels, otherIncomeCents: sum.otherIncome, foodCostCents: sum.foodCost, labourCents: sum.labour, runningCostsCents: sum.runningCosts, unplacedCents: sum.unplaced,
       netCents: agrees === true ? net : null, xeroNetCents: xeroNet, agreesWithXero: agrees };
   });
-  return { months: out, lines: [...lines.values()].sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group) || a.account.localeCompare(b.account)), allAgree: out.length > 0 && out.every((m) => m.agreesWithXero === true) };
+  // A cost line that totals below zero over the period (or a sales line below zero) usually means refunds or fees coded to the wrong side.
+  const negative = [...lines.values()].map((l) => ({ ...l, totalCents: Object.values(l.byMonth).reduce((t, c) => t + c, 0) })).filter((l) => l.totalCents < 0 && l.group !== 'unplaced').map((l) => ({ account: l.account, group: l.group, totalCents: l.totalCents }));
+  return { months: out, negative, lines: [...lines.values()].sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group) || a.account.localeCompare(b.account)), allAgree: out.length > 0 && out.every((m) => m.agreesWithXero === true) };
 }
 
 /** GST codes and tracking: what is set up, and anything odd. */
