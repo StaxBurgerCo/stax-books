@@ -23,7 +23,7 @@ function fakeXero({ org = { LegalName: 'Example Burgers Pty Ltd', TaxNumber: '11
   };
   return { calls, fetcher };
 }
-const link = (fake, mode, audit = memoryAudit()) => ({ audit, xero: createXero({ store: 'prospect', tenantId: TENANT, expected, getAccessToken: async () => 'access', settings: loadSettings({ BOOKS_MODE: mode }), audit, fetcher: fake.fetcher, sleep: async () => {} }) });
+const link = (fake, mode, audit = memoryAudit(), readOnly = false) => ({ audit, xero: createXero({ store: 'prospect', tenantId: TENANT, expected, getAccessToken: async () => 'access', settings: loadSettings({ BOOKS_MODE: mode }), audit, readOnly, fetcher: fake.fetcher, sleep: async () => {} }) });
 
 test('xero: reads carry the store’s organisation id and page through long lists', async () => {
   const fake = fakeXero();
