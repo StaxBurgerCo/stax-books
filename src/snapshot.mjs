@@ -19,6 +19,7 @@ const KIND = {
   'no-order': ['No matching order', 'warn'],
   'wrong-store': ['Billed to the wrong store', 'warn'],
   unreadable: ['Could not read the invoice', 'warn'],
+  'extra-charge': ['Extra charge on the invoice', 'warn'],
 };
 
 function storeSnapshot(key, store, books, log) {

@@ -258,3 +258,26 @@ test('guard: nothing is written unless live, unpaused and the right Xero organis
   assert.equal(failed.done, false);
   assert.deepEqual(audit.list().map((r) => r.action), ['would:post-payrun', 'start:post-payrun', 'done:post-payrun', 'start:post-payrun', 'failed:post-payrun']);
 });
+
+test('invoice checks: part-cent prices the reader proved, and freight inside or over the cap', async () => {
+  const { checkInvoice, canAutoApprove } = await import('../src/invoice-checks.mjs');
+  const supplier = { id: 's1', name: 'Made Up Foods', confirmed: true, bank: { bsb: '000-000', accountNumber: '000000' } };
+  const order = { store: 'prospect', lines: [{ sku: 'bun', qty: 144 }] };
+  const base = { supplierId: 's1', number: 'X1', date: '2026-11-20', store: 'prospect', totalCents: 6000 + 1500, lines: [
+    { sku: 'bun', description: 'Buns', qty: 144, unitCents: 41.6667, lineCents: 6000, sumChecked: true },
+    { sku: 'EXTRA:freight', description: 'Freight', qty: 1, unitCents: 1500, lineCents: 1500, extra: true },
+  ] };
+  const ctx = { supplier, order, catalogue: {}, knownInvoices: [] };
+  const inside = checkInvoice(base, { ...ctx, limits: { extraChargeCents: 2000 } });
+  assert.deepEqual(inside.issues, []);
+  assert.equal(inside.notes.find((n) => n.code === 'extra-charge').cents, 1500);
+  assert.equal(canAutoApprove(inside), true);
+
+  const over = checkInvoice(base, { ...ctx, limits: {} });
+  assert.deepEqual(over.issues.map((i) => i.code), ['extra-charge']);
+  assert.equal(over.heldCents, 1500);
+
+  // Without the reader's proof, a line that does not multiply out is still queried.
+  const unproven = checkInvoice({ ...base, lines: [{ ...base.lines[0], unitCents: 40, sumChecked: false }, base.lines[1]] }, { ...ctx, limits: { extraChargeCents: 2000 } });
+  assert.ok(unproven.issues.some((i) => i.code === 'line-sum'));
+});

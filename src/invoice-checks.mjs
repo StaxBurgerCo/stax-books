@@ -19,7 +19,7 @@ function issue(code, to, message, extra = {}) {
 
 /**
  * @param {object} invoice { supplierId, number, date, store, totalCents, gstCents,
- *                           lines: [{ sku, description, qty, unitCents, lineCents }],
+ *                           lines: [{ sku, description, qty, unitCents, lineCents, sumChecked?, extra? }],
  *                           bank: { bsb, accountNumber } | null, readable: true }
  * @param {object} context { supplier: { id, name, confirmed, bank: { bsb, accountNumber } } | null,
  *                           order: { store, lines: [{ sku, qty, received? }] } | null,
@@ -28,6 +28,9 @@ function issue(code, to, message, extra = {}) {
  *                           limits: { perBillCents, priceToleranceCents } }
  * @returns {{ issues: Array, notes: Array, heldCents: number }}
  */
+// A unit price can carry part cents (a carton price divided by its count). Whole cents print as money, the rest in full.
+const each = (cents) => (Number.isInteger(cents) ? formatCents(cents) : '$' + (cents / 100).toFixed(4));
+
 export function checkInvoice(invoice, context) {
   const { supplier, order, catalogue = {}, knownInvoices = [], limits = {} } = context;
   const issues = [];
@@ -72,7 +75,8 @@ export function checkInvoice(invoice, context) {
   for (const line of lines) {
     assertCents(line.lineCents, 'Line amount');
     lineSum += line.lineCents;
-    if (line.qty != null && line.unitCents != null) {
+    // sumChecked: the reader already proved quantity x price = line amount exactly (prices with part cents).
+    if (!line.sumChecked && line.qty != null && line.unitCents != null) {
       const expected = Math.round(line.qty * line.unitCents);
       if (Math.abs(expected - line.lineCents) > 1) {
         issues.push(issue('line-sum', TO_SUPPLIER,
@@ -95,7 +99,18 @@ export function checkInvoice(invoice, context) {
       issues.push(issue('wrong-store', TO_OWNER, `Billed to ${invoice.store} but ordered by ${order.store}.`));
     }
     const ordered = new Map(order.lines.map((l) => [l.sku, l]));
+    // Freight, delivery fees and surcharges are never on an order. They pass only inside the cap set for extras.
+    const extras = lines.filter((l) => l.extra === true);
+    const extraCents = extras.reduce((t, l) => t + l.lineCents, 0);
+    if (extras.length) {
+      const names = extras.map((l) => l.description ?? l.sku).join(', ');
+      if (extraCents > (limits.extraChargeCents ?? 0)) {
+        issues.push(issue('extra-charge', TO_OWNER, `Extra charges of ${formatCents(extraCents)} (${names}) are over what is allowed without asking.`, { cents: extraCents }));
+        heldCents += extraCents;
+      } else notes.push({ code: 'extra-charge', cents: extraCents, message: `Extra charges of ${formatCents(extraCents)} (${names}).` });
+    }
     for (const line of lines) {
+      if (line.extra === true) continue;
       const want = ordered.get(line.sku);
       if (!want) {
         issues.push(issue('not-ordered', TO_SUPPLIER, `"${line.description ?? line.sku}" was not on the order.`, { sku: line.sku, cents: line.lineCents }));
@@ -114,18 +129,18 @@ export function checkInvoice(invoice, context) {
       if (line.unitCents == null) continue;
       if (!agreed) {
         // The catalogue has no price (or a zero price) for this item, so there is nothing to compare.
-        notes.push({ code: 'price-unknown', sku: line.sku, unitCents: line.unitCents, message: `${name} has no agreed price in the catalogue. Billed ${formatCents(line.unitCents)} each.` });
+        notes.push({ code: 'price-unknown', sku: line.sku, unitCents: line.unitCents, message: `${name} has no agreed price in the catalogue. Billed ${each(line.unitCents)} each.` });
       } else if (line.unitCents - agreed > tolerance) {
         const over = Math.round((line.unitCents - agreed) * line.qty);
         issues.push(issue('price', TO_SUPPLIER,
-          `${name}: billed ${formatCents(line.unitCents)} each, agreed price is ${formatCents(agreed)}.`,
+          `${name}: billed ${each(line.unitCents)} each, agreed price is ${formatCents(agreed)}.`,
           { sku: line.sku, cents: over, fromCents: agreed, toCents: line.unitCents, percent: percent(agreed, line.unitCents) }));
         heldCents += over;
       } else if (agreed - line.unitCents > tolerance) {
         // A price drop never holds a bill. It is recorded so the owner hears about it and the catalogue can follow.
         notes.push({ code: 'price-drop', sku: line.sku, fromCents: agreed, toCents: line.unitCents, percent: percent(agreed, line.unitCents),
           savedCents: Math.round((agreed - line.unitCents) * line.qty),
-          message: `${name} dropped from ${formatCents(agreed)} to ${formatCents(line.unitCents)} each.` });
+          message: `${name} dropped from ${formatCents(agreed)} to ${each(line.unitCents)} each.` });
       }
     }
   }
