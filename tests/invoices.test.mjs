@@ -202,6 +202,19 @@ test('invoice: a unit price printed to a fraction of a cent is checked with the 
   assert.equal(r.check.issues.some((i) => i.code === 'line-sum'), false);
 });
 
+test('invoice: a delivery fee is an extra charge, not an item missing from the order', () => {
+  const withFee = (limits) => { const b = books(); b.limits = { ...b.limits, ...limits }; return run(greensRaw({ lines: [
+    { code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '6', unit: 'CTN', unit_price: '32.00', line_total: '192.00' },
+    { code: 'TOM10', description: 'TOMATOES 10KG', quantity: '4', unit: 'CTN', unit_price: '26.00', line_total: '104.00' },
+    { code: null, description: 'Delivery fee', quantity: '1', unit: 'EA', unit_price: '15.00', line_total: '15.00' }], subtotal: '311.00', total: '311.00' }), email(), b); };
+  const allowed = withFee({ extraChargeCents: 2000 });
+  assert.equal(allowed.check.issues.some((i) => i.code === 'not-ordered'), false);
+  assert.equal(allowed.bill.status, 'ready');
+  const over = withFee({});
+  assert.deepEqual(over.check.issues.map((i) => i.code), ['extra-charge']);
+  assert.equal(over.forOwner, true);
+});
+
 test('bank details: different details on an invoice freeze the supplier and go to the owner', () => {
   const r = run(greensRaw({ bank: { bsb: '484-799', account_number: '55556666', account_name: 'Sample Greens' } }));
   assert.equal(r.check.issues.find((i) => i.code === 'bank-details-changed').freezeSupplier, true);

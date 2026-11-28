@@ -37,9 +37,6 @@ export function checkReading({ reading, message, file, books }) {
       priceChanges: [], bill: null, forOwner: true, freezeSupplier: flags.some((f) => f.freezeSupplier), summary: `Credit note ${invoice.number} from ${supplier?.name ?? 'an unknown sender'}.` };
   }
   const check = checkInvoice(invoice, context);
-  // A unit price printed to a fraction of a cent was already checked against its line with the exact figure.
-  const exact = new Set(lines.filter((l) => l.sumChecked).map((l) => l.sku));
-  check.issues = check.issues.filter((i) => !(i.code === 'line-sum' && exact.has(i.sku)));
   const name = (sku) => lines.find((l) => l.sku === sku)?.description ?? sku;
   const priceChanges = [
     ...check.issues.filter((i) => i.code === 'price').map((i) => ({ sku: i.sku, name: name(i.sku), direction: 'up', fromCents: i.fromCents, toCents: i.toCents, percent: i.percent })),

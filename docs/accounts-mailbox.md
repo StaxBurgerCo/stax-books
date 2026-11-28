@@ -51,7 +51,7 @@ The sign-in must be kept encrypted by the service (`tokens.load` / `tokens.save`
 
 - Not yet run against a real invoice or the real mailbox. The tests use made-up invoices and a fake Microsoft.
 - Order units against invoice units: an order in cartons billed in kilos will show as a quantity or price difference. Needs real invoices from each supplier to settle per supplier.
-- Freight, levies and surcharges come through as `EXTRA:` lines, which `checkInvoice` reports as "not on the order". Whether a delivery fee should hold a bill is a rule for the core checks.
+- Freight, levies and surcharges go to `checkInvoice` as `extra` lines. They pass up to `limits.extraChargeCents` (0 until Zaynn sets one) and otherwise go to the owner.
 - One file is read as one invoice. A PDF holding several invoices is not split yet.
 - Credit notes are recognised and sent to the owner; they are not yet applied against a bill.
 - `seen` (which emails were handled) is in memory; the service needs to keep it.
