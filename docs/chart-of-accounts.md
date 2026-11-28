@@ -35,4 +35,8 @@ on both, then compare 12 months through `sharedPnl` before and after: every tota
 ## Known limits
 - About half of Timpecha's bills reached Xero as one unlabelled amount, so that history stays on
   "Food - Other, not split" until those invoices are read line by line.
-- "Austral Meat is beef" and "Nice 'n' Fresh is chicken" are supplier rules waiting on Zaynn's yes.
+- "Austral Meat is beef" and "Nice 'n' Fresh is chicken": confirmed by Zaynn, 29 Nov 2026.
+- Fatman supplies fryer oil and also cleans the fryers (Zaynn, 29 Nov 2026), so it is not a single-kind
+  supplier: a new Fatman line with no item detail is held. Past lump lines keep the side the bookkeeper chose.
+- A line that describes work done, a hire or rent is never placed by a product word in it. Delivery
+  charges on any bill go to 4490 Freight and courier.
