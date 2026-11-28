@@ -47,3 +47,7 @@ tab, reports, and the scheduler. None of these can be finished without the acces
 ## Hosting and sign-in
 
 `src/server.mjs` serves the dashboard, the owner sign-in (`src/owner-access.mjs`) and the Connections page with the Xero and mailbox connect buttons. `render.yaml` and `docs/hosting.md` describe the Render service.
+
+## Payroll
+
+`docs/payroll.md`: Books checks the Xero draft pay run against the Workforce week line by line, posts it when everything agrees (off by default), tracks super against its deadline, and reports leave owed and award rate changes.

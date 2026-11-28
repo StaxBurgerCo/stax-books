@@ -137,6 +137,12 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
     bankTransactions: ({ modifiedSince } = {}) => pages('accounting', 'BankTransactions', 'BankTransactions', {}, { modifiedSince }),
     payRuns: () => pages('payroll', 'PayRuns', 'PayRuns'),
     payRun: async (id) => (await get('payroll', `PayRuns/${encodeURIComponent(id)}`))?.PayRuns?.[0] ?? null,
+    // Look-only payroll reads for the pay run checks, super and leave (src/payroll-run.mjs).
+    payslip: async (id) => (await get('payroll', `Payslip/${encodeURIComponent(id)}`))?.Payslip ?? null,
+    payrollEmployees: () => pages('payroll', 'Employees', 'Employees'),
+    payrollEmployee: async (id) => (await get('payroll', `Employees/${encodeURIComponent(id)}`))?.Employees?.[0] ?? null,
+    payItems: async () => (await get('payroll', 'PayItems'))?.PayItems ?? {},
+    payrollSettings: async () => (await get('payroll', 'Settings'))?.Settings ?? {},
     /** Post a draft pay run. Only after checkPayRun passes. Goes through the guard like every write. */
     postPayRun: (id, detail = {}) => write({ action: 'post-pay-run', api: 'payroll', path: `PayRuns/${encodeURIComponent(id)}`, body: [{ PayRunStatus: 'POSTED' }], detail: { payRunId: id, ...detail } }),
     write,

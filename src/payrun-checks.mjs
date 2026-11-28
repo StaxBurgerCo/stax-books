@@ -6,7 +6,7 @@ import { assertCents } from './money.mjs';
 /**
  * @param {object} input
  * @param {Array} input.payslips  from Xero: [{ employeeId, name, grossCents, taxCents, superCents, netCents, hours }]
- * @param {Array} input.expected  from Workforce: [{ employeeId, name, grossCents, hours, firstPay?, finalPay?, backPay?, blocked? }]
+ * @param {Array} input.expected  from Workforce: [{ employeeId, name, grossCents, hours, firstPay?, finalPay?, backPay?, blocked?, grossToleranceCents?, superExempt?, superBaseCents? }]
  * @param {number[]} [input.recentTotalsCents]  store gross for the last few pay runs
  * @param {number} [input.rosteredCostCents]
  * @param {object} [input.limits] { totalVariance: 0.15, superRate: 0.12 }
@@ -29,7 +29,9 @@ export function checkPayRun({ payslips, expected, recentTotalsCents = [], roster
     if (!slip) { hold('missing-payslip', `${e.name} worked this week but has no payslip.`, e.employeeId); continue; }
     assertCents(slip.grossCents, 'Payslip gross');
     assertCents(e.grossCents, 'Expected gross');
-    if (slip.grossCents !== e.grossCents) {
+    // grossToleranceCents: Xero rounds each earnings line by itself, so a caller that has matched every line's hours and
+    // rate may allow a cent per line. Without it the two must be equal.
+    if (Math.abs(slip.grossCents - e.grossCents) > (e.grossToleranceCents ?? 0)) {
       hold('gross-mismatch', `${e.name}: Xero says ${slip.grossCents} cents gross, Workforce says ${e.grossCents}.`, e.employeeId);
     }
     if (e.hours != null && slip.hours != null && Math.abs(slip.hours - e.hours) > 0.001) {
