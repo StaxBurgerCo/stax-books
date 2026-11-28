@@ -1,0 +1,119 @@
+// The scheduled run on the Books service: every so often, read what is new in each connected store mailbox,
+// keep the results, and raise supplier queries through the write guard. Also keeps, on disk, which emails were
+// handled and which queries have gone, so a restart never reads or sends anything twice.
+// It reads the mailboxes with GET only. The one thing it can send is a supplier query, and only when Books is live.
+
+import { DatabaseSync } from 'node:sqlite';
+import { readInbox } from './mailbox-invoices.mjs';
+import { supplierQuery, sendSupplierQuery } from './mailbox-send.mjs';
+
+const FIRST_LOOK_BACK_DAYS = 14;
+
+/** What is kept about a result. Bank details printed on an invoice are never stored. */
+function forKeeping(result) {
+  const { invoice, ...rest } = result;
+  return { ...rest, invoice: invoice ? { ...invoice, bank: invoice.bank ? '[printed on the invoice]' : null } : invoice ?? null };
+}
+
+/** Seen emails, sent queries and results, in one small database file (or in memory for tests). */
+export function openInvoiceStore(path = ':memory:') {
+  const db = new DatabaseSync(path);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS mail_seen (key TEXT PRIMARY KEY, at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS mail_sent (key TEXT PRIMARY KEY, at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS invoice_results (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, store TEXT, kind TEXT NOT NULL, supplier_id TEXT, number TEXT,
+      status TEXT, for_owner INTEGER NOT NULL, body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS mail_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, summary TEXT NOT NULL);
+  `);
+  const set = (table) => {
+    const has = db.prepare(`SELECT 1 FROM ${table} WHERE key = ?`), add = db.prepare(`INSERT OR IGNORE INTO ${table} (key, at) VALUES (?, ?)`);
+    return { has: (key) => Boolean(has.get(key)), add: (key) => { add.run(key, new Date().toISOString()); } };
+  };
+  const insert = db.prepare('INSERT INTO invoice_results (at, store, kind, supplier_id, number, status, for_owner, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  const rows = db.prepare('SELECT * FROM invoice_results ORDER BY id DESC LIMIT ?');
+  const invoices = db.prepare("SELECT body FROM invoice_results WHERE kind = 'invoice'");
+  const addRun = db.prepare('INSERT INTO mail_runs (at, summary) VALUES (?, ?)'), lastRun = db.prepare('SELECT * FROM mail_runs ORDER BY id DESC LIMIT 1');
+  return {
+    db, seen: set('mail_seen'), sent: set('mail_sent'),
+    save(result, at = new Date().toISOString()) {
+      insert.run(at, result.store ?? result.message?.store ?? null, result.kind, result.supplier?.id ?? null, result.invoice?.number ?? null, result.bill?.status ?? null, result.forOwner ? 1 : 0, JSON.stringify(forKeeping(result)));
+    },
+    /** Newest first. */
+    list(limit = 200) { return rows.all(limit).map((r) => ({ id: r.id, at: r.at, ...JSON.parse(r.body) })); },
+    /** Invoices already entered, for catching copies, and the orders already taken by a ready bill. */
+    known() {
+      const knownInvoices = [], usedOrderIds = new Set();
+      for (const { body } of invoices.all()) {
+        const r = JSON.parse(body);
+        if (r.invoice?.number) knownInvoices.push({ supplierId: r.invoice.supplierId, number: r.invoice.number, date: r.invoice.date, totalCents: r.invoice.totalCents });
+        if (r.order?.id && r.bill?.status === 'ready') usedOrderIds.add(r.order.id);
+      }
+      return { knownInvoices, usedOrderIds };
+    },
+    recordRun(summary, at = new Date().toISOString()) { addRun.run(at, JSON.stringify(summary)); },
+    lastRun() { const r = lastRun.get(); return r ? { at: r.at, ...JSON.parse(r.summary) } : null; },
+  };
+}
+
+/**
+ * @param {object} options
+ *   mailboxes         the store mailboxes (from createMailbox); ones that are not connected are skipped
+ *   reader            from createInvoiceReader; the run waits while it is off
+ *   loadInvoiceBooks  async () => { suppliers, orders, limits } from Workforce and the payee list, or null while that link is not connected
+ *   store             from openInvoiceStore
+ *   audit, settings   the audit log and the Books settings (mode, paused)
+ */
+export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, audit, settings, fetcher = fetch, now = () => Date.now() }) {
+  let running = false, timer = null;
+
+  async function runOnce() {
+    if (running) return { skipped: 'the last run is still going' };
+    running = true;
+    try {
+      const connected = (mailboxes ?? []).filter((m) => m.status().connected);
+      // Waiting is not a verdict: nothing is marked seen, so every email is still there when the missing piece arrives.
+      const waiting = !connected.length ? 'no mailbox is connected' : !reader?.enabled ? 'invoice reading is not set up' : null;
+      const books = waiting ? null : await loadInvoiceBooks();
+      if (waiting || !books) {
+        const summary = { skipped: waiting ?? 'the Workforce orders and suppliers are not connected' };
+        store.recordRun(summary, new Date(now()).toISOString());
+        return summary;
+      }
+      const { knownInvoices, usedOrderIds } = store.known();
+      const since = new Date(Date.parse(store.lastRun()?.readFrom ?? '') || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
+      const started = new Date(now()).toISOString();
+      const out = await readInbox({ mailboxes: connected, reader, audit, settings, seen: store.seen, since,
+        books: { ...books, knownInvoices: [...(books.knownInvoices ?? []), ...knownInvoices], usedOrderIds: new Set([...(books.usedOrderIds ?? []), ...usedOrderIds]) } });
+      let queries = 0, sent = 0;
+      for (const result of out.results) {
+        store.save(result, started);
+        const { email } = supplierQuery(result, books.suppliers?.[result.supplier?.id]);
+        const box = email && connected.find((m) => m.store === result.store);
+        if (!email || !box) continue;
+        queries += 1;
+        const outcome = await sendSupplierQuery({ mailbox: box, email, store: result.store, settings, audit, sent: store.sent, fetcher });
+        if (outcome.done) sent += 1;
+      }
+      // The next run looks again from a day before this one started: emails can land late, and "seen" stops repeats.
+      const summary = { read: out.read, found: out.results.length, ready: out.results.filter((r) => r.bill?.status === 'ready').length,
+        held: out.results.filter((r) => r.bill?.status === 'held' || r.kind === 'unreadable').length, forOwner: out.results.filter((r) => r.forOwner).length,
+        supplierQueries: queries, sent, stopped: out.stopped, readFrom: out.stopped ? since : new Date(now() - 86400000).toISOString() };
+      store.recordRun(summary, started);
+      return summary;
+    } finally { running = false; }
+  }
+
+  return {
+    runOnce,
+    /** Run now and then every `everyMinutes`. A failed run is logged and the next one still happens. */
+    start({ everyMinutes = 15 } = {}) {
+      const go = () => runOnce().catch((error) => { audit?.record({ action: 'failed:invoice-run', mode: settings.mode, detail: { error: String(error?.message ?? error) } }); });
+      timer = setInterval(go, Math.max(1, everyMinutes) * 60000);
+      timer.unref?.();
+      go();
+      return () => clearInterval(timer);
+    },
+    status: () => store.lastRun(),
+  };
+}

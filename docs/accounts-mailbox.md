@@ -43,6 +43,23 @@ issues `checkInvoice` addressed to the supplier (price, quantity, not ordered, s
 - Changed bank details, an unknown sender, a sender that belongs to another supplier and a wrong ABN are never raised with the sender. They go to Zaynn.
 - The mailbox must be created with `allowSend: true`, and the sign-in must have granted `Mail.Send`. A sign-in that can change or delete mail is still refused.
 
+## The scheduled run
+
+`src/mailbox-run.mjs`. `openInvoiceStore(path)` keeps, in one database file, which emails were handled, which
+supplier queries have gone, every result (without bank details) and a line per run. `createInvoiceRun({...})`
+gives `runOnce()` and `start({ everyMinutes })`. A run waits, marking nothing as seen, while no mailbox is
+connected, the reader has no key, or `loadInvoiceBooks()` returns null (the Workforce link). The first run looks
+back 14 days. Supplier queries go through `sendSupplierQuery`, so they are only logged until Books is live.
+
+To switch it on in the service:
+
+    const invoices = createInvoiceRun({ mailboxes: Object.values(mail), reader: createInvoiceReader(), loadInvoiceBooks,
+      store: openInvoiceStore(`${dataDir}/invoices.sqlite`), audit, settings });
+    invoices.start({ everyMinutes: 15 });
+
+`loadInvoiceBooks` must return `{ suppliers, orders, limits }` (see `fromWorkforce` in `invoice-reader-workforce.mjs`)
+once Books can read the Workforce suppliers and orders. That link does not exist yet.
+
 ## Connecting the real mailbox (not done yet)
 
 A Microsoft app registration of its own, separate from the Workforce one that sends mail, so the sign-in can
@@ -66,4 +83,4 @@ The sign-in must be kept encrypted by the service (`tokens.load` / `tokens.save`
 - Freight, levies and surcharges go to `checkInvoice` as `extra` lines. They pass up to `limits.extraChargeCents` (0 until Zaynn sets one) and otherwise go to the owner.
 - One file is read as one invoice. A PDF holding several invoices is not split yet.
 - Credit notes are recognised and sent to the owner; they are not yet applied against a bill.
-- `seen` (which emails were handled) is in memory; the service needs to keep it.
+- Books cannot read the Workforce suppliers and orders yet, so the scheduled run has nothing to match against. That needs a read-only feed from Workforce (a change on both sides).
