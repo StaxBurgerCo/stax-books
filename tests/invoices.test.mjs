@@ -10,6 +10,8 @@ import { openAudit } from '../src/audit.mjs';
 import { fetchWorkforceFeed, feedToBooks, workforceBooksLoader } from '../src/workforce-feed.mjs';
 import { openInvoiceStore, createInvoiceRun } from '../src/mailbox-run.mjs';
 import { supplierQuery, sendSupplierQuery, memorySent } from '../src/mailbox-send.mjs';
+import { lookUp, isBillingService } from '../src/invoice-reader-register.mjs';
+import { decide, ACTIONS } from '../src/invoice-reader-decide.mjs';
 
 // ---- sample books: a Workforce workspace state and Books' confirmed payee list ----
 const workforce = () => ({
@@ -328,6 +330,85 @@ test('other documents: statements are not entered, credit notes and unknown send
   assert.equal(stranger.check.issues[0].code, 'unknown-supplier');
   assert.equal(stranger.bill, null);
   assert.equal(stranger.forOwner, true);
+});
+
+// ---- the register and the decision ----
+// Made-up register entries: a pest controller with no order ever, and a drinks company ordered in its own portal.
+const register = [
+  { key: 'sample-pest', name: 'Sample Pest Control', abn: '99888777666', kind: 'service', what: 'pest control', names: ['sample pest'] },
+  { key: 'sample-linen', name: 'Sample Linen', abn: null, kind: 'service', what: 'linen', names: ['sample linen'] },
+  { key: 'sample-cola', name: 'Sample Cola Partners', abn: '12121212121', kind: 'stock', what: 'drinks', names: ['sample cola'], orderedOutsideWorkforce: true },
+];
+const pestRaw = (over = {}) => greensRaw({ supplier_name: 'Sample Pest Control Pty Ltd', supplier_abn: '99 888 777 666', invoice_number: 'PC-77', customer_account: '',
+  lines: [{ code: '', description: 'Monthly pest service', quantity: '1', unit: 'EA', unit_price: '150.00', line_total: '150.00' }], subtotal: '150.00', gst: '15.00', total: '165.00', bank: null, ...over });
+const choose = (r, more = {}) => decide(r, { register, knownInvoices: [], limits: {}, ...more });
+
+test('register: the printed ABN decides who it is, a name only counts when no ABN says otherwise', () => {
+  assert.deepEqual([lookUp({ abn: '99 888 777 666', name: 'Anything At All' }, register).entry.key, lookUp({ abn: '99 888 777 666' }, register).by], ['sample-pest', 'abn']);
+  assert.equal(lookUp({ name: 'SAMPLE LINEN SERVICES PTY LTD' }, register).by, 'name');
+  // A look-alike name printed with somebody else's ABN is not the business in the register.
+  assert.equal(lookUp({ abn: '10101010101', name: 'Sample Pest Control' }, register), null);
+  assert.equal(lookUp({ abn: '10101010101', name: 'Sample Linen' }, register).entry.key, 'sample-linen');
+  assert.equal(lookUp({ name: 'Nobody We Know' }, register), null);
+  assert.equal(isBillingService('messaging-service@post.xero.com'), true);
+  assert.equal(isBillingService('accounts@samplegreens.example'), false);
+  assert.equal(isBillingService('accounts@notpost.xero.com.example'), false);
+});
+
+test('decision: every result ends in exactly one action with its reason', async () => {
+  const good = choose(run(greensRaw()));
+  assert.deepEqual([good.action, good.ready, good.amountCents], ['enter-bill', true, 29600]);
+  // The supplier billed more than was ordered: Books writes to them, nobody else is needed.
+  const over = choose(run(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '8', unit: 'CTN', unit_price: '32.00', line_total: '256.00' }, greensRaw().lines[1]], subtotal: '360.00', total: '360.00' })));
+  assert.equal(over.action, 'query-supplier');
+  assert.ok(over.reasons.includes('quantity'));
+  assert.equal(choose(run(greensRaw({ document_type: 'statement' }))).action, 'reconcile-statement');
+  assert.equal(choose(run(greensRaw({ document_type: 'statement' }))).ready, false);
+  assert.equal(choose(run(greensRaw({ document_type: 'other' }))).action, 'file');
+  const stranger = choose(run(greensRaw({ supplier_name: 'Totally New Foods', supplier_abn: '10101010101' }), email({ from: 'bill@newfoods.example' })));
+  assert.equal(stranger.action, 'ask-owner');
+  assert.match(stranger.why, /does not know/);
+  const unreadable = choose({ kind: 'unreadable', summary: 'The scan is too faint.', message: email(), forOwner: true });
+  assert.equal(unreadable.action, 'ask-owner');
+  const skipped = await processMessage({ message: email({ subject: 'Statement for November' }), files: [{ ...file, kind: 'pdf', bytes: new Uint8Array(1) }], reader: { enabled: true, read: async () => { throw new Error('must not be read'); } }, books: books() });
+  assert.equal(skipped[0].decision.action, 'reconcile-statement');
+  for (const r of [good, over, stranger, unreadable]) { assert.ok(ACTIONS.includes(r.action)); assert.ok(r.why.length > 10); }
+});
+
+test('decision: changed bank details outrank everything and go to the owner as urgent', () => {
+  const r = choose(run(greensRaw({ bank: { bsb: '484-799', account_number: '55556666', account_name: 'Sample Greens' } })));
+  assert.deepEqual([r.action, r.urgent], ['ask-owner', true]);
+  assert.equal(JSON.stringify(r).includes('55556666'), false);
+  // Even from a known service supplier that would otherwise go straight in.
+  const pest = choose(run(pestRaw({ mentions_bank_change: true }), email({ from: 'accounts@samplepest.example', text: 'We have changed bank accounts.' })));
+  assert.deepEqual([pest.action, pest.urgent], ['ask-owner', true]);
+});
+
+test('decision: a known service supplier needs no order, but is not payable until it is on the confirmed payee list', () => {
+  const r = choose(run(pestRaw(), email({ from: 'messaging-service@post.xero.com', fromName: 'Sample Pest Control' })));
+  assert.equal(r.action, 'enter-service-bill');
+  assert.equal(r.ready, false);
+  assert.match(r.waitingOn, /payee list/);
+  assert.deepEqual([r.supplier.key, r.supplier.knownBy, r.amountCents], ['sample-pest', 'abn', 16500]);
+  // The same name with a different ABN is a stranger, not the pest controller.
+  assert.equal(choose(run(pestRaw({ supplier_abn: '10101010101' }), email({ from: 'bill@elsewhere.example' }))).action, 'ask-owner');
+  // Over the cap for bills with no order: ask first.
+  assert.equal(choose(run(pestRaw(), email({ from: 'messaging-service@post.xero.com' })), { limits: { serviceBillCents: 10000 } }).action, 'ask-owner');
+  // An invoice that does not add up is not waved through because no order is expected.
+  const wrong = choose(run(pestRaw({ total: '175.00' }), email({ from: 'messaging-service@post.xero.com' })));
+  assert.notEqual(wrong.action, 'enter-service-bill');
+});
+
+test('decision: a credit note comes off the invoice it names, or is asked back when that invoice is already paid', () => {
+  const credit = run(greensRaw({ document_type: 'credit_note', invoice_number: 'CN-9', order_reference: 'Credit for invoice SG-1001', total: '-32.00' }));
+  const open = choose(credit, { knownInvoices: [{ supplierId: 'greens', number: 'SG-1001', totalCents: 29600 }] });
+  assert.deepEqual([open.action, open.against, open.refund, open.amountCents], ['apply-credit', 'SG-1001', false, 3200]);
+  const paid = choose(credit, { knownInvoices: [{ supplierId: 'greens', number: 'SG-1001', totalCents: 29600, paid: true }] });
+  assert.deepEqual([paid.against, paid.refund], ['SG-1001', true]);
+  // Another supplier's invoice with the same number is not the one being credited.
+  assert.equal(choose(credit, { knownInvoices: [{ supplierId: 'packs', number: 'SG-1001', totalCents: 1 }] }).against, null);
+  const unknown = choose(run(greensRaw({ document_type: 'credit_note', supplier_name: 'Totally New Foods', supplier_abn: '10101010101' }), email({ from: 'bill@newfoods.example' })));
+  assert.equal(unknown.action, 'ask-owner');
 });
 
 test('reader: the schema stays inside what the API will compile (no "string or null" fields, nothing optional)', () => {

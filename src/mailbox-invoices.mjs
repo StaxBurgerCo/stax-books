@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { checkInvoice, canAutoApprove, TO_OWNER } from './invoice-checks.mjs';
 import { prepareInvoice, mentionsBankChange, matchSupplier, changesSinceLastInvoice } from './invoice-reader-match.mjs';
 import { unreadable, ReaderError } from './invoice-reader.mjs';
+import { decide } from './invoice-reader-decide.mjs';
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const brief = (m) => ({ id: m.internetMessageId ?? m.id, from: m.from, subject: m.subject, receivedAt: m.receivedAt, mailbox: m.mailbox ?? null, store: m.store ?? null });
@@ -31,7 +32,8 @@ export function rememberPrices(into, result) {
  * @returns {object} { kind, message, file, supplier, store, order, invoice, check, flags, priceChanges, bill, forOwner, freezeSupplier, summary }
  */
 export function checkReading({ reading, message, file, books }) {
-  const base = { message: brief(message), file: file ? { name: file.name, sha256: file.sha256 } : null, ...(reading.usage ? { usage: reading.usage } : {}) };
+  const base = { message: brief(message), file: file ? { name: file.name, sha256: file.sha256 } : null, ...(reading.usage ? { usage: reading.usage } : {}),
+    issuer: { name: reading.supplierName ?? null, abn: reading.supplierAbn ?? null } };
   const emailText = `${message.subject ?? ''}\n${message.text ?? ''}`;
   if (reading.readable && NOT_INVOICES[reading.documentType]) {
     const notice = reading.mentionsBankChange || mentionsBankChange(emailText);
@@ -47,7 +49,7 @@ export function checkReading({ reading, message, file, books }) {
       forOwner: true, freezeSupplier: flags.some((f) => f.freezeSupplier), summary: why };
   }
   if (reading.documentType === 'credit_note') {
-    return { ...base, kind: 'credit-note', supplier: supplierOut, store, order: order ? { id: order.id } : null, invoice, check: { issues: [], notes: [], heldCents: 0 }, flags,
+    return { ...base, creditFor: reading.orderReference ?? null, kind: 'credit-note', supplier: supplierOut, store, order: order ? { id: order.id } : null, invoice, check: { issues: [], notes: [], heldCents: 0 }, flags,
       priceChanges: [], bill: null, forOwner: true, freezeSupplier: flags.some((f) => f.freezeSupplier), summary: `Credit note ${invoice.number} from ${supplier?.name ?? 'an unknown sender'}.` };
   }
   const check = checkInvoice(invoice, context);
@@ -109,6 +111,8 @@ export async function processMessage({ message, files = [], reader, books }) {
       forOwner: true, freezeSupplier: Boolean(supplier), summary: 'An email about changed bank details. Goes to Zaynn.' });
   }
   if (!results.length) results.push({ kind: 'ignored', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, summary: 'No invoice attached.' });
+  // Every result leaves with one decision: what Books does next, and why.
+  for (const r of results) r.decision = decide(r, { register: books.register ?? [], knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {} });
   return results;
 }
 
