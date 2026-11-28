@@ -84,7 +84,7 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
     const connections = await call('GET', CONNECTIONS_URL, { tenant: false });
     const linked = (connections ?? []).some((c) => c.tenantId === tenantId);
     const org = (await get('accounting', 'Organisation'))?.Organisations?.[0];
-    return { tenantId: linked ? tenantId : null, legalName: org?.LegalName ?? null, abn: org?.TaxNumber ?? null, name: org?.Name ?? null, isDemo: Boolean(org?.IsDemoCompany) };
+    return { tenantId: linked ? tenantId : null, legalName: org?.LegalName ?? null, abn: org?.TaxNumber || org?.RegistrationNumber || null, name: org?.Name ?? null, isDemo: Boolean(org?.IsDemoCompany) };
   }
 
   async function write({ action, api, method = 'POST', path, body, detail }) {

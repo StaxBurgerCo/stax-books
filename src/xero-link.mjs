@@ -179,7 +179,7 @@ export function createXeroLink({ settings, tokens, expected = {}, demoOnly = tru
       if (tenantId) fresh = connections.filter((c) => c.tenantId === tenantId);
       const describe = async (c) => {
         const o = (await apiGet(ORGANISATION_URL, signIn.accessToken, c.tenantId))?.Organisations?.[0];
-        return o ? { name: o.Name ?? c.tenantName ?? null, legalName: o.LegalName ?? null, abn: o.TaxNumber ?? null, isDemo: Boolean(o.IsDemoCompany), country: o.CountryCode ?? null } : null;
+        return o ? { name: o.Name ?? c.tenantName ?? null, legalName: o.LegalName ?? null, abn: o.TaxNumber || o.RegistrationNumber || null, isDemo: Boolean(o.IsDemoCompany), country: o.CountryCode ?? null } : null;
       };
       let chosen = fresh.length === 1 ? fresh[0] : null;
       let organisation = chosen ? await describe(chosen) : null;

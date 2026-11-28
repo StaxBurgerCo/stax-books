@@ -123,6 +123,12 @@ test('xero: a read-only link sends nothing but GET', async () => {
   assert.ok(calls.every((m) => m === 'GET'));
 });
 
+test('xero: the ABN is read from the registration number when Xero leaves the tax number blank', async () => {
+  const fetcher = async (url) => Response.json(new URL(url).pathname === '/connections' ? [{ tenantId: DEMO }] : { Organisations: [{ LegalName: 'EXAMPLE BURGERS PTY LTD', TaxNumber: '', RegistrationNumber: '11222333444' }] });
+  const xero = createXero({ store: 'prospect', tenantId: DEMO, getAccessToken: async () => 't', settings: loadSettings({}), audit: { record: () => ({ seq: 1 }) }, fetcher });
+  assert.equal((await xero.identify()).abn, '11222333444');
+});
+
 test('xero: months, dates and report figures are read exactly', () => {
   assert.deepEqual(monthRange('2026-02'), { from: '2026-02-01', to: '2026-02-28' });
   assert.deepEqual(monthRange('2024-02'), { from: '2024-02-01', to: '2024-02-29' });
