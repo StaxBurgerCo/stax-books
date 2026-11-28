@@ -68,7 +68,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   const addressOf = (req) => String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? 'unknown').split(',')[0].trim();
 
   const send = (res, status, body, type = 'application/json; charset=utf-8', headers = {}) => {
-    res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', ...headers });
+    res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin', ...headers });
     res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
   };
   const page = (res, status, title, inner, headers) => send(res, status, shell(title, inner), 'text/html; charset=utf-8', headers);
@@ -80,7 +80,9 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   };
   // A form may only be posted from Books' own pages.
   const sameSite = (req) => {
-    const origin = req.headers.origin;
+    // A browser sends "Origin: null" when the page hid its referrer, so "null" is treated as no Origin at all
+    // and the browser's own Sec-Fetch-Site (which a page cannot forge) decides.
+    const origin = req.headers.origin === 'null' ? '' : req.headers.origin;
     if (!origin) return req.headers['sec-fetch-site'] ? req.headers['sec-fetch-site'] === 'same-origin' : !hosted;
     try { return new URL(origin).host === req.headers.host; } catch { return false; }
   };

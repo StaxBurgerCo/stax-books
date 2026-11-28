@@ -71,6 +71,13 @@ test('server: hosted, nothing opens without the owner sign-in', async () => {
     assert.equal((await signIn(base, 'not the password')).status, 401);
     assert.equal((await fetch(`${base}/login`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'https://elsewhere.example' }, body: new URLSearchParams({ password: PASSWORD }) })).status, 403);
 
+    // A real browser can send "Origin: null" on a form post; its own Sec-Fetch-Site then decides.
+    const form = (extra) => fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'null', ...extra }, body: new URLSearchParams({ password: PASSWORD }) });
+    assert.equal((await form({ 'sec-fetch-site': 'same-origin' })).status, 303);
+    assert.equal((await form({ 'sec-fetch-site': 'cross-site' })).status, 403);
+    assert.equal((await form({})).status, 403);
+    assert.equal((await fetch(`${base}/login`)).headers.get('referrer-policy'), 'same-origin');
+
     const ok = await signIn(base);
     assert.equal(ok.status, 303);
     assert.match(ok.headers.get('set-cookie'), /HttpOnly; SameSite=Lax; Max-Age=43200; Secure$/);
