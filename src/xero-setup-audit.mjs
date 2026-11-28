@@ -37,6 +37,7 @@ export async function runSetupAudit({ links, today, monthsBack = 12 }) {
     const invoices = await read('bills and sales invoices', () => xero.invoices({ from }), null);
     const money = await read('spend and receive money', () => xero.moneyInAndOut({ from }), null);
     const journals = await read('manual journals', () => xero.manualJournals({ from }), null);
+    const credits = await read('credit notes', () => xero.creditNotes({ from }), null);
     const open = await read('unreconciled items', () => xero.unreconciled(), null);
 
     const yearRows = byMonth ? [...byMonth.flatMap((m) => m.rows).reduce((map, r) => map.set(r.accountId, { ...r, cents: (map.get(r.accountId)?.cents ?? 0) + r.cents }), new Map()).values()] : null;
@@ -47,7 +48,7 @@ export async function runSetupAudit({ links, today, monthsBack = 12 }) {
       setup: auditSetup({ store, accounts, pnl: yearRows }),
       tax: taxRates || tracking ? auditTaxAndTracking({ taxRates: taxRates ?? [], trackingCategories: tracking ?? [] }) : null,
       pnl: byMonth ? clearPnl({ accounts, months: byMonth }) : null,
-      coding: invoices || money || journals ? { ...auditCoding({ accounts, lines: documentLines({ invoices: invoices ?? [], moneyInAndOut: money ?? [], manualJournals: journals ?? [] }).filter((l) => l.date && l.date >= from && l.date <= to) }), read: { bills: invoices !== null, money: money !== null, journals: journals !== null } } : null,
+      coding: invoices || money || journals || credits ? { ...auditCoding({ accounts, lines: documentLines({ invoices: invoices ?? [], moneyInAndOut: money ?? [], manualJournals: journals ?? [], creditNotes: credits ?? [] }).filter((l) => l.date && l.date >= from && l.date <= to) }), read: { bills: invoices !== null, money: money !== null, journals: journals !== null, creditNotes: credits !== null } } : null,
       unreconciled: open ? unreconciledSummary({ unreconciled: open, accounts, today }) : null,
       clearing: trial ? clearingBalances({ accounts, trialBalance: trial }) : null,
       notRead,

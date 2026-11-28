@@ -177,9 +177,12 @@ test('audit: coding mistakes are found with exact counts and totals', () => {
     bill(11, 'Void Co', [line('429', 999, 'INPUT', 99.9)], { Status: 'VOIDED' }),
   ];
   const moneyInAndOut = [{ Type: 'RECEIVE', BankTransactionID: 't1', Status: 'AUTHORISED', DateString: '2026-10-06T00:00:00', LineAmountTypes: 'Exclusive', Contact: { Name: 'Till' }, LineItems: [line('200', 500, 'EXEMPTOUTPUT', 0)] }];
-  const lines = documentLines({ invoices, moneyInAndOut });
-  assert.equal(lines.length, 13);
+  const creditNotes = [{ Type: 'ACCPAYCREDIT', CreditNoteID: 'c1', CreditNoteNumber: 'CN-1', Status: 'AUTHORISED', DateString: '2026-10-08T00:00:00', LineAmountTypes: 'Inclusive', Contact: { Name: 'Gas Co' }, LineItems: [line('469', 22, 'INPUT', 2)] }, { Type: 'ACCPAYCREDIT', CreditNoteID: 'c2', Status: 'VOIDED', LineItems: [line('469', 5, 'INPUT', 0.5)] }];
+  const lines = documentLines({ invoices, moneyInAndOut, creditNotes });
+  assert.equal(lines.length, 14);
+  assert.deepEqual([lines.find((l) => l.id === 'c1').source, lines.find((l) => l.id === 'c1').netCents, lines.find((l) => l.id === 'c1').taxCents], ['supplier credit note', -2000, -200]);
   assert.equal(lines.find((l) => l.id === 'b9').netCents, 10000);
+  assert.deepEqual(['b9', 't1', 'c1'].map((id) => lines.find((l) => l.id === id).debitCents), [10000, -50000, -2000]); // a bill adds to a cost, money received adds to income, a supplier credit takes from the cost
   const r = auditCoding({ accounts: chart, lines });
   const by = Object.fromEntries(r.findings.map((f) => [f.code, f]));
   assert.deepEqual(by['coded-to-missing-account'].items.map((i) => [i.account, i.lines, i.netCents]), [['499 Old Account', 1, 1000], ['999', 1, 500]]);
@@ -244,6 +247,7 @@ test('audit: the whole run reads both stores with GET only, reports what Xero wo
       if (path === 'Invoices') return Response.json({ Invoices: [bill(7, 'Temp Staff Co', [line('477', 200, 'INPUT', 20)])] });
       if (path === 'BankTransactions') return Response.json({ BankTransactions: u.searchParams.get('where')?.includes('IsReconciled') ? [{ Type: 'SPEND', Total: 12, DateString: '2026-11-01T00:00:00', BankAccount: { AccountID: 'id-090' } }] : [] });
       if (path === 'ManualJournals') return refuseJournals ? new Response('', { status: 401, headers: { 'www-authenticate': 'Bearer error="insufficient_scope"' } }) : Response.json({ ManualJournals: [] });
+      if (path === 'CreditNotes') return Response.json({ CreditNotes: [{ Type: 'ACCPAYCREDIT', CreditNoteID: 'c1', CreditNoteNumber: 'CN-1', Status: 'PAID', DateString: '2026-10-07T00:00:00', LineAmountTypes: 'Exclusive', Contact: { Name: 'Temp Staff Co' }, LineItems: [line('469', 30, 'INPUT', 3)] }] });
       if (path === 'Payments') return Response.json({ Payments: [] });
       if (path === 'BankTransfers') return Response.json({ BankTransfers: [] });
       return new Response('', { status: 404 });
