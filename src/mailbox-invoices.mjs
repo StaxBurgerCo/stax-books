@@ -31,7 +31,7 @@ export function rememberPrices(into, result) {
  * @returns {object} { kind, message, file, supplier, store, order, invoice, check, flags, priceChanges, bill, forOwner, freezeSupplier, summary }
  */
 export function checkReading({ reading, message, file, books }) {
-  const base = { message: brief(message), file: file ? { name: file.name, sha256: file.sha256 } : null };
+  const base = { message: brief(message), file: file ? { name: file.name, sha256: file.sha256 } : null, ...(reading.usage ? { usage: reading.usage } : {}) };
   const emailText = `${message.subject ?? ''}\n${message.text ?? ''}`;
   if (reading.readable && NOT_INVOICES[reading.documentType]) {
     const notice = reading.mentionsBankChange || mentionsBankChange(emailText);
@@ -70,6 +70,12 @@ export function checkReading({ reading, message, file, books }) {
     summary: ready ? `${supplier.name} invoice ${invoice.number} matched to its order. Bill ready.` : `${supplier?.name ?? 'Unknown sender'} invoice ${invoice.number ?? ''} held: ${heldFor.join(', ')}.` };
 }
 
+// Emails that say in their subject that they are not an invoice. Their attachments are not sent to the reader, which
+// saves about a third of the reading cost. A subject that also says "invoice" is always read: better to pay for a
+// read than to miss a bill. The email text is still checked for a bank-details notice either way.
+const NOT_INVOICE_SUBJECT = /\b(statements?|remittance|order confirmation|sales order|delivery notification|order reminder|account summary|outstanding accounts?|price ?list|newsletter|catalogue)\b/i;
+export const subjectSaysNotAnInvoice = (subject) => NOT_INVOICE_SUBJECT.test(String(subject ?? '')) && !/\binvoices?\b/i.test(String(subject ?? ''));
+
 /**
  * One email. Each PDF or picture attachment is read on its own. An email with no invoice attached is still
  * checked for a change-of-bank-details notice, which always goes to the owner.
@@ -78,7 +84,10 @@ export function checkReading({ reading, message, file, books }) {
 export async function processMessage({ message, files = [], reader, books }) {
   const results = [];
   const emailText = `${message.subject ?? ''}\n${message.text ?? ''}`;
-  for (const f of files) {
+  const skip = files.length > 0 && subjectSaysNotAnInvoice(message.subject);
+  if (skip) results.push({ kind: 'not-an-invoice', documentType: 'other', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, notRead: true,
+    summary: 'The subject says this is not an invoice, so the attachment was not read.' });
+  for (const f of skip ? [] : files) {
     const file = { name: f.name, sha256: sha(f.data) };
     let reading;
     try { reading = await reader.read({ files: [f], email: { from: message.from, subject: message.subject, text: message.text } }); }
