@@ -123,6 +123,11 @@ const DATA = {
     prospect: { nowCents: 2841530, floorCents: 1000000, weeks: [28.4, 27.1, 29.6, 26.2, 24.9, 27.8, 30.3, 28.8, 31.5, 33.0, 30.9, 32.4, 34.1] },
     grove:    { nowCents: 1962075, floorCents: 1000000, weeks: [19.6, 17.9, 18.8, 15.2, 12.6, 11.4, 14.9, 16.3, 18.1, 19.7, 18.4, 20.2, 21.6] },
   },
+  perf: {
+    // one week per entry, oldest first; the last entry is this week so far (Mon to today)
+    prospect: { salesCents: 2741000, lastSalesCents: 2580000, runningPct: 21.5, profitWeeks: [3.1, 3.6, 2.9, 3.8, 4.1, 3.4, 4.4, 5.4] },
+    grove:    { salesCents: 2290000, lastSalesCents: 2378000, runningPct: 23.0, profitWeeks: [1.9, 2.4, 1.2, 2.0, 2.6, 1.8, 2.1, 2.6] },
+  },
   tiles: {
     prospect: { billsDueCents: 684210, billsCount: 9, payRunCents: 1123400, payRunStaff: 16, superDaysLeft: 5, superCents: 131870, heldCents: 191240 },
     grove:    { billsDueCents: 512980, billsCount: 7, payRunCents: 987050, payRunStaff: 14, superDaysLeft: 5, superCents: 118446, heldCents: 73110 },
@@ -194,6 +199,25 @@ function cashChart() {
   return s + '</svg>';
 }
 
+function profitChart() {
+  const keys = store === 'both' ? Object.keys(STORES) : [store];
+  const W = 640, H = 130, L = 34, R = 8, T = 10, B = 22, n = 8;
+  const max = Math.ceil(Math.max(...keys.flatMap((k) => DATA.perf[k].profitWeeks)) / 2) * 2;
+  const y = (v) => T + (H - T - B) * (1 - v / max);
+  const slot = (W - L - R) / n, bw = Math.min(18, (slot - 10) / keys.length);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Profit each week for the last 8 weeks">`;
+  for (const v of [0, max / 2, max]) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#ffffff14"/><text x="${L - 6}" y="${y(v) + 4}" fill="#9e9e9e" font-size="11" text-anchor="end">$${v}k</text>`;
+  for (let i = 0; i < n; i++) {
+    const x0 = L + i * slot + (slot - bw * keys.length - 3 * (keys.length - 1)) / 2;
+    keys.forEach((k, j) => {
+      const v = DATA.perf[k].profitWeeks[i];
+      s += `<rect x="${x0 + j * (bw + 3)}" y="${y(v)}" width="${bw}" height="${y(0) - y(v)}" rx="3" fill="${STORES[k].colour}" opacity="${i === n - 1 ? 1 : .55}"/>`;
+    });
+    if (i === 0 || i === n - 1 || i === 4) s += `<text x="${L + i * slot + slot / 2}" y="${H - 5}" fill="#9e9e9e" font-size="11" text-anchor="middle">${i === n - 1 ? 'This week' : `${n - 1 - i} wks ago`}</text>`;
+  }
+  return s + '</svg>';
+}
+
 function render() {
   $('stores').innerHTML = [['both', 'Both'], ['prospect', 'Prospect'], ['grove', 'Golden Grove']]
     .map(([k, n]) => `<button aria-pressed="${store === k}" data-store="${k}">${n}</button>`).join('');
@@ -220,6 +244,19 @@ function render() {
       <div class="context" style="margin-top:6px">Target ${target}% of sales, last 7 days</div></div>`;
   };
 
+  const storePerf = (k) => {
+    const d = DATA.perf[k], sc = DATA.score[k];
+    const margin = 100 - sc.food - sc.labour - d.runningPct;
+    return { sales: d.salesCents, margin, profit: Math.round(d.salesCents * margin / 100), food: sc.food, labour: sc.labour, lastProfit: Math.round(d.profitWeeks[6] * 100000) };
+  };
+  const sp = scoreKeys.map(storePerf);
+  const perf = { sales: sp.reduce((x, o) => x + o.sales, 0), profit: sp.reduce((x, o) => x + o.profit, 0), lastProfit: sp.reduce((x, o) => x + o.lastProfit, 0) };
+  perf.margin = (perf.profit / perf.sales) * 100;
+  perf.food = sp.reduce((x, o) => x + o.food * o.sales, 0) / perf.sales;
+  perf.labour = sp.reduce((x, o) => x + o.labour * o.sales, 0) / perf.sales;
+  const lastSales = scoreKeys.reduce((x, k) => x + DATA.perf[k].lastSalesCents, 0);
+  perf.salesPct = ((perf.sales - lastSales) / lastSales) * 100;
+  const tone = (v, target) => v <= target ? 'good' : v - target <= 2 ? 'warn' : 'crit';
   const fold = (id, label, headline, tone, body) => `
     <details class="card fold" data-fold="${id}" ${opened.has(id) ? 'open' : ''}>
       <summary><span class="label">${label}</span><span class="headline ${tone}">${headline}</span><span class="chev">›</span></summary>
@@ -239,23 +276,28 @@ function render() {
     <section class="card feature">
       <div class="cash">
         <div>
-          <div class="label"><span>Cash in the bank</span></div>
-          <div class="strong">${money(cashNow)}</div>
-          <div class="context">${tight ? `<span class="warn">${STORES[tight.k].name} dips to $${tight.low}k in week ${tight.week}</span>` : `<span class="good">Above the floor for 13 weeks</span>`}</div>
+          <div class="label"><span>Profit this week, estimate</span></div>
+          <div class="strong ${perf.profit >= 0 ? '' : 'crit'}">${money(perf.profit, { whole: true })}</div>
+          <div class="context"><b class="${perf.margin >= 12 ? 'good' : perf.margin >= 6 ? 'warn' : 'crit'}">${perf.margin.toFixed(1)}% of sales</b> · <span class="${perf.profit >= perf.lastProfit ? 'good' : 'crit'}">${perf.profit >= perf.lastProfit ? '▲' : '▼'} ${money(Math.abs(perf.profit - perf.lastProfit), { whole: true })} on last week</span></div>
         </div>
-        <div class="chart">${cashChart()}</div>
+        <div class="chart">${profitChart()}</div>
       </div>
     </section>
 
     <div class="tiles">
-      <div class="tile"><div class="label">Bills this week</div><div class="fig">${money(t.bills, { whole: true })}</div><div class="context">${t.billsN} bills, Thursday</div></div>
-      <div class="tile"><div class="label">Pay run Tuesday</div><div class="fig">${money(t.pay, { whole: true })}</div><div class="context">${t.staff} staff</div></div>
-      <div class="tile"><div class="label">Super</div><div class="fig ${t.days <= 2 ? 'crit' : 'good'}">${t.days} days left</div><div class="context">On time</div></div>
+      <div class="tile"><div class="label">Sales</div><div class="fig">${money(perf.sales, { whole: true })}</div><div class="context"><span class="${perf.salesPct >= 0 ? 'good' : 'crit'}">${perf.salesPct >= 0 ? '▲' : '▼'} ${Math.abs(perf.salesPct).toFixed(1)}%</span> on last week</div></div>
+      <div class="tile"><div class="label">Food cost</div><div class="fig ${tone(perf.food, DATA.score.target.food)}">${perf.food.toFixed(1)}%</div><div class="context">Target ${DATA.score.target.food}%</div></div>
+      <div class="tile"><div class="label">Labour</div><div class="fig ${tone(perf.labour, DATA.score.target.labour)}">${perf.labour.toFixed(1)}%</div><div class="context">Target ${DATA.score.target.labour}%</div></div>
       <div class="tile"><div class="label">Supplier prices</div><div class="fig ${priceNet > 0 ? 'warn' : 'good'}">${priceNet > 0 ? '+' : '-'}${money(Math.abs(priceNet), { whole: true })}</div><div class="context">a week, ${prices.length} changes</div></div>
     </div>
 
+    ${fold('stores', 'By store', scoreKeys.map((k) => `<span style="color:${STORES[k].colour}">${STORES[k].name.split(' ').map((w) => w[0]).join('')} ${storePerf(k).margin.toFixed(1)}%</span>`).join(' · '), '', `<div class="score">${scoreKeys.map((k) => { const sp = storePerf(k); return `<div><div class="label"><span>${storeTag(k)} ${STORES[k].name}</span><span>${sp.margin.toFixed(1)}% profit</span></div><div style="font-size:20px;font-weight:700;margin-top:2px">${money(sp.profit, { whole: true })} <span class="context" style="font-weight:400">from ${money(sp.sales, { whole: true })} sales</span></div></div>`; }).join('')}${scoreKeys.map((k) => scoreBar(k, 'food')).join('')}${scoreKeys.map((k) => scoreBar(k, 'labour')).join('')}</div>`)}
+    ${fold('out', 'Money going out', `${money(t.bills + t.pay, { whole: true })} this week`, '', `
+      <div class="row"><div class="main"><b>Supplier bills</b><span>${t.billsN} bills, paid Thursday</span></div><div class="fig">${money(t.bills, { whole: true })}</div></div>
+      <div class="row"><div class="main"><b>Pay run</b><span>${t.staff} staff, Tuesday</span></div><div class="fig">${money(t.pay, { whole: true })}</div></div>
+      <div class="row"><div class="main"><b>Super</b><span>Last pay run, ${money(t.superC, { whole: true })} sent</span></div><div class="fig ${t.days <= 2 ? 'crit' : 'good'}">${t.days} days left</div></div>`)}
+    ${fold('cash', 'Cash forecast', tight ? `${STORES[tight.k].name} dips to $${tight.low}k` : 'Above the floor', tight ? 'warn' : 'good', `<div style="padding-top:8px">${cashChart()}</div><div class="legend">${scoreKeys.map((k) => `<span><i style="background:${STORES[k].colour}"></i>${STORES[k].name}</span>`).join('')}<span>Next 13 weeks. ${money(cashNow, { whole: true })} in the bank now.</span></div>`)}
     ${fold('prices', 'Supplier prices', `<span class="crit">${prices.filter((p) => p.pct > 0).length} up</span> · <span class="good">${prices.filter((p) => p.pct < 0).length} down</span>`, '', prices.map((p) => `<div class="row"><div class="main"><b>${p.item}</b><span>${p.supplier}${p.permanent ? ' · likely permanent' : ''}</span></div><div class="fig ${p.pct > 0 ? 'crit' : 'good'}">${p.pct > 0 ? '▲' : '▼'} ${Math.abs(p.pct).toFixed(1)}%<span>${plain(p.fromCents)} to ${plain(p.toCents)}</span></div></div>`).join(''))}
-    ${fold('score', 'Food and labour', worst.over > 0 ? `${STORES[worst.k].name} ${worst.m} ${worst.over.toFixed(1)} over` : 'On target', worst.over > 0 ? 'warn' : 'good', `<div class="score">${scoreKeys.map((k) => scoreBar(k, 'food')).join('')}${scoreKeys.map((k) => scoreBar(k, 'labour')).join('')}</div>`)}
     ${fold('invoices', 'Invoices', `${invTotal} in · <span class="${inv.held ? 'warn' : 'good'}">${inv.held} held</span>`, '', `<div class="share">
         <i style="width:${(inv.paid / invTotal) * 100}%;background:hsl(var(--good))"></i>
         <i style="width:${(inv.queued / invTotal) * 100}%;background:var(--chart-grey)"></i>
