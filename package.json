@@ -1,0 +1,12 @@
+{
+  "name": "stax-books",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Stax Books: the standalone bookkeeping agent for Stax Burger Co",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "check": "node --test tests/*.test.mjs"
+  }
+}

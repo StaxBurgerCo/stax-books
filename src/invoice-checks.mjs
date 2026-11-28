@@ -1,0 +1,128 @@
+// Checks a supplier invoice against what Stax expected. Pure functions, no network.
+// The checker trusts only the order, the catalogue and the confirmed payee list.
+// It never trusts what an invoice says about itself (bank details, "urgent" notes).
+
+import { assertCents } from './money.mjs';
+import { normaliseBsb } from './aba.mjs';
+
+/** Who an issue goes to. */
+export const TO_SUPPLIER = 'supplier';
+export const TO_OWNER = 'owner';
+
+const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+function issue(code, to, message, extra = {}) {
+  return { code, to, message, ...extra };
+}
+
+/**
+ * @param {object} invoice { supplierId, number, date, store, totalCents, gstCents,
+ *                           lines: [{ sku, description, qty, unitCents, lineCents }],
+ *                           bank: { bsb, accountNumber } | null, readable: true }
+ * @param {object} context { supplier: { id, name, confirmed, bank: { bsb, accountNumber } } | null,
+ *                           order: { store, lines: [{ sku, qty, received? }] } | null,
+ *                           catalogue: { [sku]: { unitCents } },
+ *                           knownInvoices: [{ supplierId, number, date, totalCents }],
+ *                           limits: { perBillCents, priceToleranceCents } }
+ * @returns {{ issues: Array, heldCents: number }}
+ */
+export function checkInvoice(invoice, context) {
+  const { supplier, order, catalogue = {}, knownInvoices = [], limits = {} } = context;
+  const issues = [];
+  const tolerance = limits.priceToleranceCents ?? 0;
+
+  if (invoice.readable === false) {
+    return { issues: [issue('unreadable', TO_OWNER, 'Could not read this invoice. Amounts are never guessed.')], heldCents: 0 };
+  }
+  assertCents(invoice.totalCents, 'Invoice total');
+
+  if (!supplier) {
+    issues.push(issue('unknown-supplier', TO_OWNER, 'First invoice from a sender that is not a known supplier.'));
+  } else if (!supplier.confirmed) {
+    issues.push(issue('supplier-not-confirmed', TO_OWNER, `${supplier.name} is not on the confirmed payee list yet.`));
+  }
+
+  // Bank details on the invoice that differ from the confirmed ones: always the owner, always a freeze.
+  if (supplier?.bank && invoice.bank?.bsb && invoice.bank?.accountNumber) {
+    let same = false;
+    try {
+      same = normaliseBsb(invoice.bank.bsb) === normaliseBsb(supplier.bank.bsb) &&
+        norm(invoice.bank.accountNumber) === norm(supplier.bank.accountNumber);
+    } catch { same = false; }
+    if (!same) {
+      issues.push(issue('bank-details-changed', TO_OWNER,
+        `${supplier.name}'s invoice shows different bank details from the confirmed ones. Payments to them are frozen until you confirm by phone.`,
+        { freezeSupplier: true }));
+    }
+  }
+
+  // Duplicates: same supplier and number, or same supplier, date and total.
+  const dup = knownInvoices.find((k) => k.supplierId === invoice.supplierId &&
+    (norm(k.number) === norm(invoice.number) || (k.date === invoice.date && k.totalCents === invoice.totalCents)));
+  if (dup) {
+    issues.push(issue('duplicate', TO_SUPPLIER, `Looks like a copy of invoice ${dup.number}, already entered.`, { blocksEntry: true }));
+  }
+
+  // Sums.
+  const lines = invoice.lines ?? [];
+  let lineSum = 0;
+  for (const line of lines) {
+    assertCents(line.lineCents, 'Line amount');
+    lineSum += line.lineCents;
+    if (line.qty != null && line.unitCents != null) {
+      const expected = Math.round(line.qty * line.unitCents);
+      if (Math.abs(expected - line.lineCents) > 1) {
+        issues.push(issue('line-sum', TO_SUPPLIER,
+          `"${line.description ?? line.sku}": ${line.qty} at ${line.unitCents} cents is not ${line.lineCents} cents.`, { sku: line.sku }));
+      }
+    }
+  }
+  if (lines.length > 0) {
+    const gst = invoice.gstCents ?? 0;
+    const sumOk = Math.abs(lineSum - invoice.totalCents) <= 1 || Math.abs(lineSum + gst - invoice.totalCents) <= 1;
+    if (!sumOk) issues.push(issue('total-sum', TO_SUPPLIER, 'The lines do not add up to the invoice total.'));
+  }
+
+  // Against the order and the catalogue.
+  let heldCents = 0;
+  if (!order) {
+    if (supplier) issues.push(issue('no-order', TO_OWNER, 'No Workforce order matches this invoice.'));
+  } else {
+    if (order.store && invoice.store && order.store !== invoice.store) {
+      issues.push(issue('wrong-store', TO_OWNER, `Billed to ${invoice.store} but ordered by ${order.store}.`));
+    }
+    const ordered = new Map(order.lines.map((l) => [l.sku, l]));
+    for (const line of lines) {
+      const want = ordered.get(line.sku);
+      if (!want) {
+        issues.push(issue('not-ordered', TO_SUPPLIER, `"${line.description ?? line.sku}" was not on the order.`, { sku: line.sku, cents: line.lineCents }));
+        heldCents += line.lineCents;
+        continue;
+      }
+      const expectedQty = want.received ?? want.qty;
+      if (line.qty > expectedQty) {
+        const over = Math.round((line.qty - expectedQty) * (line.unitCents ?? 0));
+        issues.push(issue('quantity', TO_SUPPLIER,
+          `"${line.description ?? line.sku}": billed ${line.qty}, ${want.received != null ? 'received' : 'ordered'} ${expectedQty}.`, { sku: line.sku, cents: over }));
+        heldCents += over;
+      }
+      const agreed = catalogue[line.sku]?.unitCents;
+      if (agreed != null && line.unitCents != null && line.unitCents - agreed > tolerance) {
+        const over = Math.round((line.unitCents - agreed) * line.qty);
+        issues.push(issue('price', TO_SUPPLIER,
+          `"${line.description ?? line.sku}": billed ${line.unitCents} cents each, agreed price is ${agreed} cents.`, { sku: line.sku, cents: over }));
+        heldCents += over;
+      }
+    }
+  }
+
+  if (limits.perBillCents != null && invoice.totalCents > limits.perBillCents) {
+    issues.push(issue('over-cap', TO_OWNER, 'This bill is over the per-bill cap.'));
+  }
+  return { issues, heldCents };
+}
+
+/** A bill may be approved for payment on its own only when nothing at all was found. */
+export function canAutoApprove(result) {
+  return result.issues.length === 0;
+}
