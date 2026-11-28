@@ -1,16 +1,13 @@
 # Stax Books: how several threads share this code
 
-Until the GitHub repo `StaxBurgerCo/stax-books` exists, this folder (`/mnt/project-files/stax-books/`) is the one shared place.
+The code lives in the private GitHub repo `StaxBurgerCo/stax-books` (since 29 Nov 2026). The copy in
+`/mnt/project-files/stax-books/` is an older snapshot; do not work from it.
 
-## Get the code
-`git clone /mnt/project-files/stax-books/stax-books.bundle stax-books && cd stax-books && npm test` (Node 22.13+, no dependencies).
-Read `CLAUDE.md` first: whole cents only, every outside write through `guardedWrite`, made-up data in tests, nothing live.
-
-## Hand work back (the shared folder is last-write-wins, so do not overwrite each other)
-- Commit in your clone on a branch named for your area (`xero`, `till-close`, `invoices`).
-- Write ONLY `bundles/<area>.bundle` (`git bundle create /mnt/project-files/stax-books/bundles/<area>.bundle main..<area>`), then message the core thread ("Build the automated bookkeeping agent").
-- The core thread merges, runs the tests, and is the only writer of `stax-books.bundle` and the loose files here.
-- Add new files rather than editing shared ones where you can. If you need a change in a core file, say so in the message.
+## How to work
+- Clone the repo, `npm test` (Node 22.13+, no dependencies). Read `CLAUDE.md` first: whole cents only, every outside
+  write through `guardedWrite`, made-up data in tests, nothing live.
+- One branch per change, tests green, open a pull request to `main`. Nothing deploys from `main` yet.
+- Stay inside your own files where you can (table below). If you need a change in someone else's file, keep it small and say so in the pull request.
 
 ## Who owns what
 | Area | Thread | Files |

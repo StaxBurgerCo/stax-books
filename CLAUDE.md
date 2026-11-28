@@ -17,4 +17,5 @@ The workspace rules in the CLAUDE.md of StaxBurgerCo/stax apply here too.
 - Never commit `.env*`, `private/`, databases, keys or real `.aba` files.
 - Time zone is `Australia/Adelaide`. Pay day is Tuesday; nothing deploys on a pay day.
 - Write "Stax", not "STAX". Reports to Zaynn: short, plain English, the answer first.
+- Several threads work here: see `THREADS.md` for who owns which files.
 - Check with `npm test` (Node 22.13 or later, no dependencies).
