@@ -24,3 +24,16 @@ would do. `live`: may write, and only through the guard. Xero accepts only its d
 
 ## Return addresses (must match the Xero app and the Entra app exactly)
 `https://books.staxburger.co/xero/callback` and `https://books.staxburger.co/mail/callback`.
+
+## What the service runs by itself
+
+`src/runs.mjs`, started by `npm start`, shown on the Connections page under "What Books runs by itself".
+
+| Job | When | Needs | Until then |
+|---|---|---|---|
+| Supplier invoices | every 15 minutes | a connected mailbox, `ANTHROPIC_API_KEY`, `BOOKS_WORKFORCE_URL` and `BOOKS_WORKFORCE_FEED_TOKEN` | waits, marks nothing as seen |
+| Nightly till closes | at start, then every 3 hours | `BOOKS_KITCHEN_URL` and `BOOKS_FEED_TOKEN` | waits |
+
+Both only read. Supplier queries go through the write guard, so they are logged, not sent, until Books is live.
+The Workforce price list is not trusted (Zaynn, 28 Nov 2026): list prices never hold a bill or email a supplier.
+The dashboard still draws the sample books; the stored closes and invoice results feed it in a later step.

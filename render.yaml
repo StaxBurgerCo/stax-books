@@ -52,4 +52,6 @@ services:
 # BOOKS_XERO_ALLOW_REAL=yes   lets a real Xero organisation connect (only Xero's demo company until then)
 # BOOKS_MAIL_SHARED=yes       if the accounts mailboxes are shared mailboxes opened by another sign-in
 # BOOKS_KITCHEN_URL, BOOKS_FEED_TOKEN   the nightly till close feed from Kitchen
+# BOOKS_WORKFORCE_URL, BOOKS_WORKFORCE_FEED_TOKEN   suppliers and placed orders from Workforce (same value as its STAX_BOOKS_FEED_TOKEN)
+# BOOKS_PER_BILL_CAP_CENTS (default 150000), BOOKS_EXTRA_CHARGE_CENTS (default 0)   limits for the invoice checks
 # ANTHROPIC_API_KEY           reading supplier invoice PDFs

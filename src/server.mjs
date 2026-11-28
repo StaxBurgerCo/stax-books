@@ -18,6 +18,7 @@ import { sealedFile } from './sealed-file.mjs';
 import { createXeroLink, openTokenStore, xeroSettings, STORES } from './xero-link.mjs';
 import { createMailbox, storeMailboxes } from './mailbox.mjs';
 import { openPayees } from './payees.mjs';
+import { createRuns } from './runs.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 
 const webDir = fileURLToPath(new URL('../web/', import.meta.url));
@@ -47,7 +48,7 @@ export function createConnections({ env = process.env, fetcher = fetch, now = ()
   return { xero, mail };
 }
 
-export function createBooksServer({ env = process.env, loadBooks = () => sampleBooks(env.BOOKS_TODAY), audit = null, connections = null, fetcher = fetch, now = () => Date.now() } = {}) {
+export function createBooksServer({ env = process.env, loadBooks = () => sampleBooks(env.BOOKS_TODAY), audit = null, connections = null, runs = null, startRuns = false, fetcher = fetch, now = () => Date.now() } = {}) {
   const settings = loadSettings(env);
   const hosted = Boolean(env.BOOKS_PUBLIC_URL || env.RENDER);
   // The password can be given as a hash, or typed as it is into the host's secret settings (hashed here, never logged).
@@ -61,6 +62,9 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   const pendingMail = new Map(); // state → { store, verifier, expires }
   // The confirmed payee list needs the key (it is encrypted) and a real sign-in (the password is asked again).
   const payees = env.BOOKS_KEY && access.state === 'ready' ? openPayees({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payees.sealed`, key: env.BOOKS_KEY }) : null;
+  // The jobs Books runs by itself. They exist only on the hosted service with a sign-in, and start only when asked to.
+  if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, payees, audit, settings, fetcher, now });
+  const stopRuns = startRuns && runs ? runs.start() : null;
   const addressOf = (req) => String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? 'unknown').split(',')[0].trim();
 
   const send = (res, status, body, type = 'application/json; charset=utf-8', headers = {}) => {
@@ -90,10 +94,11 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       : off('The accounts mailboxes are not set up on the server yet.');
     const mode = { live: 'Live. Books can pay, post and send.', shadow: 'Shadow mode. Books reads and says what it would do. Nothing is paid, posted or sent.' }[settings.mode] ?? 'Test mode. Books only reads. Nothing is paid, posted or sent.';
     return `${nav('connections')}<h1>Connections</h1><p class="sub">${mode}</p>${noteLine(note, ok)}
-      <div class="card"><div class="label">Xero</div>${xeroRows}</div><div class="card"><div class="label">Accounts mailboxes</div>${mailRows}</div>`;
+      <div class="card"><div class="label">Xero</div>${xeroRows}</div><div class="card"><div class="label">Accounts mailboxes</div>${mailRows}</div>
+      ${runs ? `<div class="card"><div class="label">What Books runs by itself</div>${runs.status().map((r) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b>${esc(r.name)} <span class="pill ${r.state === 'running' ? 'good' : r.state === 'failed' ? 'bad' : ''}" style="margin-left:6px;vertical-align:1px">${r.state === 'running' ? 'Running' : r.state === 'failed' ? 'Failed' : 'Waiting'}</span></b><span>${esc(r.detail)} ${esc(r.every)}.</span></div></div>`).join('')}</div>` : ''}`;
   }
 
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://books.local');
       const path = url.pathname.replace(/\/+$/, '') || '/';
@@ -193,6 +198,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       return send(res, error.status ?? 500, { error: 'Books could not work this out', detail: String(error?.message ?? error) });
     }
   });
+  if (stopRuns) server.on('close', stopRuns);
+  return server;
 }
 
 const nav = (here) => `<nav><a href="./">‹ Books</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
@@ -229,7 +236,7 @@ const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta char
   form.card { padding: 0 16px 16px; display: grid; gap: 6px; }
   .row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 0; border-top: 1px solid var(--hair); flex-wrap: wrap; } .label + .row, .row:first-child { border-top: 0; }
   .main { flex: 1; min-width: 0; } .main b { display: block; font-weight: 600; } .main > span { color: hsl(var(--muted-foreground)); font-size: 12px; overflow-wrap: anywhere; }
-  .pill { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid currentColor; white-space: nowrap; color: hsl(var(--muted-foreground)); } .pill.good { color: hsl(var(--good)); }
+  .pill { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid currentColor; white-space: nowrap; color: hsl(var(--muted-foreground)); } .pill.good { color: hsl(var(--good)); } .pill.bad { color: hsl(var(--critical)); }
   .btn { font: inherit; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid hsl(var(--border)); background: none; color: inherit; text-decoration: none; cursor: pointer; white-space: nowrap; }
   .btn.primary { background: hsl(var(--brand)); color: #121212; border-color: transparent; margin-top: 10px; }
   a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid hsl(var(--brand)); outline-offset: 2px; }
@@ -246,5 +253,5 @@ const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta char
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT ?? 8787);
   const host = process.env.BOOKS_BIND ?? (process.env.RENDER ? '0.0.0.0' : '127.0.0.1');
-  createBooksServer().listen(port, host, () => console.log(`Stax Books on http://${host}:${port} (mode ${loadSettings().mode})`));
+  createBooksServer({ startRuns: true }).listen(port, host, () => console.log(`Stax Books on http://${host}:${port} (mode ${loadSettings().mode})`));
 }
