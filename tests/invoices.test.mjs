@@ -7,6 +7,7 @@ import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, 
 import { fromWorkforce } from '../src/invoice-reader-workforce.mjs';
 import { checkReading, processMessage, readInbox, memorySeen } from '../src/mailbox-invoices.mjs';
 import { openAudit } from '../src/audit.mjs';
+import { openInvoiceStore, createInvoiceRun } from '../src/mailbox-run.mjs';
 import { supplierQuery, sendSupplierQuery, memorySent } from '../src/mailbox-send.mjs';
 
 // ---- sample books: a Workforce workspace state and Books' confirmed payee list ----
@@ -446,4 +447,63 @@ test('supplier email: nothing is sent unless Books is live, and never twice', as
   assert.equal(posts.length, 1);
   assert.throws(() => checkScopes('Mail.Read Mail.Send Mail.ReadWrite', { allowSend: true }), /Mail.ReadWrite/);
   assert.deepEqual(checkScopes('Mail.Read Mail.Send', { allowSend: true }), ['Mail.Read', 'Mail.Send']);
+});
+
+// ---- the scheduled run ----
+test('scheduled run: waits while a piece is missing, reads each email once across restarts, keeps results without bank details', async () => {
+  const graph = fakeGraph({ scope: 'Mail.Read Mail.Send', pages: [{ value: [graphMessage('a')] }], attachments: { a: [pdf('SG-1001.pdf')] } });
+  const posts = [];
+  const fetcher = async (url, init) => { if (url.endsWith('/sendMail')) { posts.push(JSON.parse(init.body)); return { ok: true, status: 202, json: async () => ({}) }; } return graph.fetcher(url, init); };
+  const tokens = memoryTokens();
+  const box = createMailbox({ mailbox: 'prospect.accounts@stax.example', store: 'prospect', allowSend: true, config: { tenantId: 't', clientId: 'c' }, tokens, fetcher });
+  // A price rise, with different bank details printed on... no: keep it a plain price rise so a supplier query is due.
+  const raw = greensRaw({ customer_account: null, deliver_to: null, lines: [
+    { code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '6', unit: 'CTN', unit_price: '35.00', line_total: '210.00' },
+    { code: 'TOM10', description: 'TOMATOES 10KG', quantity: '4', unit: 'CTN', unit_price: '26.00', line_total: '104.00' }], subtotal: '314.00', total: '314.00' });
+  let reads = 0, enabled = false, linked = false;
+  const reader = { get enabled() { return enabled; }, read: async () => { reads += 1; return cleanRead(raw); } };
+  const store = openInvoiceStore(), audit = openAudit();
+  const settings = { mode: 'shadow', paused: false, pausedStores: [] };
+  const make = (s = settings) => createInvoiceRun({ mailboxes: [box], reader, loadInvoiceBooks: async () => (linked ? books() : null), store, audit, settings: s, fetcher });
+
+  assert.deepEqual(await make().runOnce(), { skipped: 'no mailbox is connected' });
+  tokens.save({ refreshToken: 'r', accessToken: 'a', expires: Date.now() + 3600000, scope: 'Mail.Read Mail.Send' });
+  assert.deepEqual(await make().runOnce(), { skipped: 'invoice reading is not set up' });
+  enabled = true;
+  assert.deepEqual(await make().runOnce(), { skipped: 'the Workforce orders and suppliers are not connected' });
+  assert.equal(reads, 0);
+  linked = true;
+
+  const first = await make().runOnce();
+  assert.deepEqual([first.read, first.found, first.held, first.supplierQueries, first.sent], [1, 1, 1, 1, 0]);
+  assert.equal(posts.length, 0);
+  assert.ok(audit.list().some((e) => e.action === 'would:email-supplier'));
+  const kept = store.list();
+  assert.equal(kept[0].bill.status, 'held');
+  assert.equal(kept[0].store, 'prospect');
+  assert.equal(JSON.stringify(kept).includes('12345678'), false);
+
+  // A new run object stands in for a restart: same store, nothing is read again.
+  const second = await make().runOnce();
+  assert.deepEqual([second.read, second.found], [0, 0]);
+  assert.equal(reads, 1);
+  assert.equal(store.known().knownInvoices[0].number, 'SG-1001');
+  assert.equal(make().status().found, 0);
+});
+
+test('scheduled run: when Books is live the supplier query goes once', async () => {
+  const graph = fakeGraph({ scope: 'Mail.Read Mail.Send', pages: [{ value: [graphMessage('a')] }], attachments: { a: [pdf()] } });
+  const posts = [];
+  const fetcher = async (url, init) => { if (url.endsWith('/sendMail')) { posts.push(JSON.parse(init.body)); return { ok: true, status: 202, json: async () => ({}) }; } return graph.fetcher(url, init); };
+  const box = createMailbox({ mailbox: 'prospect.accounts@stax.example', store: 'prospect', allowSend: true, config: { tenantId: 't', clientId: 'c' },
+    tokens: memoryTokens({ refreshToken: 'r', accessToken: 'a', expires: Date.now() + 3600000, scope: 'Mail.Read Mail.Send' }), fetcher });
+  const reader = { enabled: true, read: async () => cleanRead(greensRaw({ lines: [
+    { code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '9', unit: 'CTN', unit_price: '32.00', line_total: '288.00' }], subtotal: '288.00', total: '288.00' })) };
+  const run = createInvoiceRun({ mailboxes: [box], reader, loadInvoiceBooks: async () => books(), store: openInvoiceStore(), audit: openAudit(), settings: { mode: 'live', paused: false, pausedStores: [] }, fetcher });
+  const out = await run.runOnce();
+  assert.equal(out.sent, 1);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].message.body.content, /billed 9, ordered 6/);
+  await run.runOnce();
+  assert.equal(posts.length, 1);
 });
