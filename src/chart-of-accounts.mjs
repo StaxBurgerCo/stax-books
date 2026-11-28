@@ -400,10 +400,19 @@ export function sharedPnl(store, rows) {
 // Where a bill line belongs. Item first, then supplier. Order matters: the first match wins, so the
 // narrow words sit above the broad ones ("onion rings" above "onion", "chicken salt" above "chicken").
 
-const CLEANING_WORDS = /hand towel|roll towel|toilet|bin liner|garbage bag|glove|sanitis|detergent|dishwash|soap|cleaner|chemical|degreas|breakaway|scourer|\bmop\b|bleach|cleaning tab|clean\s*(&|and)\s*filter/i;
+const CLEANING_WORDS = /hand towel|roll towel|toilet|bin liner|garbage bag|glove|sanitis|detergent|dishwash|soap|cleaner|chemical|degreas|breakaway|scourer|\bmop\b|bleach|cleaning tab|rinse aid|clean\s*(&|and)\s*filter/i;
 const PACKAGING_WORDS = /\b(cups?|lids?|containers?|cont|clamshell|clam|burger box|napkins?|straws?|forks?|cutlery|carry bags?|paper bags?|wrap|deli sheet|slapsheet|trays?|stickers?|labels?|foil)\b/i;
-const ITEM_RULES = [
+// Lines that are read before anything else: the fryer service, and delivery charges on any bill.
+const FIRST_RULES = [
   [/clean\s*(&|and)\s*filter|filter\s*(&|and)\s*clean/i, '4346'],
+  [/delivery fees?|\bfreight\b|fuel levy|\bcourier\b/i, '4490'],
+  [/\bdext subscription|^dext$/i, '4460'],
+];
+// A line that describes work done or something hired or rented ("repair and service chicken fridge",
+// "investigate oil in power points", "water supply and usage") is not a product. Product words in it
+// say what the work was on, so the item rules are skipped and the supplier decides, or the line is held.
+const WORK_WORDS = /repair|servic(e|ed|ing)\b|attended|investigat|install|call[- ]?out|\blabour\b|\bhire\b|\brent\b|water (supply|usage)/i;
+const ITEM_RULES = [
   [CLEANING_WORDS, '4340'],
   [/squeeze bottle|sauce bottles?|\bcontainers?\b|gastronorm|\bpan\b|tongs|timers?\b|\bscale\b|slicer|thermometer|\bmats?\b|\bshelf\b|brush/i, '4370'],
   // Seasonings that carry a meat or vegetable word.
@@ -414,7 +423,7 @@ const ITEM_RULES = [
   [/syrup|topping|crumb|oreo|sprinkle/i, '3094'],
   [/onion rings|\bchips?\b|\bfries\b|potato gems|hash brown|\bwedges\b/i, '3030'],
   [/\bbuns?\b|\bbread\b|\bbrioche\b/i, '3020'],
-  [/(rice|soy|oat|almond) milk/i, '3082'],
+  [/(rice|soy|oat|almond) milk|cream soda|\bsoda\b|root beer/i, '3082'],
   [/cheese/i, '3040'],
   [/buttermilk|sour cream|\bbutter\b|\bcream\b|\bmilk\b/i, '3042'],
   [/\boil\b/i, '3070'],
@@ -437,12 +446,13 @@ const PACK_SIZE = /\s(carton|box|bag|each|tub|case|bottle|tin|pack|drum|jar|buck
 // the item is (most of these suppliers' bills arrive in Xero as a single unlabelled amount).
 // A supplier that sells across several lines (Timpecha, Forest Food, Costco, the supermarkets) is
 // deliberately not here: an unlabelled line from them is held until the invoice itself is read.
+// Fatman is not here either: it supplies fryer oil and also cleans the fryers (Zaynn, 29 Nov 2026),
+// so its lines are placed by what they say ("Oil Supply", "Clean & Filter") or held.
 const SUPPLIER_RULES = [
   [/austral meat/i, '3010'],
   [/nice\s*'?n'?\s*fresh/i, '3012'],
   [/fresco/i, '3050'],
   [/biasam|uncle mungo/i, '3060'],
-  [/fatman/i, '3070'],
   [/coca-?cola/i, '3080'],
   [/sun road|stellar distribution/i, '3082'],
   [/giddy on the go/i, '3092'],
@@ -454,7 +464,7 @@ const SUPPLIER_RULES = [
   [/tbo media|costanzo/i, '4200'],
   [/facebook|meta platforms/i, '4210'],
   [/heart bookkeeping|flair books/i, '4410'],
-  [/\bagl\b|blue nrg|origin|momentum energy|alinta/i, '4310'],
+  [/\bagl\b|blue nrg|origin energy|momentum energy|alinta/i, '4310'],
   [/^boc\b/i, '4315'],
   [/local bins|metro waste|adel wingfield/i, '4330'],
   [/telstra|launtel|starlink/i, '4470'],
@@ -465,6 +475,11 @@ const SUPPLIER_RULES = [
   [/shannons|ezyreg/i, '4502'],
   [/^maras group|signoriello|^luanni/i, '4300'],
   [/deft real estate/i, '4305'],
+  [/officeworks/i, '4480'],
+  [/^xero$|^shopify$/i, '4460'],
+  [/hospo dojo/i, '4040'],
+  [/australian good food guide|^agfg$/i, '4220'],
+  [/st electrical|prodigy plumbing|air temp cooling|absolute cooling/i, '4350'],
 ];
 
 // Words that mean the line says nothing about the item: the bill reached Xero as one amount.
@@ -486,7 +501,9 @@ export function placeBillLine({ supplier = '', description = '', invoiceNumber =
     return { code, by: code === '4340' ? 'item' : 'supplier', hold: false, why: code === '4340' ? 'the item is a cleaning product' : `${supplier} bills are packaging unless the item is a cleaning product` };
   }
   if (!blank) {
-    const item = ITEM_RULES.find(([words]) => words.test(text));
+    const first = FIRST_RULES.find(([words]) => words.test(text));
+    if (first) return { code: first[1], by: 'item', hold: false, why: `the item reads as ${sharedLine(first[1]).name}` };
+    const item = WORK_WORDS.test(text) ? null : ITEM_RULES.find(([words]) => words.test(text));
     if (item) return { code: item[1], by: 'item', hold: false, why: `the item reads as ${sharedLine(item[1]).name}` };
   }
   const who = SUPPLIER_RULES.find(([name]) => name.test(String(supplier)));
@@ -502,7 +519,9 @@ export function placeBillLine({ supplier = '', description = '', invoiceNumber =
 // Old accounts whose lines are split by what the item is. Key: the shared line the old account maps to.
 const SPLIT_BY_ITEM = new Set(['3016', '3020', '3050', '3082', '3094', '3100', '3190']);
 // Of those, the catch-all ones, where knowing the supplier is enough to place an unlabelled line.
-const SPLIT_BY_SUPPLIER_TOO = new Set(['3016', '3082', '3094', '3100', '3190']);
+// Fresh produce is here because bills from single-kind suppliers (chicken, pickles, sauces) were
+// sometimes coded to it with no item detail.
+const SPLIT_BY_SUPPLIER_TOO = new Set(['3016', '3050', '3082', '3094', '3100', '3190']);
 // Shared lines an item or supplier rule may move such a line to.
 const FOOD_SIDE = new Set(SHARED_LINES.filter((l) => l.group === 'foodCost').map((l) => l.code));
 // Old accounts split by who was paid. Only these targets are allowed for each.
@@ -537,6 +556,8 @@ export function placeCodedLine(store, l) {
   if (SPLIT_BY_ITEM.has(base.code)) {
     const p = placeBillLine({ supplier, description: l.description, invoiceNumber: l.number ?? '' });
     // A line the bookkeeper put on a named food line (bread, produce) only moves when the item itself says so.
+    // Fatman lines the bookkeeper put under food with no item detail are the oil (its fryer cleaning was coded to cleaning).
+    if (p.hold && /fatman/i.test(supplier) && SPLIT_BY_SUPPLIER_TOO.has(base.code)) return { code: '3070', moved: base.code !== '3070', why: 'Fatman lines the bookkeeper put under food are cooking oil' };
     if (p.by === 'supplier' && !SPLIT_BY_SUPPLIER_TOO.has(base.code)) return stay('the line does not say what the item is, so it stays as coded');
     if (p.code && FOOD_SIDE.has(p.code)) return { code: p.code, moved: p.code !== base.code, why: p.why };
     return stay(p.code ? 'the rule points outside food cost, so it stays as coded' : p.why);

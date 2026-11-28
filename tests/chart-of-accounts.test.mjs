@@ -105,7 +105,8 @@ test('a year already in Xero: lines move only to a finer line, journals stay, na
   assert.equal(placeCodedLine('grove', bill('322', 'Fatman SA', '.')).code, '3070');
   assert.equal(placeCodedLine('grove', bill('415', 'Fatman SA', '.')).code, '4346');
   assert.equal(placeCodedLine('grove', bill('415', 'Alsco Pty Limited', '.')).code, '4342');
-  assert.equal(placeCodedLine('prospect', bill('315', "Nice 'n' Fresh", '.')).moved, false); // coded to produce, says nothing: stays produce
+  assert.equal(placeCodedLine('prospect', bill('315', "Nice 'n' Fresh", '.')).code, '3012'); // coded to produce, says nothing: a chicken-only supplier, so chicken
+  assert.equal(placeCodedLine('prospect', bill('315', 'Corner Greengrocer', '.')).moved, false); // unknown supplier, says nothing: stays produce
   assert.equal(placeCodedLine('prospect', bill('315', 'BiaSam', 'Dill Cucumbers 20kg')).code, '3060');
   assert.equal(placeCodedLine('prospect', bill('312', 'Austral Meat', 'Hubdoc - 1')).code, '3010');
   assert.equal(placeCodedLine('prospect', { source: 'manual journal', accountCode: '319', contact: null, description: '', number: 'Reallocate bread' }).moved, false);
@@ -150,4 +151,21 @@ test('Xero change list: rename keeps history, a second feeder merges, missing li
     const after = planXeroChanges(store, chartOf(store)).filter((p) => p.action === 'rename' || p.action === 'create').map((p) => p.to.code).sort();
     assert.deepEqual(after, SHARED_LINES.map((l) => l.code));
   }
+});
+
+test('bill lines: work done is not a product, delivery charges go to freight, a two-kind supplier is held', () => {
+  const at = (supplier, description) => placeBillLine({ supplier, description });
+  assert.equal(at('Cool Fridge Repairs', 'Repair and service chicken fridge').hold, true);
+  assert.equal(at('Air Temp Cooling Solutions', 'Repair and service chicken fridge').code, '4350');
+  assert.equal(at('Sparky Co', 'Attended to investigate oil in power points').hold, true);
+  assert.equal(at('Some Landlord', 'Water supply and water usage').hold, true);
+  assert.equal(at('Giddy On The Go Pty Ltd', 'Delivery Fees - Week Ending 26 Jun').code, '4490');
+  assert.equal(at('Austral Meat', 'Service Fee and Fuel Levy').code, '4490');
+  assert.equal(at('Fatman SA', 'Oil Supply 20 Ltr').code, '3070');
+  assert.equal(at('Fatman SA', 'Clean & Filter 10.3.26').code, '4346');
+  assert.equal(at('Fatman SA', '.').hold, true); // oil and fryer cleaning both come from Fatman
+  assert.equal(at('Sun Road Food and Beverage', 'Usa Cans 355ml Cream Soda').code, '3082');
+  assert.equal(at('Nupak Australia Pty Ltd', '15L MAJOR RINSE AID BLUE FOR AUTO MACHINE').code, '4340');
+  assert.equal(at('Soul Catering Origin', '').hold, true); // "origin" alone is not the power company
+  assert.equal(at('Origin Energy', '').code, '4310');
 });
