@@ -15,7 +15,7 @@ The code lives in the private GitHub repo `StaxBurgerCo/stax-books` (since 29 No
 | Core, dashboard, plan, BAS/IAS, payments, pay run checks | Build the automated bookkeeping agent | `src/{money,aba,business-days,guard,audit,invoice-checks,payrun-checks,payment-run,takings,performance,snapshot,server,activity-statement}.mjs`, `web/`, `fixtures/` |
 | Xero | Connect Xero and audit the setup | `src/xero.mjs`, `src/xero-link.mjs`, `src/xero-audit.mjs`, `src/xero-setup-audit.mjs`, `scripts/xero.mjs`, `tests/xero*.test.mjs`, `docs/xero-link.md` |
 | Lightspeed nightly close | Feed Lightspeed nightly close to Books | Kitchen PR 6; `src/{lightspeed-close,kitchen-feed,close-store,nightly-close}.mjs`, `scripts/pull-closes.mjs`, `tests/nightly-close.test.mjs`, `docs/lightspeed-reconciliations.md` |
-| Supplier invoices from accounts@staxburger.co | Read supplier invoices from accounts inbox | new `src/mailbox*.mjs`, `src/invoice-reader*.mjs`; output must fit `checkInvoice(invoice, …)` in `src/invoice-checks.mjs` |
+| Supplier invoices, one mailbox per store (`BOOKS_MAIL_PROSPECT`, `BOOKS_MAIL_GROVE`) | Read supplier invoices from accounts inbox | `src/mailbox*.mjs`, `src/invoice-reader*.mjs`, `scripts/read-invoice.mjs`, `tests/invoices.test.mjs`, `docs/accounts-mailbox.md`; output fits `checkInvoice(invoice, …)` in `src/invoice-checks.mjs` |
 
 ## How the pieces meet
 - Invoice reader → `checkInvoice` → `planPaymentRun` → `buildAba`.
