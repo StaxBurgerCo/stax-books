@@ -28,9 +28,13 @@ Not documented, so Books does not depend on it:
 - Whether closes at different levels (site, register, staff_member) overlap. A night with more than one level is
   flagged `check` and never shown as proven.
 
-Still to confirm against real data (first read after `BOOKS_FEED_TOKEN` is set): the stores' payment method names
-(`DEFAULT_TENDERS` in `src/lightspeed-close.mjs`), which level the stores close at, and whether delivery apps appear
-as payment methods (today they are treated as bank-only: not counted at the till, proven by the bank).
+First real read (29 Nov 2026, Saturday 28 Nov's close, both stores, through Kitchen's "Books feed" workflow, task `check`):
+- The feed works on live. One close per store per night, at `site` level, made about 9:45 to 10:15 pm. `createdAt`
+  carries the Adelaide offset (`+10:30`). `processed` is false (nothing marks them processed).
+- Payment method names at both stores: `App Payments`, `Cash`, `DoorDash`, `Loke`, `Tyro`. No Uber or Menulog.
+- Every method comes back counted. Only Cash was counted differently from the till; the others equal the till figure
+  (they look auto-filled), so for those the bank is the real proof.
+- Not known yet: what "App Payments" is and where it pays out, and whether the counted cash includes the float.
 
 ## How Books uses it
 `node scripts/pull-closes.mjs` (each morning): `pullCloses` reads each store and day from Kitchen and keeps the answers

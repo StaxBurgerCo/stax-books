@@ -5,13 +5,17 @@
 import { assertCents } from './money.mjs';
 
 // Lightspeed payment method name → the tender Books matches to the bank. Checked in order.
+// The stores' real names, read 29 Nov 2026: App Payments, Cash, DoorDash, Loke, Tyro (both stores).
+// Loke and App Payments are kept apart because they may pay into the bank separately.
 const DEFAULT_TENDERS = [
   [/cash/i, 'cash'],
   [/uber/i, 'uber'],
   [/door\s*dash/i, 'doordash'],
   [/menulog/i, 'menulog'],
+  [/loke/i, 'loke'],
+  [/app\s*payments?/i, 'app-payments'],
   [/eftpos|card|visa|master|amex|tyro|credit|debit/i, 'eftpos'],
-  [/online|web|loke|app/i, 'online'],
+  [/online|web/i, 'online'],
 ];
 
 const add = (values) => {

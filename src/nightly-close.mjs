@@ -91,7 +91,7 @@ export async function pullCloses({ sites, from, to, today, fetchFeed, store }) {
  *   status: 'ok' | 'variance' | 'not-closed' | 'not-read' | 'check'
  *   bank:   'matched' | 'waiting' | 'out' | 'missing' | 'unexplained' | null (no bank figures given)
  */
-export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, toleranceCents = {}, tenders, uncounted = ['uber', 'doordash', 'menulog', 'online'], cutoverHour = 5 }) {
+export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, toleranceCents = {}, tenders, uncounted = ['uber', 'doordash', 'menulog', 'online', 'loke', 'app-payments'], cutoverHour = 5 }) {
   const site = feeds[0]?.site ?? null;
   const readDates = new Set(feeds.map((f) => f.date));
   const assigned = assignCloses(feeds, { cutoverHour });
