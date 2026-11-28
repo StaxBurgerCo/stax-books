@@ -43,3 +43,7 @@ tab, reports, and the scheduler. None of these can be finished without the acces
 - `src/xero.mjs`: `createXero` (one link per store; reads; every write through `guardedWrite` after proving the organisation), `refreshAccessToken`, `reportRows`.
 - `src/xero-audit.mjs`: `auditSetup` lists what to change in the chart of accounts so the P&L reads clearly. Read-only.
 - `src/kitchen-feed.mjs`: `fetchTillClose` reads the nightly till close from Kitchen (GET only).
+
+## Hosting and sign-in
+
+`src/server.mjs` serves the dashboard, the owner sign-in (`src/owner-access.mjs`) and the Connections page with the Xero and mailbox connect buttons. `render.yaml` and `docs/hosting.md` describe the Render service.

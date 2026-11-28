@@ -1,0 +1,55 @@
+# Stax Books on Render. Same style as Workforce: one small web service with a private disk.
+# Nothing here is secret. Secrets are typed into the Render dashboard (marked "sync: false" below).
+services:
+  - type: web
+    name: stax-books
+    runtime: node
+    plan: starter
+    region: singapore
+    numInstances: 1
+    buildCommand: npm test
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: "commit"
+    disk:
+      name: stax-books-private-data
+      mountPath: /var/data/stax-books
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 24.19.0
+      - key: BOOKS_DATA_DIR
+        value: /var/data/stax-books
+      - key: BOOKS_BIND
+        value: 0.0.0.0
+      - key: BOOKS_PUBLIC_URL
+        value: https://books.staxburger.co
+      # test: sample numbers only. shadow: reads the real links, writes nothing. live: may write.
+      - key: BOOKS_MODE
+        value: test
+      # Encrypts the saved Xero and mailbox sign-ins and signs the owner session. Render makes it once.
+      - key: BOOKS_KEY
+        generateValue: true
+      # The owner's password, 12 or more characters. Until it is set every page is shut.
+      # (BOOKS_OWNER_PASSWORD_HASH from `node scripts/hash-password.mjs` works instead.)
+      - key: BOOKS_OWNER_PASSWORD
+        sync: false
+      - key: XERO_CLIENT_ID
+        sync: false
+      - key: XERO_CLIENT_SECRET
+        sync: false
+      - key: BOOKS_MAIL_TENANT_ID
+        sync: false
+      - key: BOOKS_MAIL_CLIENT_ID
+        sync: false
+      - key: BOOKS_MAIL_CLIENT_SECRET
+        sync: false
+      - key: BOOKS_MAIL_PROSPECT
+        sync: false
+      - key: BOOKS_MAIL_GROVE
+        sync: false
+# Later, set in the Render dashboard when each is wanted:
+# BOOKS_XERO_ALLOW_REAL=yes   lets a real Xero organisation connect (only Xero's demo company until then)
+# BOOKS_MAIL_SHARED=yes       if the accounts mailboxes are shared mailboxes opened by another sign-in
+# BOOKS_KITCHEN_URL, BOOKS_FEED_TOKEN   the nightly till close feed from Kitchen
+# ANTHROPIC_API_KEY           reading supplier invoice PDFs

@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createBooksServer } from '../src/server.mjs';
+import { createOwnerAccess, hashPassword, passwordMatches } from '../src/owner-access.mjs';
+import { sealedFile } from '../src/sealed-file.mjs';
+
+// Made-up password, key, ids and addresses.
+const PASSWORD = 'a made up owner password';
+const KEY = 'ab'.repeat(32);
+const HASH = hashPassword(PASSWORD);
+const hostedEnv = () => ({ BOOKS_TODAY: '2026-11-28', BOOKS_PUBLIC_URL: 'https://books.example', BOOKS_OWNER_PASSWORD_HASH: HASH, BOOKS_KEY: KEY, BOOKS_DATA_DIR: mkdtempSync(join(tmpdir(), 'books-')),
+  XERO_CLIENT_ID: 'xero-client', XERO_CLIENT_SECRET: 'xero-secret', BOOKS_MAIL_TENANT_ID: '11111111-1111-1111-1111-111111111111', BOOKS_MAIL_CLIENT_ID: '22222222-2222-2222-2222-222222222222', BOOKS_MAIL_CLIENT_SECRET: 'mail-secret-value-1234', BOOKS_MAIL_PROSPECT: 'prospect.accounts@example.com', BOOKS_MAIL_GROVE: 'gg.accounts@example.com' });
+async function running(options, run) {
+  const server = createBooksServer(options);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try { await run(base); } finally { server.close(); }
+}
+const signIn = async (base, password = PASSWORD) => fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password }) });
+const cookieOf = (response) => response.headers.get('set-cookie').split(';')[0];
+
+test('owner access: the password is kept only as a hash, and a session cannot be forged', () => {
+  assert.match(HASH, /^scrypt:[0-9a-f]{32}:[0-9a-f]{64}$/);
+  assert.equal(passwordMatches(PASSWORD, HASH), true);
+  assert.equal(passwordMatches('wrong', HASH), false);
+  assert.throws(() => hashPassword('short'));
+  let clock = 1_000_000;
+  const access = createOwnerAccess({ passwordHash: HASH, key: KEY, hosted: true, now: () => clock });
+  const cookie = access.signIn(PASSWORD).split(';')[0];
+  assert.equal(access.signedIn({ headers: { cookie } }), true);
+  assert.equal(access.signedIn({ headers: { cookie: `${cookie}x` } }), false);
+  assert.equal(access.signedIn({ headers: {} }), false);
+  assert.equal(createOwnerAccess({ passwordHash: HASH, key: 'cd'.repeat(32), hosted: true }).signedIn({ headers: { cookie } }), false);
+  clock += 13 * 3600_000;
+  assert.equal(access.signedIn({ headers: { cookie } }), false); // ran out
+  for (let i = 0; i < 5; i++) assert.equal(access.signIn('wrong', '1.2.3.4'), null);
+  assert.throws(() => access.signIn(PASSWORD, '1.2.3.4'), (e) => e.status === 429);
+  assert.equal(createOwnerAccess({ hosted: true }).state, 'shut');
+  assert.equal(createOwnerAccess({ hosted: false }).state, 'open');
+});
+
+test('sealed file: a sign-in is unreadable on disk and without the key', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'books-')), 'x.sealed');
+  const box = sealedFile({ file, key: KEY });
+  assert.equal(box.load(), null);
+  box.save({ refreshToken: 'made-up-refresh' });
+  assert.deepEqual(box.load(), { refreshToken: 'made-up-refresh' });
+  assert.throws(() => sealedFile({ file, key: 'cd'.repeat(32) }).load(), /Connect it again/);
+  box.save(null);
+  assert.equal(box.load(), null);
+  assert.throws(() => sealedFile({ file, key: 'short' }));
+});
+
+test('server: hosted without a password every page is shut, only the health check answers', async () => {
+  await running({ env: { BOOKS_PUBLIC_URL: 'https://books.example' } }, async (base) => {
+    assert.equal((await fetch(`${base}/health`)).status, 200);
+    for (const path of ['/', '/api/dashboard', '/connections', '/login', '/xero/callback?code=x&state=y']) assert.equal((await fetch(`${base}${path}`)).status, 503, path);
+  });
+});
+
+test('server: hosted, nothing opens without the owner sign-in', async () => {
+  await running({ env: hostedEnv() }, async (base) => {
+    assert.equal((await fetch(`${base}/api/dashboard`)).status, 401);
+    const bounced = await fetch(`${base}/`, { redirect: 'manual' });
+    assert.equal(bounced.status, 303);
+    assert.equal(bounced.headers.get('location'), 'login');
+    assert.equal((await fetch(`${base}/xero/connect?store=prospect`, { redirect: 'manual' })).headers.get('location'), '../login');
+    assert.equal((await signIn(base, 'not the password')).status, 401);
+    assert.equal((await fetch(`${base}/login`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'https://elsewhere.example' }, body: new URLSearchParams({ password: PASSWORD }) })).status, 403);
+
+    const ok = await signIn(base);
+    assert.equal(ok.status, 303);
+    assert.match(ok.headers.get('set-cookie'), /HttpOnly; SameSite=Lax; Max-Age=43200; Secure$/);
+    const cookie = cookieOf(ok);
+    assert.equal((await fetch(`${base}/api/dashboard`, { headers: { cookie } })).status, 200);
+    assert.equal((await fetch(`${base}/api/pause`, { method: 'POST', headers: { cookie, origin: 'https://elsewhere.example' } })).status, 403);
+    assert.equal((await (await fetch(`${base}/api/pause`, { method: 'POST', headers: { cookie, origin: base } })).json()).paused, true);
+  });
+});
+
+test('server: the connect buttons send the owner to Xero and Microsoft, and a made-up return is refused', async () => {
+  const calls = [];
+  const fetcher = async (url, init) => { calls.push([init?.method ?? 'GET', String(url)]); return Response.json({ error: 'invalid_grant' }, { status: 400 }); };
+  await running({ env: hostedEnv(), fetcher }, async (base) => {
+    const cookie = cookieOf(await signIn(base));
+    const page = await (await fetch(`${base}/connections`, { headers: { cookie } })).text();
+    for (const text of ['Xero · Prospect', 'Xero · Golden Grove', 'Mailbox · Prospect', 'gg.accounts@example.com', 'Books only reads']) assert.ok(page.includes(text), text);
+
+    const toXero = new URL((await fetch(`${base}/xero/connect?store=grove`, { headers: { cookie }, redirect: 'manual' })).headers.get('location'));
+    assert.equal(toXero.origin, 'https://login.xero.com');
+    assert.equal(toXero.searchParams.get('redirect_uri'), 'https://books.example/xero/callback');
+    assert.ok(toXero.searchParams.get('scope').split(' ').every((s) => s === 'offline_access' || s.endsWith('.read')));
+
+    const toMicrosoft = new URL((await fetch(`${base}/mail/connect?store=prospect`, { headers: { cookie }, redirect: 'manual' })).headers.get('location'));
+    assert.equal(toMicrosoft.origin, 'https://login.microsoftonline.com');
+    assert.equal(toMicrosoft.searchParams.get('redirect_uri'), 'https://books.example/mail/callback');
+    assert.equal(toMicrosoft.searchParams.get('login_hint'), 'prospect.accounts@example.com');
+    assert.match(toMicrosoft.searchParams.get('scope'), /Mail\.Read/);
+    assert.match(toMicrosoft.searchParams.get('scope'), /Mail\.Send/);
+    assert.doesNotMatch(toMicrosoft.searchParams.get('scope'), /ReadWrite/);
+
+    // A return nobody started, and one with a real state but a code Microsoft or Xero rejects.
+    const note = async (path) => decodeURIComponent(new URL((await fetch(`${base}${path}`, { headers: { cookie }, redirect: 'manual' })).headers.get('location'), base).searchParams.get('note'));
+    assert.match(await note('/mail/callback?code=x&state=made-up'), /ran out or was already used/);
+    assert.match(await note('/xero/callback?code=x&state=made-up'), /ran out or was already used/);
+    assert.equal(calls.length, 0);
+    assert.match(await note(`/mail/callback?code=x&state=${toMicrosoft.searchParams.get('state')}`), /did not complete/);
+    assert.match(await note(`/mail/callback?code=x&state=${toMicrosoft.searchParams.get('state')}`), /ran out or was already used/); // a state works once
+    assert.ok(calls.every(([, url]) => url.startsWith('https://login.microsoftonline.com/')));
+  });
+});
+
+test('server: a password typed into the host settings works the same as a hash', async () => {
+  const env = { ...hostedEnv(), BOOKS_OWNER_PASSWORD_HASH: '', BOOKS_OWNER_PASSWORD: PASSWORD };
+  await running({ env }, async (base) => {
+    assert.equal((await signIn(base, 'not the password')).status, 401);
+    assert.equal((await signIn(base)).status, 303);
+  });
+  assert.throws(() => createBooksServer({ env: { ...env, BOOKS_OWNER_PASSWORD: 'short' } }), /12 or more/);
+});
