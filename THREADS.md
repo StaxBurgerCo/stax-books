@@ -13,7 +13,7 @@ The code lives in the private GitHub repo `StaxBurgerCo/stax-books` (since 29 No
 | Area | Thread | Files |
 |---|---|---|
 | Core, dashboard, plan, BAS/IAS, payments, pay run checks | Build the automated bookkeeping agent | `src/{money,aba,business-days,guard,audit,invoice-checks,payrun-checks,payment-run,takings,performance,snapshot,server,activity-statement}.mjs`, `web/`, `fixtures/` |
-| Xero | Connect Xero and audit the setup | `src/xero.mjs`, `src/xero-audit.mjs`, `tests/xero.test.mjs` (first versions exist, tested with a fake Xero) |
+| Xero | Connect Xero and audit the setup | `src/xero.mjs`, `src/xero-link.mjs`, `src/xero-audit.mjs`, `src/xero-setup-audit.mjs`, `scripts/xero.mjs`, `tests/xero*.test.mjs`, `docs/xero-link.md` (first versions exist, tested with a fake Xero) |
 | Lightspeed nightly close | Feed Lightspeed nightly close to Books | Kitchen PR 5; `src/lightspeed-close.mjs`, `src/kitchen-feed.mjs`, `docs/lightspeed-reconciliations.md` |
 | Supplier invoices from accounts@staxburger.co | Read supplier invoices from accounts inbox | new `src/mailbox*.mjs`, `src/invoice-reader*.mjs`; output must fit `checkInvoice(invoice, …)` in `src/invoice-checks.mjs` |
 

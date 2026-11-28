@@ -97,3 +97,251 @@ export function auditSetup({ store, accounts, pnl = null, otherAccounts = null, 
   findings.sort((a, b) => order[a.level] - order[b.level]);
   return { store, findings, counts: { fix: findings.filter((f) => f.level === 'fix').length, improve: findings.filter((f) => f.level === 'improve').length, note: findings.filter((f) => f.level === 'note').length } };
 }
+
+// ---------------------------------------------------------------------------------------------
+// The rest of the setup audit: do the two stores match, how things have been coded, what is not
+// reconciled, and the profit and loss laid out the clear way. All pure: Xero data in, findings
+// out, every figure a sum of Xero's own figures in whole cents. Nothing here guesses.
+// ---------------------------------------------------------------------------------------------
+
+const LABOUR = /wage|salar|payroll|superannuation|\bsuper\b|work\s*cover|workers?\s*comp|return\s*to\s*work|leave|staff (meal|amenit|train|uniform)/i;
+const CHANNELS = [['Uber Eats', /uber/i], ['DoorDash', /door\s*dash/i], ['Menulog', /menulog/i], ['Online orders', /online|loke|web\s*order|app order/i], ['Catering', /cater/i]];
+const TEN_PERCENT = new Set(['OUTPUT', 'INPUT', 'CAPEXINPUT', 'OUTPUT2', 'INPUT2']);
+const CLEARING = /clearing|suspense|rounding|unallocated|historical adjustment|tracking transfers/i;
+const liveAccount = (a) => a.Status !== 'ARCHIVED' && a.Status !== 'DELETED';
+const cents = (value) => { const n = Number(value); if (!Number.isFinite(n)) return 0; return Math.round(n * 100); };
+const day = (value) => { const ms = /\/Date\((-?\d+)/.exec(String(value ?? '')); if (ms) return new Date(Number(ms[1])).toISOString().slice(0, 10); const t = /^(\d{4}-\d{2}-\d{2})/.exec(String(value ?? '')); return t ? t[1] : null; };
+
+const CSV_TYPES = { 'revenue': 'REVENUE', 'sales': 'SALES', 'other income': 'OTHERINCOME', 'direct costs': 'DIRECTCOSTS', 'expense': 'EXPENSE', 'overhead': 'OVERHEADS', 'depreciation': 'DEPRECIATN', 'bank': 'BANK', 'current asset': 'CURRENT', 'fixed asset': 'FIXED', 'inventory': 'INVENTORY', 'non-current asset': 'NONCURRENT', 'prepayment': 'PREPAYMENT', 'current liability': 'CURRLIAB', 'liability': 'LIABILITY', 'non-current liability': 'TERMLIAB', 'equity': 'EQUITY', 'accounts receivable': 'CURRENT', 'accounts payable': 'CURRLIAB', 'gst': 'CURRLIAB', 'historical': 'CURRLIAB', 'retained earnings': 'EQUITY', 'rounding': 'CURRLIAB', 'tracking': 'CURRLIAB', 'unpaid expense claims': 'CURRLIAB', 'wages payable': 'PAYGLIABILITY', 'wages expense': 'WAGESEXPENSE', 'superannuation expense': 'SUPERANNUATIONEXPENSE', 'superannuation liability': 'SUPERANNUATIONLIABILITY', 'payg liability': 'PAYGLIABILITY' };
+const CSV_TAX = { 'gst on income': 'OUTPUT', 'gst on expenses': 'INPUT', 'gst on capital': 'CAPEXINPUT', 'gst free income': 'EXEMPTOUTPUT', 'gst free expenses': 'EXEMPTEXPENSES', 'gst free capital': 'EXEMPTCAPITAL', 'gst free exports': 'EXEMPTEXPORT', 'bas excluded': 'BASEXCLUDED', 'input taxed': 'INPUTTAXED', 'gst on imports': 'GSTONIMPORTS', 'gst on capital imports': 'GSTONCAPIMPORTS' };
+
+function csvRows(text) {
+  const rows = []; let row = [], cell = '', quoted = false;
+  const s = String(text).replace(/^﻿/, '');
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s[i];
+    if (quoted) { if (c === '"' && s[i + 1] === '"') { cell += '"'; i += 1; } else if (c === '"') quoted = false; else cell += c; }
+    else if (c === '"') quoted = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && s[i + 1] === '\n') i += 1; row.push(cell); cell = ''; if (row.some((x) => x !== '')) rows.push(row); row = []; }
+    else cell += c;
+  }
+  row.push(cell); if (row.some((x) => x !== '')) rows.push(row);
+  return rows;
+}
+
+/**
+ * Read the Chart of Accounts file Xero exports (Accounting, Chart of accounts, Export) into the
+ * same shape the Xero link gives. An account type or tax code this file does not know is refused
+ * by name rather than guessed.
+ */
+export function accountsFromCsv(text) {
+  const [head, ...rows] = csvRows(text);
+  if (!head) throw new Error('The file is empty.');
+  const col = (name) => head.findIndex((h) => h.replace(/^\*/, '').trim().toLowerCase() === name);
+  const at = { code: col('code'), name: col('name'), type: col('type'), tax: col('tax code'), description: col('description') };
+  if (at.code < 0 || at.name < 0 || at.type < 0) throw new Error('This is not a Xero Chart of Accounts export: it needs Code, Name and Type columns.');
+  return rows.map((r) => {
+    const type = CSV_TYPES[String(r[at.type] ?? '').trim().toLowerCase()];
+    if (!type) throw new Error(`Unknown account type "${r[at.type]}" on ${r[at.code]} ${r[at.name]}.`);
+    const taxText = at.tax < 0 ? '' : String(r[at.tax] ?? '').trim();
+    const tax = taxText === '' ? null : CSV_TAX[taxText.toLowerCase().replace(/\s*\(\d+(\.\d+)?%\)$/, '')];
+    if (tax === undefined) throw new Error(`Unknown tax code "${taxText}" on ${r[at.code]} ${r[at.name]}.`);
+    const code = String(r[at.code] ?? '').trim();
+    return { AccountID: `csv:${code || r[at.name]}`, Code: code, Name: String(r[at.name] ?? '').trim(), Type: type, TaxType: tax, Status: 'ACTIVE', Description: at.description < 0 ? '' : String(r[at.description] ?? '').trim() };
+  });
+}
+
+/**
+ * Line the two stores' charts up, account by account.
+ * @returns {{ same: number, differences: Array<{ kind, code, a, b }> }}
+ *   kind: 'only-a' | 'only-b' | 'name' | 'type' | 'tax' | 'code' (same name, different code)
+ */
+export function compareCharts(a, b) {
+  const pick = (x) => (x ? { code: x.Code ?? '', name: x.Name, type: x.Type, tax: x.TaxType ?? null } : null);
+  const A = a.filter(liveAccount), B = b.filter(liveAccount);
+  const byCodeB = new Map(B.filter((x) => x.Code).map((x) => [x.Code, x]));
+  const byNameB = new Map(B.map((x) => [tidy(x.Name), x]));
+  const matchedB = new Set();
+  const differences = []; let same = 0;
+  const codesA = new Set(A.filter((x) => x.Code).map((x) => x.Code));
+  for (const x of A) {
+    // Match by code first. With no account on that code in the other store, fall back to the
+    // same name and type on a code this store does not use: the same account, numbered differently.
+    let y = x.Code ? byCodeB.get(x.Code) : null;
+    let moved = false;
+    if (!y) {
+      const named = byNameB.get(tidy(x.Name));
+      if (named && named.Type === x.Type && !matchedB.has(named) && !(named.Code && codesA.has(named.Code))) { y = named; moved = true; }
+    }
+    if (!y || matchedB.has(y)) { differences.push({ kind: 'only-a', code: x.Code ?? '', a: pick(x), b: null }); continue; }
+    matchedB.add(y);
+    const before = differences.length;
+    if (moved) differences.push({ kind: 'code', code: x.Code ?? '', a: pick(x), b: pick(y) });
+    else if (tidy(x.Name) !== tidy(y.Name)) differences.push({ kind: 'name', code: x.Code, a: pick(x), b: pick(y) });
+    if (x.Type !== y.Type) differences.push({ kind: 'type', code: x.Code ?? '', a: pick(x), b: pick(y) });
+    if ((x.TaxType ?? null) !== (y.TaxType ?? null)) differences.push({ kind: 'tax', code: x.Code ?? '', a: pick(x), b: pick(y) });
+    if (differences.length === before) same += 1;
+  }
+  for (const y of B) if (!matchedB.has(y)) differences.push({ kind: 'only-b', code: y.Code ?? '', a: null, b: pick(y) });
+  return { same, differences };
+}
+
+/** Every coded line from bills, sales invoices, spend and receive money, and manual journals, in one shape. */
+export function documentLines({ invoices = [], moneyInAndOut = [], manualJournals = [] }) {
+  const out = [];
+  const push = (source, doc, id, number, lines, amountTypes) => {
+    for (const line of lines ?? []) {
+      if (!line.AccountCode) continue;
+      const amount = cents(line.LineAmount), tax = cents(line.TaxAmount);
+      out.push({ source, id, number: number ?? null, date: day(doc.DateString ?? doc.Date), contact: doc.Contact?.Name ?? null, accountCode: String(line.AccountCode), taxType: line.TaxType ?? null,
+        netCents: amountTypes === 'Inclusive' ? amount - tax : amount, taxCents: tax, description: line.Description ?? '' });
+    }
+  };
+  for (const d of invoices) if (!['VOIDED', 'DELETED'].includes(d.Status)) push(d.Type === 'ACCPAY' ? 'bill' : 'sales invoice', d, d.InvoiceID, d.InvoiceNumber, d.LineItems, d.LineAmountTypes);
+  for (const d of moneyInAndOut) if (d.Status !== 'DELETED' && d.Status !== 'VOIDED') push(String(d.Type).startsWith('SPEND') ? 'spend money' : 'receive money', d, d.BankTransactionID, d.Reference, d.LineItems, d.LineAmountTypes);
+  for (const d of manualJournals) if (d.Status === 'POSTED') push('manual journal', d, d.ManualJournalID, d.Narration, d.JournalLines, d.LineAmountTypes);
+  return out;
+}
+
+/**
+ * How things have actually been coded, against the chart.
+ * @returns {{ lines: number, findings: Array<{ code, level, title, why, items: Array }> }}
+ */
+export function auditCoding({ accounts, lines }) {
+  const findings = [];
+  const byCode = new Map(accounts.filter((a) => a.Code).map((a) => [String(a.Code), a]));
+  const name = (code) => { const a = byCode.get(code); return a ? `${code} ${a.Name}` : code; };
+  const total = (list) => list.reduce((t, l) => t + l.netCents, 0);
+  const group = (list, key) => { const m = new Map(); for (const l of list) { const k = key(l); m.set(k, [...(m.get(k) ?? []), l]); } return m; };
+  const add = (level, code, title, why, items) => { if (items.length) findings.push({ code, level, title, why, items }); };
+  const sample = (list) => list.slice(0, 5).map((l) => ({ source: l.source, number: l.number, date: l.date, contact: l.contact, netCents: l.netCents }));
+
+  const gone = lines.filter((l) => !byCode.has(l.accountCode) || !liveAccount(byCode.get(l.accountCode)));
+  add('fix', 'coded-to-missing-account', 'Lines coded to an account that is archived or not in the chart', 'They still count on the report but nobody can code to that account now, so it is probably an old mistake.',
+    [...group(gone, (l) => l.accountCode)].map(([code, list]) => ({ account: name(code), lines: list.length, netCents: total(list), examples: sample(list) })));
+
+  const known = lines.filter((l) => byCode.has(l.accountCode));
+  const labourGst = known.filter((l) => { const a = byCode.get(l.accountCode); return COSTS.has(a.Type) && (WORDS.wages.test(a.Name) || WORDS.superannuation.test(a.Name)) && TEN_PERCENT.has(l.taxType); });
+  add('fix', 'gst-on-wages', 'GST claimed on wages or super', 'Wages and super carry no GST. These lines overstate the GST credit on the BAS.',
+    [...group(labourGst, (l) => l.accountCode)].map(([code, list]) => ({ account: name(code), lines: list.length, netCents: total(list), taxCents: list.reduce((t, l) => t + l.taxCents, 0), examples: sample(list) })));
+
+  const salesNoGst = known.filter((l) => INCOME.has(byCode.get(l.accountCode).Type) && l.taxType && !GST_ON_INCOME.has(l.taxType));
+  add('fix', 'sales-without-gst', 'Sales lines coded without GST', 'Burger sales carry GST. These lines leave GST off the BAS.',
+    [...group(salesNoGst, (l) => `${l.accountCode}|${l.taxType}`)].map(([, list]) => ({ account: name(list[0].accountCode), taxType: list[0].taxType, lines: list.length, netCents: total(list), examples: sample(list) })));
+
+  const wrongGst = known.filter((l) => TEN_PERCENT.has(l.taxType) && Math.abs(l.taxCents * 10 - l.netCents) > 10);
+  add('fix', 'gst-not-ten-percent', 'Lines where the GST is not one tenth of the amount', 'The GST was typed over or the line mixes taxable and GST-free items. The BAS figure is off by the difference.',
+    [...group(wrongGst, (l) => l.accountCode)].map(([code, list]) => ({ account: name(code), lines: list.length, netCents: total(list), taxCents: list.reduce((t, l) => t + l.taxCents, 0), examples: sample(list) })));
+
+  const offDefault = known.filter((l) => { const a = byCode.get(l.accountCode); return a.TaxType && l.taxType && l.taxType !== a.TaxType && P_AND_L.has(a.Type); });
+  add('note', 'tax-differs-from-account', 'Lines using a different tax code from the account’s own', 'Often right (fresh food is GST-free, packaged drinks are not), but worth a look where one account mixes many codes.',
+    [...group(offDefault, (l) => `${l.accountCode}|${l.taxType}`)].map(([, list]) => ({ account: name(list[0].accountCode), accountTax: byCode.get(list[0].accountCode).TaxType, taxType: list[0].taxType, lines: list.length, netCents: total(list) })));
+
+  const dumped = known.filter((l) => { const a = byCode.get(l.accountCode); return COSTS.has(a.Type) && WORDS.dump.test(a.Name); });
+  add('improve', 'coded-to-catch-all', 'Lines coded to a catch-all account', 'Each of these belongs on a named line. Recoding them makes the report explain itself.',
+    [...group(dumped, (l) => `${l.accountCode}|${l.contact ?? '(no name)'}`)].map(([, list]) => ({ account: name(list[0].accountCode), contact: list[0].contact ?? '(no name)', lines: list.length, netCents: total(list) })).sort((x, y) => Math.abs(y.netCents) - Math.abs(x.netCents)));
+
+  const split = [];
+  for (const [contact, list] of group(known.filter((l) => l.contact && l.source !== 'manual journal' && P_AND_L.has(byCode.get(l.accountCode).Type)), (l) => l.contact)) {
+    if (list.length < 5) continue;
+    const per = [...group(list, (l) => l.accountCode)].map(([code, ls]) => ({ account: name(code), lines: ls.length, netCents: total(ls) })).sort((x, y) => y.lines - x.lines);
+    const odd = per.slice(1).filter((p) => p.lines * 5 <= list.length);
+    if (odd.length) split.push({ contact, usual: per[0], unusual: odd });
+  }
+  add('note', 'supplier-coded-two-ways', 'A supplier usually coded one way, sometimes another', 'The odd ones out may be mis-coded.', split);
+
+  const order = { fix: 0, improve: 1, note: 2 };
+  findings.sort((a, b) => order[a.level] - order[b.level]);
+  return { lines: lines.length, findings };
+}
+
+/**
+ * What Xero holds that has not been matched to the bank, per bank account.
+ * Money out is negative. Bank statement lines waiting to be matched are not included: Xero does
+ * not give them to outside software, so `statementLinesRead` is always false.
+ */
+export function unreconciledSummary({ unreconciled, accounts, today }) {
+  const names = new Map(accounts.map((a) => [a.AccountID, a.Code ? `${a.Code} ${a.Name}` : a.Name]));
+  const items = [];
+  for (const t of unreconciled.moneyInAndOut ?? []) items.push({ kind: String(t.Type).startsWith('SPEND') ? 'spend money' : 'receive money', bank: t.BankAccount?.AccountID, date: day(t.DateString ?? t.Date), who: t.Contact?.Name ?? null, ref: t.Reference ?? null, cents: cents(t.Total) * (String(t.Type).startsWith('SPEND') ? -1 : 1) });
+  for (const p of unreconciled.payments ?? []) { const out = ['ACCPAYPAYMENT', 'APCREDITPAYMENT', 'APOVERPAYMENTPAYMENT', 'APPREPAYMENTPAYMENT', 'ARCREDITPAYMENT'].includes(p.PaymentType); items.push({ kind: 'payment', bank: p.Account?.AccountID, date: day(p.Date), who: p.Invoice?.Contact?.Name ?? null, ref: p.Reference ?? p.Invoice?.InvoiceNumber ?? null, cents: cents(p.Amount) * (out ? -1 : 1) }); }
+  for (const t of unreconciled.transfers ?? []) {
+    if (t.FromIsReconciled === false) items.push({ kind: 'transfer out', bank: t.FromBankAccount?.AccountID, date: day(t.DateString ?? t.Date), who: null, ref: t.Reference ?? null, cents: -cents(t.Amount) });
+    if (t.ToIsReconciled === false) items.push({ kind: 'transfer in', bank: t.ToBankAccount?.AccountID, date: day(t.DateString ?? t.Date), who: null, ref: t.Reference ?? null, cents: cents(t.Amount) });
+  }
+  const age = (d) => (d ? Math.floor((Date.parse(today) - Date.parse(d)) / 86_400_000) : null);
+  const banks = new Map();
+  for (const item of items) {
+    const b = banks.get(item.bank) ?? { bank: names.get(item.bank) ?? '(unknown bank account)', count: 0, moneyInCents: 0, moneyOutCents: 0, oldest: null, over30Days: 0, over90Days: 0, items: [] };
+    b.count += 1; if (item.cents >= 0) b.moneyInCents += item.cents; else b.moneyOutCents += item.cents;
+    if (item.date && (!b.oldest || item.date < b.oldest)) b.oldest = item.date;
+    const a = age(item.date); if (a !== null && a > 30) b.over30Days += 1; if (a !== null && a > 90) b.over90Days += 1;
+    b.items.push({ kind: item.kind, date: item.date, who: item.who, ref: item.ref, cents: item.cents });
+    banks.set(item.bank, b);
+  }
+  for (const b of banks.values()) b.items.sort((x, y) => String(x.date).localeCompare(String(y.date)));
+  return { asOf: today, count: items.length, statementLinesRead: false, banks: [...banks.values()].sort((x, y) => y.count - x.count) };
+}
+
+/** Balances sitting in clearing, suspense and rounding accounts. These should be nil. */
+export function clearingBalances({ accounts, trialBalance }) {
+  const byId = new Map(accounts.map((a) => [a.AccountID, a]));
+  return (trialBalance?.rows ?? []).map((r) => ({ account: byId.get(r.accountId), r }))
+    .filter(({ account, r }) => CLEARING.test(account?.Name ?? r.name) && r.debitCents !== r.creditCents)
+    .map(({ account, r }) => ({ account: account?.Code ? `${account.Code} ${account.Name}` : r.name, balanceCents: r.debitCents - r.creditCents }));
+}
+
+/** Where an account sits on the clear profit and loss. */
+export function placeAccount(account) {
+  if (!account) return { group: 'unplaced', line: null };
+  const n = account.Name ?? '';
+  if (INCOME.has(account.Type)) return { group: 'sales', line: (CHANNELS.find(([, p]) => p.test(n)) ?? ['In store'])[0] };
+  if (account.Type === 'OTHERINCOME') return { group: 'otherIncome', line: null };
+  if (LABOUR.test(n) && (COSTS.has(account.Type) || /WAGES|SUPER/.test(account.Type))) return { group: 'labour', line: null };
+  if (account.Type === 'DIRECTCOSTS') return { group: 'foodCost', line: null };
+  if (COSTS.has(account.Type) || account.Type === 'DEPRECIATN') return { group: 'runningCosts', line: null };
+  return { group: 'unplaced', line: null };
+}
+
+/**
+ * Xero's monthly profit and loss re-laid as sales by channel, food cost, labour, running costs.
+ * Only a re-ordering of Xero's own rows: each month is checked back to Xero's net profit, and a
+ * month that does not come back to the cent says so instead of showing a result.
+ * @param {Array} months [{ month, rows, totals }] from xero.profitAndLossByMonth
+ */
+export function clearPnl({ accounts, months }) {
+  const byId = new Map(accounts.map((a) => [a.AccountID, a]));
+  const groups = ['sales', 'otherIncome', 'foodCost', 'labour', 'runningCosts', 'unplaced'];
+  const lines = new Map();
+  const out = months.map(({ month, rows, totals }) => {
+    const sum = Object.fromEntries(groups.map((g) => [g, 0]));
+    const channels = {};
+    for (const row of rows) {
+      const account = byId.get(row.accountId);
+      const place = placeAccount(account);
+      sum[place.group] += row.cents;
+      if (place.group === 'sales') channels[place.line] = (channels[place.line] ?? 0) + row.cents;
+      const key = row.accountId;
+      const line = lines.get(key) ?? { group: place.group, channel: place.line, account: account?.Code ? `${account.Code} ${account.Name}` : row.name, byMonth: {} };
+      line.byMonth[month] = (line.byMonth[month] ?? 0) + row.cents;
+      lines.set(key, line);
+    }
+    const net = sum.sales + sum.otherIncome - sum.foodCost - sum.labour - sum.runningCosts;
+    const xeroNet = Object.entries(totals ?? {}).find(([label]) => /^net (profit|loss)$/i.test(label))?.[1] ?? null;
+    const agrees = sum.unplaced !== 0 || xeroNet === null ? null : net === xeroNet;
+    return { month, salesCents: sum.sales, salesByChannel: channels, otherIncomeCents: sum.otherIncome, foodCostCents: sum.foodCost, labourCents: sum.labour, runningCostsCents: sum.runningCosts, unplacedCents: sum.unplaced,
+      netCents: agrees === true ? net : null, xeroNetCents: xeroNet, agreesWithXero: agrees };
+  });
+  return { months: out, lines: [...lines.values()].sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group) || a.account.localeCompare(b.account)), allAgree: out.length > 0 && out.every((m) => m.agreesWithXero === true) };
+}
+
+/** GST codes and tracking: what is set up, and anything odd. */
+export function auditTaxAndTracking({ taxRates = [], trackingCategories = [] }) {
+  const findings = [];
+  const active = taxRates.filter((t) => t.Status === 'ACTIVE');
+  const custom = active.filter((t) => t.CanApplyToExpenses !== undefined && !/^(OUTPUT|INPUT|CAPEXINPUT|EXEMPTOUTPUT|EXEMPTEXPENSES|EXEMPTCAPITAL|EXEMPTEXPORT|BASEXCLUDED|INPUTTAXED|GSTONIMPORTS|GSTONCAPIMPORTS)$/.test(t.TaxType ?? ''));
+  if (custom.length) findings.push({ code: 'custom-tax-rates', level: 'note', title: 'Tax rates added by hand', why: 'A burger shop needs only the standard GST codes. Hand-made ones are a common source of BAS errors.', items: custom.map((t) => ({ name: t.Name, taxType: t.TaxType, rate: t.EffectiveRate ?? null })) });
+  const tracking = trackingCategories.filter((c) => c.Status === 'ACTIVE').map((c) => ({ name: c.Name, options: (c.Options ?? []).filter((o) => o.Status === 'ACTIVE').map((o) => o.Name) }));
+  return { taxRates: active.map((t) => ({ name: t.Name, taxType: t.TaxType, rate: t.EffectiveRate ?? null })), tracking, findings };
+}
