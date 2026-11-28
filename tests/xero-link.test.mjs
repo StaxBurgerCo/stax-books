@@ -76,12 +76,13 @@ test('xero link: a real organisation is refused until it is allowed, and must be
   await assert.rejects(right.link.finish({ state: right.link.start('grove').state, code: 'c' }), /already connected as prospect/);
 });
 
-test('xero link: two organisations approved at once must be chosen between; an old connection is not picked up by mistake', async () => {
+test('xero link: with two organisations ticked the demo company is taken while only it is allowed; an old connection is not picked up by mistake', async () => {
   const connections = [{ tenantId: DEMO, tenantType: 'ORGANISATION', tenantName: 'Demo Company (AU)', authEventId: 'event-1' }, { tenantId: REAL, tenantType: 'ORGANISATION', tenantName: 'Old one', authEventId: 'event-0' }];
   const one = setUp(fakeIdentity({ connections }));
   assert.equal((await one.link.finish({ state: one.link.start('grove').state, code: 'c' })).tenantId, DEMO);
   const both = setUp(fakeIdentity({ connections: connections.map((c) => ({ ...c, authEventId: 'event-1' })) }));
-  await assert.rejects(both.link.finish({ state: both.link.start('grove').state, code: 'c' }), (e) => e.choices.length === 2);
+  // Both ticked at once (Xero ticks every organisation already connected): while only the demo company is allowed, it is the one taken.
+  assert.equal((await both.link.finish({ state: both.link.start('grove').state, code: 'c' })).tenantId, DEMO);
 });
 
 test('xero link: the sign-in is renewed once when it is about to run out, and the new one is saved', async () => {
