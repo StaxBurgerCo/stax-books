@@ -1,0 +1,83 @@
+// The decision. Everything that lands in an accounts inbox ends in exactly one of these, with the reason in plain
+// words, so Books knows what it has to do next and Zaynn can see why. Pure: it only reads a checked result.
+//
+//   enter-bill          matches its order and adds up: ready to enter and pay on the next run
+//   enter-service-bill  from a known service supplier (pest control, linen, gas): no order is ever expected
+//   query-supplier      the supplier got something wrong: Books writes to them and holds the amount in question
+//   apply-credit        a credit note: take it off what is owed, or get it refunded if the invoice was already paid
+//   reconcile-statement a statement: compare it with what Books holds
+//   ask-owner           only Zaynn can settle it: unknown sender, changed bank details, unreadable, no order, over a cap
+//   file                nothing to do: marketing, delivery notices, order confirmations, remittances
+//
+// `ready` says whether Books can carry the decision out today. Deciding never sends, pays or changes anything.
+
+import { TO_SUPPLIER, TO_OWNER } from './invoice-checks.mjs';
+import { formatCents } from './money.mjs';
+import { lookUp, isBillingService } from './invoice-reader-register.mjs';
+
+export const ACTIONS = ['enter-bill', 'enter-service-bill', 'query-supplier', 'apply-credit', 'reconcile-statement', 'ask-owner', 'file'];
+const FRAUD = new Set(['bank-change-notice', 'bank-details-changed', 'abn-mismatch', 'sender-mismatch']);
+const d = (action, why, more = {}) => ({ action, ready: true, why, ...more });
+
+/**
+ * @param {object} result   from checkReading / processMessage in mailbox-invoices.mjs (with `issuer`)
+ * @param {object} context  { register: extra register entries, knownInvoices: [{ supplierId, number, totalCents, paid? }], limits: { serviceBillCents } }
+ * @returns {{ action, ready, why, supplier?, amountCents?, against? }}
+ */
+export function decide(result, { register = [], knownInvoices = [], limits = {} } = {}) {
+  const known = lookUp(result.issuer ?? { name: result.supplier?.name }, register);
+  const who = result.supplier?.name ?? known?.entry.name ?? result.issuer?.name ?? result.message?.from ?? 'the sender';
+  const flags = result.flags ?? [], issues = result.check?.issues ?? [];
+  const all = [...issues, ...flags];
+  const tag = known ? { supplier: { key: known.entry.key, name: known.entry.name, kind: known.entry.kind, what: known.entry.what, knownBy: known.by } } : {};
+
+  // Anything that smells of fraud outranks every other reading of the document.
+  const fraud = all.find((i) => i.freezeSupplier || FRAUD.has(i.code));
+  if (result.freezeSupplier || fraud || result.kind === 'bank-notice') return d('ask-owner', fraud?.message ?? result.summary ?? `${who} wrote about bank details.`, { ...tag, urgent: true });
+
+  if (result.kind === 'ignored') return d('file', 'No invoice attached.', tag);
+  if (result.kind === 'not-an-invoice') {
+    const statement = result.documentType === 'statement' || /\bstatements?\b|account summary|outstanding account/i.test(result.message?.subject ?? '');
+    if (statement) return { ...d('reconcile-statement', `A statement from ${who}. It should be compared with the bills Books holds.`, tag), ready: false, waitingOn: 'Reading and reconciling statements is not built yet.' };
+    return d('file', result.summary ?? 'Not a supplier invoice.', tag);
+  }
+  if (result.kind === 'unreadable') return d('ask-owner', `Could not read this document from ${who}: ${result.summary} Check the original.`, tag);
+
+  if (result.kind === 'credit-note') {
+    const number = result.invoice?.number, ref = String(result.creditFor ?? '').toLowerCase();
+    const mine = knownInvoices.filter((k) => k.supplierId && k.supplierId === result.invoice?.supplierId);
+    const original = ref ? mine.find((k) => k.number && ref.includes(String(k.number).toLowerCase())) : null;
+    const amountCents = Math.abs(result.invoice?.totalCents ?? 0);
+    if (!result.supplier) return d('ask-owner', `A credit note for ${formatCents(amountCents)} from ${who}, who is not a supplier Books knows.`, { ...tag, amountCents });
+    return d('apply-credit', original
+      ? `Credit note ${number} from ${who} for ${formatCents(amountCents)} against invoice ${original.number}. ${original.paid ? 'That invoice is already paid, so the credit comes off their next payment, or is asked back as a refund if nothing more is owed.' : 'It comes off that invoice before it is paid.'}`
+      : `Credit note ${number} from ${who} for ${formatCents(amountCents)}. It names no invoice Books holds, so it comes off their next payment.`,
+    { ...tag, amountCents, against: original?.number ?? null, refund: Boolean(original?.paid) });
+  }
+
+  // An invoice.
+  const total = result.invoice?.totalCents ?? 0;
+  if (result.bill?.status === 'ready') return d('enter-bill', `${who} invoice ${result.invoice.number} for ${formatCents(total)} matches its order and adds up.`, { ...tag, amountCents: total });
+
+  const service = known?.entry.kind === 'service';
+  const noOrderNeeded = service || known?.entry.orderedOutsideWorkforce === true;
+  // What is left once the things that do not apply to a bill with no order are set aside.
+  const ignorable = (i) => noOrderNeeded && (i.code === 'no-order' || i.code === 'unknown-supplier' || (i.code === 'new-sender' && (known?.by === 'abn' || isBillingService(result.message?.from))));
+  const rest = all.filter((i) => !ignorable(i));
+  const toSupplier = rest.filter((i) => i.to === TO_SUPPLIER), toOwner = rest.filter((i) => i.to !== TO_SUPPLIER);
+
+  if (noOrderNeeded && !rest.length) {
+    const cap = limits.serviceBillCents;
+    if (cap != null && total > cap) return d('ask-owner', `${who} (${known.entry.what}) invoice ${result.invoice.number} for ${formatCents(total)} is over what a bill with no order may be without asking.`, { ...tag, amountCents: total });
+    const payee = result.supplier ? null : 'They are not on the confirmed payee list yet.';
+    return { ...d('enter-service-bill', `${who} (${known.entry.what}) invoice ${result.invoice.number} for ${formatCents(total)}. No order is expected for this supplier.`, { ...tag, amountCents: total }), ...(payee ? { ready: false, waitingOn: payee } : {}) };
+  }
+  if (toSupplier.length && !toOwner.length) {
+    const held = result.check?.heldCents ?? 0;
+    return d('query-supplier', `${who} invoice ${result.invoice.number}: ${toSupplier.map((i) => i.message).join(' ')}${held ? ` ${formatCents(held)} is held until they answer; the rest can be paid.` : ''}`, { ...tag, amountCents: held, reasons: toSupplier.map((i) => i.code) });
+  }
+  const first = toOwner.find((i) => i.to === TO_OWNER) ?? toOwner[0] ?? rest[0];
+  const unknown = !result.supplier && !known;
+  return d('ask-owner', unknown ? `An invoice for ${formatCents(total)} from ${who}, who Books does not know. Say what they supply and it will know next time.` : `${who} invoice ${result.invoice?.number ?? ''}: ${first?.message ?? result.summary}`,
+    { ...tag, amountCents: total, reasons: rest.map((i) => i.code), ...(toSupplier.length ? { alsoForSupplier: toSupplier.map((i) => i.code) } : {}) });
+}

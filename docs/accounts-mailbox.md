@@ -133,3 +133,29 @@ supplier. Lines billed by weight carry `billedKg` and `orderedKg` (the order or 
 in one order unit, read from the Workforce unit or product name by `kilosPerUnit`). `orderedKg` is null when Workforce
 does not say how heavy the order unit is; nothing is assumed then, and the product needs its weight in Workforce.
 The allowance is `limits.weightOverKg`, 5 unless set; the comparison itself is in `invoice-checks.mjs`.
+
+## The decision (Zaynn, 29 Nov 2026: "need the brain and deciding power")
+
+Every email that lands in a store's accounts inbox now ends in exactly one decision, kept on the result as
+`decision: { action, ready, why, supplier?, amountCents?, ... }` (`src/invoice-reader-decide.mjs`).
+
+| Action | When | Books' next step |
+|---|---|---|
+| `enter-bill` | matches its order and adds up | enter it and pay on the next run |
+| `enter-service-bill` | a known supplier that is never ordered from Workforce (pest control, linen, gas, Coca-Cola's portal) | enter it; not `ready` until they are on the confirmed payee list |
+| `query-supplier` | only the supplier can fix it (price, quantity, over 5 kg on a weighed line, not ordered) | write to them, hold the amount in question |
+| `apply-credit` | a credit note | take it off the invoice it names; `refund: true` when that invoice is already paid |
+| `reconcile-statement` | a statement | compare with the bills held. Not built yet, so `ready: false` |
+| `ask-owner` | changed bank details (`urgent`), unknown sender, unreadable, no order, over a cap | Zaynn settles it |
+| `file` | marketing, delivery notices, order confirmations | nothing |
+
+Deciding is pure: it never sends, pays or changes anything. Bank detail trouble outranks every other reading.
+
+The supplier register (`src/invoice-reader-register.mjs`) is how Books knows who a document is from when the
+sender is a billing service (Xero, MYOB, Fresho, Ordermentum): the ABN printed on the invoice decides, and a name
+only counts when no ABN says otherwise. It says whether a business is stock (expect an order) or a service (never
+an order). It holds no bank details. `books.register` adds or overrides entries without a code change;
+`limits.serviceBillCents` caps a bill with no order.
+
+Still to come: reading statements (their own, cheaper reading) and the account for each line (`placeBillLine` from
+the shared account list, once that is on main).
