@@ -43,3 +43,27 @@ test('runs: the till close pull only reads (GET), keeps what it read and reports
   assert.ok(out.failed > 0);
   assert.equal(runs.status()[1].state, 'failed');
 });
+
+test('server: the Invoices read page lists stored results with reasons and never a bank detail', async () => {
+  const { createBooksServer } = await import('../src/server.mjs');
+  const { hashPassword } = await import('../src/owner-access.mjs');
+  const PASSWORD = 'a made up owner password';
+  const env = { BOOKS_PUBLIC_URL: 'https://books.example.com', BOOKS_OWNER_PASSWORD_HASH: hashPassword(PASSWORD), BOOKS_KEY: 'ab'.repeat(32), BOOKS_DATA_DIR: dir() };
+  const runs = { status: () => [{ name: 'Supplier invoices', every: 'Every 15 minutes', state: 'running', detail: 'Last read found 2 invoices.' }],
+    invoiceResults: () => [
+      { at: '2026-11-28T01:00:00Z', kind: 'invoice', store: 'prospect', supplier: { id: 'm', name: 'Made Up Meats', matchedBy: 'abn' }, message: { from: 'billing@example.com', subject: 'Invoice INV-1' }, file: { name: 'inv-1.pdf' },
+        invoice: { number: 'INV-1', date: '2026-11-27', totalCents: 123456, bank: '[printed on the invoice]', lines: [{ byWeight: true }] }, order: null, bill: { status: 'held', heldFor: ['no-order'] }, check: { issues: [{ code: 'no-order', message: 'No Workforce order matches this invoice.' }] }, flags: [] },
+      { at: '2026-11-28T01:00:00Z', kind: 'unreadable', store: 'grove', supplier: null, invoice: null, summary: 'The total could not be read exactly.', flags: [] },
+    ] };
+  const server = createBooksServer({ env, runs, connections: { xero: null, mail: null } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    assert.equal((await fetch(`${base}/invoices`, { redirect: 'manual' })).status, 303);
+    const signIn = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password: PASSWORD }) });
+    const cookie = signIn.headers.get('set-cookie').split(';')[0];
+    const html = await (await fetch(`${base}/invoices`, { headers: { cookie } })).text();
+    for (const text of ['Made Up Meats', 'INV-1', '$1,234.56', 'No Workforce order matches this invoice.', 'Unreadable', 'The total could not be read exactly.', '2 read', 'matched by abn', 'billing@example.com', 'inv-1.pdf', '1 line by weight', 'Held for: 1 no-order']) assert.ok(html.includes(text), text);
+    assert.ok(!html.includes('printed on the invoice'));
+  } finally { server.close(); }
+});

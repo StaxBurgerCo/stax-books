@@ -35,7 +35,8 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
   const loadInvoiceBooks = workforceBooksLoader({ baseUrl: env.BOOKS_WORKFORCE_URL, token: env.BOOKS_WORKFORCE_FEED_TOKEN, payees: () => payees?.forChecks() ?? {}, limits, fetcher,
     onError: (error) => { last.feedError = String(error?.message ?? error); } });
   const reader = createInvoiceReader({ apiKey: env.ANTHROPIC_API_KEY ?? '', fetcher });
-  const invoices = mail ? createInvoiceRun({ mailboxes: Object.values(mail), reader, store: openInvoiceStore(env.BOOKS_INVOICE_DB ?? `${dataDir}/invoices.sqlite`), audit, settings, fetcher, now,
+  const invoiceStore = mail ? openInvoiceStore(env.BOOKS_INVOICE_DB ?? `${dataDir}/invoices.sqlite`) : null;
+  const invoices = mail ? createInvoiceRun({ mailboxes: Object.values(mail), reader, store: invoiceStore, audit, settings, fetcher, now,
     loadInvoiceBooks: async () => { last.feedError = null; return loadInvoiceBooks(); } }) : null;
 
   // Till closes.
@@ -68,6 +69,8 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
 
   return {
     invoices, closes, payroll,
+    /** What the invoice run has read so far, newest first. Bank details are never stored. */
+    invoiceResults: (limit = 100) => invoiceStore?.list(limit) ?? [],
     /** Starts both on their timers. Returns a function that stops them. */
     start({ invoiceMinutes = 15, closeHours = 3 } = {}) {
       const stops = [];
