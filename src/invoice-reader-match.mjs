@@ -155,7 +155,7 @@ export function prepareInvoice({ reading, sender, emailText = '', mailboxStore =
   const basis = lineBasis(reading);
   const invoice = { supplierId: supplier?.id ?? null, number: reading.number, date: reading.date, dueDate: reading.dueDate, store,
     totalCents: reading.totalCents, gstCents: reading.gstCents ?? 0, readable: reading.readable,
-    lines: lines.map(({ sku, description, qty, unitCents, lineCents }) => ({ sku, description, qty, unitCents, lineCents })),
+    lines: lines.map(({ sku, description, qty, unitCents, lineCents, sumChecked, extra }) => ({ sku, description, qty, unitCents, lineCents, ...(sumChecked ? { sumChecked: true } : {}), ...(extra ? { extra: true } : {}) })),
     bank: reading.bank?.bsb && reading.bank?.accountNumber ? { bsb: reading.bank.bsb, accountNumber: reading.bank.accountNumber } : null };
   const context = { supplier: supplier ? { id: supplier.id, name: supplier.name, confirmed: supplier.confirmed === true, bank: supplier.bank ?? null } : null,
     order: order ? { store: order.store, lines: order.lines.map((l) => ({ sku: l.sku, qty: l.qty, ...(l.received != null ? { received: l.received } : {}) })) } : null,
