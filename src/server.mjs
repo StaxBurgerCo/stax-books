@@ -36,7 +36,9 @@ export function createConnections({ env = process.env, fetcher = fetch, now = ()
     mkdirSync(dataDir, { recursive: true });
     const settings = xeroSettings({ ...env, ...(publicUrl && !env.BOOKS_XERO_REDIRECT_URI ? { BOOKS_XERO_REDIRECT_URI: `${publicUrl}/xero/callback` } : {}) });
     if (settings.clientId && settings.clientSecret) {
-      xero = createXeroLink({ settings, tokens: openTokenStore({ path: env.BOOKS_XERO_DB ?? `${dataDir}/xero.sqlite`, key }), demoOnly: env.BOOKS_XERO_ALLOW_REAL !== 'yes', fetcher, now });
+      // Which organisation each store must be, as read from Xero and set in the host's settings. A real connection to any other is refused.
+      const expected = Object.fromEntries([['prospect', 'PROSPECT'], ['grove', 'GROVE']].map(([store, K]) => [store, env[`BOOKS_XERO_${K}_LEGAL_NAME`] && env[`BOOKS_XERO_${K}_ABN`] ? { legalName: env[`BOOKS_XERO_${K}_LEGAL_NAME`], abn: env[`BOOKS_XERO_${K}_ABN`] } : null]).filter(([, v]) => v));
+      xero = createXeroLink({ settings, expected, tokens: openTokenStore({ path: env.BOOKS_XERO_DB ?? `${dataDir}/xero.sqlite`, key }), demoOnly: env.BOOKS_XERO_ALLOW_REAL !== 'yes', fetcher, now });
     }
     const config = { tenantId: (env.BOOKS_MAIL_TENANT_ID ?? '').trim(), clientId: (env.BOOKS_MAIL_CLIENT_ID ?? '').trim(), clientSecret: (env.BOOKS_MAIL_CLIENT_SECRET ?? '').trim(), redirectUri: `${publicUrl || 'http://localhost'}/mail/callback` };
     const boxes = storeMailboxes(env);

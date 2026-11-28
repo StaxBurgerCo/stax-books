@@ -295,3 +295,13 @@ test('invoice checks: a line billed by weight is noted, not held on quantity, an
   const stray = checkInvoice({ supplierId: 'm', number: 'W3', date: '2026-11-22', store: 'prospect', totalCents: 55458, lines: [{ ...line, sku: 'wings' }] }, context);
   assert.ok(stray.issues.some((i) => i.code === 'not-ordered'));
 });
+
+test('guard: a Xero write is refused when either organisation has a blank ABN or legal name, even if the blanks match', async () => {
+  const { mayWrite } = await import('../src/guard.mjs');
+  const settings = { mode: 'live', paused: false, pausedStores: [] };
+  const org = { tenantId: 't-1', legalName: 'Made Up Pty Ltd', abn: '11 222 333 444' };
+  assert.equal(mayWrite({ settings, store: 'prospect', kind: 'xero', tenant: { expected: org, actual: { ...org, abn: '11222333444' } } }).allowed, true);
+  for (const blank of [{ abn: '' }, { abn: null }, { legalName: '' }, { tenantId: '' }]) {
+    assert.equal(mayWrite({ settings, store: 'prospect', kind: 'xero', tenant: { expected: { ...org, ...blank }, actual: { ...org, ...blank } } }).allowed, false, JSON.stringify(blank));
+  }
+});
