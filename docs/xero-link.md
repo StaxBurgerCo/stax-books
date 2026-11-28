@@ -31,10 +31,10 @@ accounting.payments.read accounting.banktransactions.read accounting.manualjourn
 accounting.reports.profitandloss.read accounting.reports.trialbalance.read`
 
 A Xero app made after 2 March 2026 only gets the narrow permissions (the old `accounting.transactions`
-and `accounting.reports.read` are refused). The names above came from web search results quoting Xero's
-scopes page on 28 Nov 2026; developer.xero.com is script-rendered and could not be read from the cloud.
-They are unproven until the first real connect. If Xero rejects one it says `invalid_scope`: fix the list
-with `BOOKS_XERO_SCOPES`.
+and `accounting.reports.read` are refused). Proven on 29 Nov 2026: Xero granted every name above to the
+"Stax Books" app, and the audit read every part of the demo company with none refused.
+
+From a cloud session Node's `fetch` ignores the proxy unless `NODE_USE_ENV_PROXY=1` is set.
 
 ## Connecting before Books has a host
 `books.staxburger.co` does not exist yet. After pressing Allow in Xero the browser lands on an address

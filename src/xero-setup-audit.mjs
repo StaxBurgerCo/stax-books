@@ -2,7 +2,7 @@
 // Reads only. A part Xero will not let this app read is reported as "not read", with the
 // reason, and never filled in with a guess.
 
-import { lastWholeMonths } from './xero.mjs';
+import { lastWholeMonths, monthRange } from './xero.mjs';
 import { auditSetup, auditCoding, auditTaxAndTracking, clearPnl, clearingBalances, compareCharts, documentLines, unreconciledSummary } from './xero-audit.mjs';
 import { formatCents } from './money.mjs';
 
@@ -16,6 +16,7 @@ const STORE_NAMES = { prospect: 'Prospect', grove: 'Golden Grove' };
 export async function runSetupAudit({ links, today, monthsBack = 12 }) {
   const months = lastWholeMonths(today, monthsBack);
   const from = `${months[0]}-01`;
+  const to = monthRange(months.at(-1)).to; // coded lines are checked over the same whole months as the profit and loss
   const stores = {};
   for (const [store, xero] of Object.entries(links)) {
     if (!xero) continue;
@@ -46,7 +47,7 @@ export async function runSetupAudit({ links, today, monthsBack = 12 }) {
       setup: auditSetup({ store, accounts, pnl: yearRows }),
       tax: taxRates || tracking ? auditTaxAndTracking({ taxRates: taxRates ?? [], trackingCategories: tracking ?? [] }) : null,
       pnl: byMonth ? clearPnl({ accounts, months: byMonth }) : null,
-      coding: invoices || money || journals ? { ...auditCoding({ accounts, lines: documentLines({ invoices: invoices ?? [], moneyInAndOut: money ?? [], manualJournals: journals ?? [] }) }), read: { bills: invoices !== null, money: money !== null, journals: journals !== null } } : null,
+      coding: invoices || money || journals ? { ...auditCoding({ accounts, lines: documentLines({ invoices: invoices ?? [], moneyInAndOut: money ?? [], manualJournals: journals ?? [] }).filter((l) => l.date && l.date >= from && l.date <= to) }), read: { bills: invoices !== null, money: money !== null, journals: journals !== null } } : null,
       unreconciled: open ? unreconciledSummary({ unreconciled: open, accounts, today }) : null,
       clearing: trial ? clearingBalances({ accounts, trialBalance: trial }) : null,
       notRead,
@@ -55,7 +56,7 @@ export async function runSetupAudit({ links, today, monthsBack = 12 }) {
   const [a, b] = ['prospect', 'grove'].map((s) => stores[s]);
   const match = a && b ? compareCharts(a.accounts, b.accounts) : null;
   for (const s of Object.values(stores)) delete s.accounts;
-  return { today, months, from, stores, match };
+  return { today, months, from, to, stores, match };
 }
 
 const money = (c) => (c === null || c === undefined ? 'not shown' : formatCents(c));
@@ -93,7 +94,7 @@ export function auditReport(result) {
     out.push('### How things have been coded', '');
     if (!s.coding) out.push('Not read.', '');
     else {
-      out.push(`${s.coding.lines} coded lines read.${s.coding.findings.length ? '' : ' Nothing found.'}`, '');
+      out.push(`${s.coding.lines} coded lines read, dated ${result.from} to ${result.to}.${s.coding.findings.length ? '' : ' Nothing found.'}`, '');
       for (const f of s.coding.findings) {
         out.push(`- **${f.level === 'fix' ? 'Fix' : f.level === 'improve' ? 'Improve' : 'Note'}: ${f.title}.** ${f.why}`);
         for (const i of f.items.slice(0, 15)) out.push(`  - ${i.account ?? i.contact}${i.contact && i.account ? `, ${i.contact}` : ''}${i.taxType ? `, coded ${i.taxType}` : ''}${i.lines !== undefined ? `: ${i.lines} line${i.lines === 1 ? '' : 's'}, ${money(i.netCents)}` : ''}${i.usual ? `: usually ${i.usual.account} (${i.usual.lines}), also ${i.unusual.map((u) => `${u.account} (${u.lines}, ${money(u.netCents)})`).join(', ')}` : ''}`);
