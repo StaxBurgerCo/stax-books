@@ -16,4 +16,23 @@ Read (GET) only:
 
 Never use: `PUT companies/{cid}/reconciliations/{id}` (marks it processed). Webhooks exist: `reconciliations/created|updated`.
 
-Not yet proven against live Lightspeed: the `.json` suffix on these paths, and which date a close made after midnight falls under.
+Settled from the published pages (29 Nov 2026):
+- The `.json` suffix is documented for every endpoint (overview, "Content Type": the response format is set by the
+  `.json` extension, or by an `Accept` header). Kitchen sends both.
+- Kitchen PR 6 replaces PR 5 (same feed, plus: a revenue total with an unreadable row is `null`).
+
+Not documented, so Books does not depend on it:
+- Which date a close made after midnight is filed under. `assignCloses` in `src/nightly-close.mjs` pools every stored
+  answer, counts each close once by id, and places it on its trading day by `createdAt` (Adelaide, before 5 am counts
+  as the night before). The morning run also reads the day after.
+- Whether closes at different levels (site, register, staff_member) overlap. A night with more than one level is
+  flagged `check` and never shown as proven.
+
+Still to confirm against real data (first read after `BOOKS_FEED_TOKEN` is set): the stores' payment method names
+(`DEFAULT_TENDERS` in `src/lightspeed-close.mjs`), which level the stores close at, and whether delivery apps appear
+as payment methods (today they are treated as bank-only: not counted at the till, proven by the bank).
+
+## How Books uses it
+`node scripts/pull-closes.mjs` (each morning): `pullCloses` reads each store and day from Kitchen and keeps the answers
+in `private/till-closes.json` (`src/close-store.mjs`); `nightlyReport` then checks the count against the till per way
+of paying, and the counted money against bank deposits. A night is proven only when both hold to the cent.
