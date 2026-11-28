@@ -104,6 +104,8 @@ export function changesSinceLastInvoice({ lines, supplier, basis, last = {}, tol
   return out;
 }
 
+const WEIGHT_UNIT = /^(kg|kgs|kilo|kilos|kilogram|kilograms)$/i;
+
 /** Give every invoice line the catalogue product it is, by the supplier's code first and the name second. */
 export function matchLines(reading, supplier) {
   const products = (supplier?.products ?? []);
@@ -117,8 +119,13 @@ export function matchLines(reading, supplier) {
     const extra = !product && EXTRA.test(l.description);
     const sku = product ? product.id : extra ? `EXTRA:${words(l.description).replace(/ /g, '-')}` : `UNLISTED:${norm(l.code) || norm(l.description) || i + 1}`;
     // Unit prices printed to a fraction of a cent (per kilo, per each): the line is checked here with the exact figure.
-    const exact = l.unitPrice != null && l.qty != null && Math.abs(Math.round(l.qty * Number(l.unitPrice) * 100) - l.lineCents) <= 1;
-    return { sku, description: l.description || l.code || sku, qty: l.qty, unitCents: l.unitCents, lineCents: l.lineCents, unit: l.unit, code: l.code, listed: Boolean(product), extra, sumChecked: exact };
+    const times = (n) => l.unitPrice != null && n != null && Math.abs(Math.round(n * Number(l.unitPrice) * 100) - l.lineCents) <= 1;
+    // Billed by weight (meat, chicken, loose produce): the quantity is kilos, or a weight column carries the kilos and the
+    // price is per kilo. Either way the billed quantity cannot be compared with an order made in cartons.
+    const perKilo = l.weightKg != null && !times(l.qty) && times(l.weightKg);
+    const byWeight = !extra && (perKilo || WEIGHT_UNIT.test(String(l.unit ?? '').trim()));
+    return { sku, description: l.description || l.code || sku, qty: l.qty, unitCents: l.unitCents, lineCents: l.lineCents, unit: l.unit, code: l.code, listed: Boolean(product), extra,
+      sumChecked: times(l.qty) || perKilo, byWeight, ...(l.weightKg != null ? { weightKg: l.weightKg } : {}) };
   });
 }
 
@@ -184,7 +191,7 @@ export function prepareInvoice({ reading, sender, emailText = '', mailboxStore =
   const catalogueTrusted = books.catalogueTrusted === true;
   const invoice = { supplierId: supplier?.id ?? null, number: reading.number, date: reading.date, dueDate: reading.dueDate, store,
     totalCents: reading.totalCents, gstCents: reading.gstCents ?? 0, readable: reading.readable,
-    lines: lines.map(({ sku, description, qty, unitCents, lineCents, sumChecked, extra }) => ({ sku, description, qty, unitCents, lineCents, ...(sumChecked ? { sumChecked: true } : {}), ...(extra ? { extra: true } : {}) })),
+    lines: lines.map(({ sku, description, qty, unitCents, lineCents, sumChecked, extra, byWeight }) => ({ sku, description, qty, unitCents, lineCents, ...(sumChecked ? { sumChecked: true } : {}), ...(extra ? { extra: true } : {}), ...(byWeight ? { byWeight: true } : {}) })),
     bank: reading.bank?.bsb && reading.bank?.accountNumber ? { bsb: reading.bank.bsb, accountNumber: reading.bank.accountNumber } : null };
   const context = { supplier: supplier ? { id: supplier.id, name: supplier.name, confirmed: supplier.confirmed === true, bank: supplier.bank ?? null } : null,
     order: order ? { store: order.store, lines: order.lines.map((l) => ({ sku: l.sku, qty: l.qty, ...(l.received != null ? { received: l.received } : {}) })) } : null,

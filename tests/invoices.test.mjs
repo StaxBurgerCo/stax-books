@@ -219,6 +219,18 @@ test('price list not trusted: the kept results give the last invoiced prices bac
   assert.deepEqual(store.known().lastPrices.greens['g-tom'], { unitCents: 2600, basis: 'ex', number: store.known().knownInvoices[0].number, date: store.known().knownInvoices[0].date });
 });
 
+test('by weight: kilos as the quantity, or a weight column with a per-kilo price, are marked for the checker', () => {
+  const { suppliers } = books();
+  const kilos = matchLines(cleanRead(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '60.28', unit: 'KILO', weight: null, unit_price: '16.85', line_total: '1015.72' }], subtotal: '1015.72', total: '1015.72' })), suppliers.greens);
+  assert.deepEqual([kilos[0].byWeight, kilos[0].sumChecked], [true, true]);
+  const column = matchLines(cleanRead(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '1', unit: null, weight: '20.2220 kg', unit_price: '6.10', line_total: '123.35' }], subtotal: '123.35', total: '123.35' })), suppliers.greens);
+  assert.deepEqual([column[0].byWeight, column[0].sumChecked, column[0].weightKg], [true, true, 20.222]);
+  const cartons = matchLines(cleanRead(greensRaw()), suppliers.greens);
+  assert.equal(cartons.some((l) => l.byWeight), false);
+  const r = run(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '60.28', unit: 'KILO', weight: null, unit_price: '16.85', line_total: '1015.72' }], subtotal: '1015.72', total: '1015.72' }));
+  assert.equal(r.invoice.lines[0].byWeight, true);
+});
+
 test('invoice: billed more than was received is caught from the Workforce delivery check', () => {
   const r = run(greensRaw({ invoice_number: 'SG-1002', customer_account: 'STAXG', deliver_to: 'Golden Grove',
     lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '3', unit: 'CTN', unit_price: '32.00', line_total: '96.00' }], subtotal: '96.00', total: '96.00' }));
