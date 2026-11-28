@@ -272,12 +272,20 @@ test('bank details: an email that says the details changed goes to the owner, wi
   assert.equal(mentionsBankChange('We have updated our BSB and account number.'), true);
   assert.equal(mentionsBankChange('Our bank details have changed, effective today'), true);
   assert.equal(mentionsBankChange('Please pay to the account on your invoice. New season lettuce in stock.'), false);
-  const withInvoice = run(greensRaw(), email({ text: 'IMPORTANT: we have changed bank accounts, please update your records and pay to the new account.' }));
+  const withInvoice = run(greensRaw({ bank: null }), email({ text: 'IMPORTANT: we have changed bank accounts, please update your records and pay to the new account.' }));
   assert.deepEqual(withInvoice.flags.map((f) => f.code), ['bank-change-notice']);
   assert.equal(withInvoice.bill.status, 'held');
   assert.equal(withInvoice.freezeSupplier, true);
-  const flaggedByReader = run(greensRaw({ mentions_bank_change: true }));
+  const flaggedByReader = run(greensRaw({ mentions_bank_change: true, bank: { bsb: '484-799', account_number: '55556666', account_name: 'Sample Greens' } }));
   assert.equal(flaggedByReader.freezeSupplier, true);
+  // A supplier that prints "new bank details" on everything: no freeze while the printed details are the confirmed ones.
+  const standing = run(greensRaw({ mentions_bank_change: true }), email({ text: 'NEW BANK DETAILS EFFECTIVE 22/11/2025' }));
+  assert.deepEqual(standing.flags, []);
+  assert.equal(standing.freezeSupplier, false);
+  assert.equal(standing.bill.status, 'ready');
+  // The same notice from a supplier whose details Zaynn has not confirmed still goes to him.
+  const b = books(); b.suppliers.greens = { ...b.suppliers.greens, confirmed: false, bank: null };
+  assert.equal(run(greensRaw({ mentions_bank_change: true }), email(), b).freezeSupplier, true);
   const noAttachment = await processMessage({ message: email({ hasAttachments: false, subject: 'Change of bank details', text: 'Our bank details have changed.' }), files: [], reader: null, books: books() });
   assert.equal(noAttachment[0].kind, 'bank-notice');
   assert.equal(noAttachment[0].supplier.id, 'greens');
@@ -456,7 +464,7 @@ test('supplier email: bank changes, unknown senders and wrong ABNs are never rai
   const stranger = run(greensRaw(wrongPrice), email({ from: 'someone@gmail.com' }));
   assert.ok(stranger.flags.some((f) => f.code === 'new-sender'));
   assert.equal(supplierQuery(stranger, suppliers.greens).reason, 'goes to the owner, not the sender');
-  const notice = run(greensRaw(wrongPrice), email({ text: 'Our bank details have changed.' }));
+  const notice = run(greensRaw({ ...wrongPrice, bank: null }), email({ text: 'Our bank details have changed.' }));
   assert.equal(supplierQuery(notice, suppliers.greens).email, null);
 });
 

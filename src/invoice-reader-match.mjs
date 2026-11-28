@@ -156,7 +156,14 @@ export function matchOrder({ reading, supplier, store, lines, orders = [], usedO
  */
 export function prepareInvoice({ reading, sender, emailText = '', mailboxStore = null, books }) {
   const { supplier, how, flags } = matchSupplier(reading, sender, books.suppliers);
-  if (reading.mentionsBankChange || mentionsBankChange(emailText)) {
+  // Some suppliers print "new bank details" on every invoice and email for a year or more. When the details printed on
+  // this invoice are exactly the ones on the confirmed payee list, that notice is old news: nothing has changed since
+  // Zaynn confirmed them, and payment only ever goes to the confirmed list. Anything else still freezes the supplier.
+  const digits = (v) => String(v ?? '').replace(/\D/g, '');
+  const printed = reading.bank, onFile = supplier?.confirmed === true ? supplier.bank : null;
+  const standingNotice = Boolean(printed?.bsb && printed?.accountNumber && onFile?.bsb && onFile?.accountNumber
+    && digits(printed.bsb) === digits(onFile.bsb) && digits(printed.accountNumber) === digits(onFile.accountNumber));
+  if ((reading.mentionsBankChange || mentionsBankChange(emailText)) && !standingNotice) {
     flags.push(flag('bank-change-notice', `${supplier?.name ?? 'The sender'} says their bank details have changed. Nothing is changed and payments to them are frozen until you confirm by phone.`, { freezeSupplier: true }));
   }
   if (reading.confidence === 'unsure' && reading.readable) flags.push(flag('check-reading', 'Parts of this invoice were hard to read. Check it against the original before it is paid.'));
