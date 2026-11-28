@@ -31,3 +31,9 @@ tab, reports, and the scheduler. None of these can be finished without the acces
 ## Dashboard
 
 `web/dashboard.html` is the first Books dashboard screen, drawn with sample numbers. Open the file in a browser.
+
+## Lightspeed till closes, BAS and IAS
+
+- `src/lightspeed-close.mjs`: `closeToRows(feed)` turns the Kitchen `books-feed` answer (schema `stax-books-close`) into `pos` and `counted` rows for `checkNightlyClose` and `reconcileTakings`.
+- `src/activity-statement.mjs`: `statementFigures` (BAS or IAS labels in whole dollars), `checkStatement` (holds until the period is closed, wages and tax equal STP, sales equal the bank match, Xero agrees), `statementDue`.
+- Lightspeed reconciliation contract notes: `docs/lightspeed-reconciliations.md`.
