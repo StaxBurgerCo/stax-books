@@ -65,7 +65,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   // The confirmed payee list needs the key (it is encrypted) and a real sign-in (the password is asked again).
   const payees = env.BOOKS_KEY && access.state === 'ready' ? openPayees({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payees.sealed`, key: env.BOOKS_KEY }) : null;
   // The jobs Books runs by itself. They exist only on the hosted service with a sign-in, and start only when asked to.
-  if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, payees, audit, settings, fetcher, now });
+  if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, xero, payees, audit, settings, fetcher, now });
   const stopRuns = startRuns && runs ? runs.start() : null;
   const addressOf = (req) => String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? 'unknown').split(',')[0].trim();
 
