@@ -194,6 +194,7 @@ test('audit: unreconciled items are counted per bank account with money in and o
   assert.equal(r.count, 4);
   assert.equal(r.statementLinesRead, false);
   const b = r.banks[0];
+  assert.equal(b.isBank, true);
   assert.deepEqual([b.bank, b.count, b.moneyInCents, b.moneyOutCents, b.oldest, b.over30Days, b.over90Days], ['090 Business Bank', 4, 30000, -120050, '2026-07-01', 1, 1]);
 });
 
@@ -218,6 +219,7 @@ test('audit: the clear profit and loss is Xero’s own rows re-ordered, checked 
   assert.deepEqual([c.agreesWithXero, c.netCents, c.unplacedCents], [null, null, 4000]);        // an account not in the chart: not placed, no result
   assert.equal(r.allAgree, false);
   assert.equal(r.lines.find((l) => l.account === '205 Uber Eats Sales').channel, 'Uber Eats');
+  assert.deepEqual(r.negative, []);
 });
 
 test('audit: the whole run reads both stores with GET only, reports what Xero would not let it read, and compares the stores', async () => {
@@ -255,5 +257,6 @@ test('audit: the whole run reads both stores with GET only, reports what Xero wo
   assert.match(text, /GST claimed on wages or super/);
   assert.match(text, /manual journals: Xero answered 401/);
   assert.match(text, /Only in Prospect \(1\)/);
+  assert.match(text, /\*\*Bank accounts\*\*\n- 090 Business Bank/);
   assert.ok(!/STAX/.test(text));
 });

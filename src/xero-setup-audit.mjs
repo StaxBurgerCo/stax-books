@@ -75,6 +75,7 @@ export function auditReport(result) {
     else {
       out.push('| Month | Sales | Food cost | Labour | Running costs | Other income | Result | Agrees with Xero |', '|---|---:|---:|---:|---:|---:|---:|---|');
       for (const m of s.pnl.months) out.push(`| ${m.month} | ${money(m.salesCents)} | ${money(m.foodCostCents)} | ${money(m.labourCents)} | ${money(m.runningCostsCents)} | ${money(m.otherIncomeCents)} | ${money(m.netCents)} | ${m.agreesWithXero === true ? 'yes' : m.agreesWithXero === false ? `NO (Xero says ${money(m.xeroNetCents)})` : 'not checked'} |`);
+      if (s.pnl.negative.length) out.push('', `**Lines that total below zero over the period** (refunds or fees may be coded to the wrong side): ${s.pnl.negative.map((n) => `${n.account} ${money(n.totalCents)}`).join('; ')}`);
       out.push('', 'Which account sits where:', '');
       const titles = { sales: 'Sales', otherIncome: 'Other income', foodCost: 'Food cost', labour: 'Labour', runningCosts: 'Running costs', unplaced: 'Not placed' };
       for (const [group, title] of Object.entries(titles)) {
@@ -107,18 +108,24 @@ export function auditReport(result) {
     if (!s.unreconciled) out.push('Not read.', '');
     else {
       out.push(`${s.unreconciled.count} item${s.unreconciled.count === 1 ? '' : 's'} in Xero not yet matched to the bank. Bank statement lines waiting to be matched are not included: Xero does not give those to outside software.`, '');
-      for (const b of s.unreconciled.banks) out.push(`- ${b.bank}: ${b.count} items, ${money(b.moneyInCents)} in, ${money(b.moneyOutCents)} out, oldest ${b.oldest ?? 'undated'}, ${b.over30Days} older than 30 days, ${b.over90Days} older than 90 days`);
-      out.push('');
+      const line = (b) => `- ${b.bank}: ${b.count} items, ${money(b.moneyInCents)} in, ${money(b.moneyOutCents)} out, oldest ${b.oldest ?? 'undated'}, ${b.over30Days} older than 30 days, ${b.over90Days} older than 90 days`;
+      const banks = s.unreconciled.banks.filter((b) => b.isBank), others = s.unreconciled.banks.filter((b) => !b.isBank);
+      out.push('**Bank accounts**', ...(banks.length ? banks.map(line) : ['- nothing waiting']), '');
+      if (others.length) out.push('**Loan and tax accounts that payments were made from** (no bank feed, so Xero can never mark these reconciled; listed so the accountant can decide whether to tidy them)', ...others.map(line), '');
     }
     if (s.clearing?.length) out.push('### Balances that should be nil', '', ...s.clearing.map((c) => `- ${c.account}: ${money(c.balanceCents)}`), '');
   }
   out.push('## Do the two stores match', '');
   if (!result.match) out.push('Only one store was read, so the two could not be compared.', '');
   else {
-    out.push(`${result.match.same} accounts are identical in both stores. ${result.match.differences.length} differences.`, '');
-    for (const [kind, title] of Object.entries(KIND)) {
-      const list = result.match.differences.filter((d) => d.kind === kind);
-      if (list.length) out.push(`**${title} (${list.length})**`, ...list.map((d) => `- ${d.a && d.b ? `Prospect ${show(d.a)} / Golden Grove ${show(d.b)}` : show(d.a ?? d.b)}`), '');
+    const onPnl = (d) => (d.a ?? d.b).onPnl || (d.b ?? d.a).onPnl;
+    out.push(`${result.match.same} accounts are identical in both stores. ${result.match.differences.length} differences: ${result.match.differences.filter(onPnl).length} on the profit and loss, the rest on the balance sheet (bank accounts, loans and assets, which are expected to differ).`, '');
+    for (const [part, title] of [[true, 'Profit and loss accounts'], [false, 'Balance sheet accounts']]) {
+      out.push(`### ${title}`, '');
+      for (const [kind, label] of Object.entries(KIND)) {
+        const list = result.match.differences.filter((d) => d.kind === kind && Boolean(onPnl(d)) === part);
+        if (list.length) out.push(`**${label} (${list.length})**`, ...list.map((d) => `- ${d.a && d.b ? `Prospect ${show(d.a)} / Golden Grove ${show(d.b)}` : show(d.a ?? d.b)}`), '');
+      }
     }
   }
   return out.join('\n');
