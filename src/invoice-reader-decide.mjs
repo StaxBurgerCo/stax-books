@@ -36,6 +36,7 @@ export function decide(result, { register = [], knownInvoices = [], limits = {} 
   if (result.freezeSupplier || fraud || result.kind === 'bank-notice') return d('ask-owner', fraud?.message ?? result.summary ?? `${who} wrote about bank details.`, { ...tag, urgent: true });
 
   if (result.kind === 'ignored') return d('file', 'No invoice attached.', tag);
+  if (result.kind === 'copy') return d('file', result.summary, tag);
   if (result.kind === 'not-an-invoice') {
     const statement = result.documentType === 'statement' || /\bstatements?\b|account summary|outstanding account/i.test(result.message?.subject ?? '');
     if (statement) return { ...d('reconcile-statement', `A statement from ${who}. It should be compared with the bills Books holds.`, tag), ready: false, waitingOn: 'It has not been read as a statement yet.' };
