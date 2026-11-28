@@ -122,10 +122,12 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
       return out;
     },
     trialBalance: async ({ date }) => { const body = await get('accounting', 'Reports/TrialBalance', { date }); return { rows: trialBalanceRows(body) }; },
-    /** Bills and sales invoices with their lines, from a date ('YYYY-MM-DD'). Voided and deleted ones are left out. */
-    invoices: ({ from, modifiedSince } = {}) => pages('accounting', 'Invoices', 'Invoices', { where: from ? `Date>=${xeroDate(from)}` : undefined, Statuses: 'DRAFT,SUBMITTED,AUTHORISED,PAID' }, { modifiedSince }),
+    /** Approved and paid bills and sales invoices with their lines, from a date ('YYYY-MM-DD'). Drafts are left out: they are not in the books yet. */
+    invoices: ({ from, modifiedSince } = {}) => pages('accounting', 'Invoices', 'Invoices', { where: from ? `Date>=${xeroDate(from)}` : undefined, Statuses: 'AUTHORISED,PAID' }, { modifiedSince }),
     /** Spend and receive money with their lines, from a date. */
     moneyInAndOut: ({ from, modifiedSince } = {}) => pages('accounting', 'BankTransactions', 'BankTransactions', { where: from ? `Date>=${xeroDate(from)}` : undefined }, { modifiedSince }),
+    /** Supplier and customer credit notes with their lines, from a date. Voided and deleted ones are left out by documentLines. */
+    creditNotes: ({ from, modifiedSince } = {}) => pages('accounting', 'CreditNotes', 'CreditNotes', { where: from ? `Date>=${xeroDate(from)}` : undefined }, { modifiedSince }),
     /** Every contact (suppliers and customers), for their default accounts and tax codes. */
     contacts: () => pages('accounting', 'Contacts', 'Contacts'),
     manualJournals: ({ from, modifiedSince } = {}) => pages('accounting', 'ManualJournals', 'ManualJournals', { where: from ? `Date>=${xeroDate(from)}` : undefined }, { modifiedSince }),
