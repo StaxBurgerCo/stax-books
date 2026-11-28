@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMailbox, memoryTokens, checkScopes, attachmentKind, storeMailboxes, MailboxError } from '../src/mailbox.mjs';
-import { cleanRead, createInvoiceReader } from '../src/invoice-reader.mjs';
+import { cleanRead, createInvoiceReader, SCHEMA, ReaderError } from '../src/invoice-reader.mjs';
 import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, prepareInvoice, catalogueFor, kilosPerUnit } from '../src/invoice-reader-match.mjs';
 import { fromWorkforce } from '../src/invoice-reader-workforce.mjs';
 import { checkReading, processMessage, readInbox, memorySeen, rememberPrices } from '../src/mailbox-invoices.mjs';
@@ -328,6 +328,51 @@ test('other documents: statements are not entered, credit notes and unknown send
   assert.equal(stranger.check.issues[0].code, 'unknown-supplier');
   assert.equal(stranger.bill, null);
   assert.equal(stranger.forOwner, true);
+});
+
+test('reader: the schema stays inside what the API will compile (no "string or null" fields, nothing optional)', () => {
+  let unions = 0, optional = 0;
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node.type) || node.anyOf) unions += 1;
+    if (node.type === 'object') { assert.equal(node.additionalProperties, false); optional += Object.keys(node.properties).filter((k) => !node.required.includes(k)).length; }
+    for (const child of Object.values(node.properties ?? {})) walk(child);
+    walk(node.items);
+  };
+  walk(SCHEMA);
+  assert.deepEqual([unions, optional], [0, 0]);
+});
+
+test('reader: blanks from the model come back as nothing printed', () => {
+  const r = cleanRead(greensRaw({ due_date: '', order_reference: '', prices_include_gst: 'no', bank: { bsb: '', account_number: '', account_name: '' },
+    lines: [{ code: '', description: 'LETTUCE ICEBERG', quantity: '6', unit: 'CTN', weight: '', unit_price: '32.00', line_total: '192.00' }], subtotal: '192.00', total: '192.00' }));
+  assert.deepEqual([r.readable, r.dueDate, r.orderReference, r.pricesIncludeGst, r.bank, r.lines[0].code, r.lines[0].weightKg], [true, null, null, false, null, null, null]);
+  assert.equal(cleanRead(greensRaw({ prices_include_gst: 'yes' })).pricesIncludeGst, true);
+  assert.equal(cleanRead(greensRaw({ prices_include_gst: 'unknown' })).pricesIncludeGst, null);
+});
+
+test('reader: a rejected request stops the run with the reason, a file that cannot be opened is a verdict on the file', async () => {
+  const answer = (message) => async () => ({ ok: false, status: 400, json: async () => ({ type: 'error', error: { type: 'invalid_request_error', message } }) });
+  const files = [{ name: 'a.pdf', type: 'application/pdf', data: 'JVBERi0=' }];
+  await assert.rejects(createInvoiceReader({ apiKey: 'k', fetcher: answer('output_config.format.schema: Schema is too complex for compilation.') }).read({ files }),
+    (e) => e instanceof ReaderError && e.code === 'request' && /too complex/.test(e.message));
+  await assert.rejects(createInvoiceReader({ apiKey: 'k', fetcher: answer('') }).read({ files }), (e) => e.code === 'request');
+  const bad = await createInvoiceReader({ apiKey: 'k', fetcher: answer('Could not process PDF: the file is password protected.') }).read({ files });
+  assert.equal(bad.readable, false);
+  assert.match(bad.problems, /password protected/);
+});
+
+test('scheduled run: verdicts from the rejected first run are forgotten so those emails are read again', () => {
+  const store = openInvoiceStore();
+  const message = { id: '<a@x.example>', mailbox: 'prospect.accounts@stax.example', store: 'prospect', from: 'a@x.example', subject: 'Invoice' };
+  store.seen.add('prospect.accounts@stax.example|<a@x.example>'); store.seen.add('prospect.accounts@stax.example|<b@x.example>');
+  store.save({ kind: 'unreadable', message, summary: 'The file could not be opened by the reader.', forOwner: true });
+  store.save({ kind: 'unreadable', message: { ...message, id: '<b@x.example>' }, summary: 'Could not read: total.', forOwner: true });
+  assert.equal(store.forgetRejectedReads(), 1);
+  assert.equal(store.seen.has('prospect.accounts@stax.example|<a@x.example>'), false);
+  assert.equal(store.seen.has('prospect.accounts@stax.example|<b@x.example>'), true);
+  assert.equal(store.list().length, 1);
+  assert.equal(store.forgetRejectedReads(), 0);
 });
 
 // ---- the mailbox ----
