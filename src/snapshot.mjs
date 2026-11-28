@@ -42,9 +42,9 @@ function storeSnapshot(key, store, books, log) {
       lines: n.lines.filter((l) => l.status === 'short' || l.status === 'over').map((l) => ({ tender: l.tender, tillCents: l.tillCents, countedCents: l.countedCents, varianceCents: l.varianceCents })) }));
     nightly = { nights, countedNights: nights.filter((n) => n.status === 'ok').length, totalNights: nights.length, varianceCents: report.varianceCents };
     for (const n of nights) {
-      if (n.status === 'variance') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: `${formatCents(Math.abs(n.varianceCents))} ${n.varianceCents < 0 ? 'short' : 'over'} at close`, level: 'warn', cents: 0, ref: n.date });
-      else if (n.status === 'not-closed') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: 'Till was not closed in Lightspeed', level: 'warn', cents: 0, ref: n.date });
-      else if (n.status === 'check') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: n.flags[0] ?? 'Needs a look', level: 'warn', cents: 0, ref: n.date });
+      if (n.status === 'variance') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: `${formatCents(Math.abs(n.varianceCents))} ${n.varianceCents < 0 ? 'short' : 'over'} at close`, level: 'warn', cents: 0, ref: n.date, area: 'close', detail: 'The cash counted at close did not match the till. Check the count with the store.' });
+      else if (n.status === 'not-closed') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: 'Till was not closed in Lightspeed', level: 'warn', cents: 0, ref: n.date, area: 'close', detail: 'Nobody closed the till in Lightspeed that night, so that day cannot be proven yet.' });
+      else if (n.status === 'check') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: n.flags[0] ?? 'Needs a look', level: 'warn', cents: 0, ref: n.date, area: 'close' });
     }
   }
 
@@ -62,7 +62,7 @@ function storeSnapshot(key, store, books, log) {
     const ownerIssues = result.issues.filter((i) => i.to === TO_OWNER);
     for (const i of ownerIssues) {
       const [kind, level] = KIND[i.code] ?? [i.code, 'warn'];
-      holds.push({ store: key, who: supplier?.name ?? 'Unknown sender', kind, level, cents: invoice.totalCents, detail: i.message, ref: invoice.number });
+      holds.push({ store: key, who: supplier?.name ?? 'Unknown sender', kind, level, cents: invoice.totalCents, detail: i.message, ref: invoice.number, area: i.code === 'bank-details-changed' ? 'payees' : 'invoices' });
       if (i.freezeSupplier && supplier) supplier.frozen = true;
     }
     const withSupplier = result.issues.filter((i) => i.to !== TO_OWNER);
@@ -79,18 +79,18 @@ function storeSnapshot(key, store, books, log) {
   // This week's payments.
   const plan = planPaymentRun({ bills, suppliers, today, payUpTo: addDays(today, 7), bankBalanceCents: store.bankBalanceCents, limits: store.limits });
   counts.queued = plan.payments.reduce((t, p) => t + p.billIds.length, 0);
-  for (const h of plan.holds) holds.push({ store: key, who: 'Payment run', kind: h.message, level: 'warn', cents: plan.totalCents });
+  for (const h of plan.holds) holds.push({ store: key, who: 'Payment run', kind: h.message, level: 'warn', cents: plan.totalCents, area: 'out' });
 
   // Next pay run.
   const pay = checkPayRun({ ...store.payRunDraft });
   const people = new Map();
   for (const h of pay.holds) {
     if (h.employeeId) people.set(h.code, (people.get(h.code) ?? 0) + 1);
-    else holds.push({ store: key, who: 'Pay run', kind: h.message, level: 'warn', cents: pay.totals.netCents });
+    else holds.push({ store: key, who: 'Pay run', kind: h.message, level: 'warn', cents: pay.totals.netCents, area: 'out' });
   }
   const PAY_KIND = { 'first-pay': 'First pay', 'final-pay': 'Final pay', 'back-pay': 'Back pay', blocked: 'Blocked in Workforce' };
   for (const [code, n] of people) {
-    holds.push({ store: key, who: `Pay run, ${n} ${n === 1 ? 'person' : 'people'}`, kind: PAY_KIND[code] ?? 'Does not match Workforce', level: PAY_KIND[code] ? 'warn' : 'crit', cents: 0 });
+    holds.push({ store: key, who: `Pay run, ${n} ${n === 1 ? 'person' : 'people'}`, kind: PAY_KIND[code] ?? 'Does not match Workforce', level: PAY_KIND[code] ? 'warn' : 'crit', cents: 0, area: 'out', detail: PAY_KIND[code] ? 'The pay run is not posted until you have looked at this pay.' : 'The pay run does not match Workforce, so it is not posted.' });
   }
 
   const sup = superDeadline({ payDay: store.lastPayRun.payDay, today, receivedOn: store.lastPayRun.receivedOn, holidays: books.holidays });

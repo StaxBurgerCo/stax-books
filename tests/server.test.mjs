@@ -87,7 +87,7 @@ test('server: the connect buttons send the owner to Xero and Microsoft, and a ma
   await running({ env: hostedEnv(), fetcher }, async (base) => {
     const cookie = cookieOf(await signIn(base));
     const page = await (await fetch(`${base}/connections`, { headers: { cookie } })).text();
-    for (const text of ['Xero · Prospect', 'Xero · Golden Grove', 'Mailbox · Prospect', 'gg.accounts@example.com', 'Books only reads']) assert.ok(page.includes(text), text);
+    for (const text of ['Xero', 'Accounts mailboxes', 'Golden Grove', 'Not connected', 'gg.accounts@example.com', 'Books only reads']) assert.ok(page.includes(text), text);
 
     const toXero = new URL((await fetch(`${base}/xero/connect?store=grove`, { headers: { cookie }, redirect: 'manual' })).headers.get('location'));
     assert.equal(toXero.origin, 'https://login.xero.com');

@@ -81,18 +81,16 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
     try { return new URL(origin).host === req.headers.host; } catch { return false; }
   };
 
-  function connectionsPage(note = '') {
-    const row = (title, detail, connected, action) => `<div class="row"><div class="main"><b>${esc(title)}</b><span>${esc(detail)}</span></div>${connected ? '<span class="pill good">Connected</span>' : ''}${action}</div>`;
-    const button = (href, label) => `<a class="btn" href="${href}">${label}</a>`;
+  function connectionsPage(note = '', ok = false) {
+    const row = (title, detail, connected, href) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b>${esc(title)} <span class="pill ${connected ? 'good' : ''}" style="margin-left:6px;vertical-align:1px">${connected ? 'Connected' : 'Not connected'}</span></b><span>${esc(detail)}</span></div><a class="btn" href="${href}">${connected ? 'Reconnect' : 'Connect'}</a></div>`;
     const off = (why) => `<div class="row"><div class="main"><span>${esc(why)}</span></div></div>`;
-    const xeroRows = xero ? xero.status().stores.map((s) => row(`Xero · ${STORE_NAME[s.store]}`, s.connected ? `${s.organisation.name}${s.organisation.isDemo ? ' (demo company)' : ''}` : 'Not connected', s.connected, button(`xero/connect?store=${s.store}`, s.connected ? 'Reconnect' : 'Connect'))).join('')
-      : off('Xero is not set up on the server yet (XERO_CLIENT_ID, XERO_CLIENT_SECRET, BOOKS_KEY).');
-    const mailRows = mail ? Object.values(mail).map((m) => { const s = m.status(); return row(`Mailbox · ${STORE_NAME[m.store]}`, s.connected ? `${s.account ?? m.mailbox}` : `${m.mailbox} · not connected`, s.connected, button(`mail/connect?store=${m.store}`, s.connected ? 'Reconnect' : 'Connect')); }).join('')
-      : off('The accounts mailboxes are not set up on the server yet (BOOKS_MAIL_CLIENT_ID, BOOKS_MAIL_TENANT_ID, BOOKS_MAIL_CLIENT_SECRET, BOOKS_MAIL_PROSPECT, BOOKS_MAIL_GROVE, BOOKS_KEY).');
-    return `<h1>Connections</h1>${note ? `<p class="note">${esc(note)}</p>` : ''}
-      <p class="sub">Mode: <b>${esc(settings.mode)}</b>. ${settings.mode === 'live' ? 'Books can write.' : 'Books only reads. Nothing is paid, posted or sent.'}</p>
-      <div class="card">${xeroRows}</div><div class="card">${mailRows}</div>
-      <p><a href="payees">Payees</a> · <a href="./">Back to the dashboard</a></p>`;
+    const xeroRows = xero ? xero.status().stores.map((s) => row(STORE_NAME[s.store], s.connected ? `${s.organisation.name}${s.organisation.isDemo ? ' (demo company)' : ''}` : 'Xero organisation', s.connected, `xero/connect?store=${s.store}`)).join('')
+      : off('Xero is not set up on the server yet.');
+    const mailRows = mail ? Object.values(mail).map((m) => { const s = m.status(); return row(STORE_NAME[m.store], s.connected ? `${s.account ?? m.mailbox}` : m.mailbox, s.connected, `mail/connect?store=${m.store}`); }).join('')
+      : off('The accounts mailboxes are not set up on the server yet.');
+    const mode = { live: 'Live. Books can pay, post and send.', shadow: 'Shadow mode. Books reads and says what it would do. Nothing is paid, posted or sent.' }[settings.mode] ?? 'Test mode. Books only reads. Nothing is paid, posted or sent.';
+    return `${nav('connections')}<h1>Connections</h1><p class="sub">${mode}</p>${noteLine(note, ok)}
+      <div class="card"><div class="label">Xero</div>${xeroRows}</div><div class="card"><div class="label">Accounts mailboxes</div>${mailRows}</div>`;
   }
 
   return createServer(async (req, res) => {
@@ -119,7 +117,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       if (req.method === 'POST' && path === '/logout') return sameSite(req) ? redirect(res, 'login', { 'set-cookie': access.signOut() }) : send(res, 403, { error: 'Not allowed.' });
 
       if (get && path === '/') return send(res, 200, await readFile(`${webDir}dashboard.html`, 'utf8'), 'text/html; charset=utf-8');
-      if (get && path === '/api/dashboard') return send(res, 200, buildSnapshot(await loadBooks(), settings));
+      if (get && path === '/api/dashboard') return send(res, 200, { ...buildSnapshot(await loadBooks(), settings), signedIn: access.state === 'ready' });
       if (req.method === 'POST' && path === '/api/pause') {
         // Without a sign-in (a laptop, sample numbers) the switch only works in test mode.
         if (!sameSite(req) || (access.state !== 'ready' && settings.mode !== 'test')) return send(res, 403, { error: 'Not allowed.' });
@@ -129,12 +127,12 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       }
 
       if (path === '/payees' || path === '/payees/remove') {
-        if (!payees) return page(res, 503, 'Payees', '<h1>Payees</h1><p class="sub">The payee list needs the owner sign-in and key to be set up on the server.</p><p><a href="./">Back to the dashboard</a></p>');
-        if (get && path === '/payees') return page(res, 200, 'Payees', payeesPage(payees.list(), url.searchParams.get('note') ?? ''));
+        if (!payees) return page(res, 503, 'Payees', `${nav('payees')}<h1>Payees</h1><p class="sub">The payee list needs the owner sign-in and key to be set up on the server.</p>`);
+        if (get && path === '/payees') return page(res, 200, 'Payees', payeesPage(payees.list(), url.searchParams.get('note') ?? '', url.searchParams.get('ok') === '1'));
         if (req.method === 'POST') {
           if (!sameSite(req)) return send(res, 403, { error: 'Not allowed.' });
           const body = await form(req);
-          const done = (note) => redirect(res, `${path === '/payees' ? '' : '../'}payees?note=${encodeURIComponent(note)}`);
+          const done = (note, ok = false) => redirect(res, `${path === '/payees' ? '' : '../'}payees?note=${encodeURIComponent(note)}${ok ? '&ok=1' : ''}`);
           let ok = false;
           try { ok = access.confirm(body.get('password') ?? '', addressOf(req)); } catch (error) { return done(error.message); }
           if (!ok) { audit.record({ action: 'payee-change-refused', mode: settings.mode, actor: 'owner' }); return done('That password is not right. Nothing was changed.'); }
@@ -142,16 +140,16 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
             if (path === '/payees/remove') {
               const gone = payees.remove(body.get('supplierId') ?? '');
               if (gone) audit.record({ action: 'payee-removed', mode: settings.mode, actor: 'owner', detail: { supplier: gone.name, was: gone.was } });
-              return done(gone ? `${gone.name} was removed. Books will not pay them.` : 'That supplier was not on the list.');
+              return done(gone ? `${gone.name} was removed. Books will not pay them.` : 'That supplier was not on the list.', Boolean(gone));
             }
             const saved = payees.confirm({ supplierId: body.get('supplierId'), name: body.get('name'), bsb: body.get('bsb'), accountNumber: body.get('accountNumber'), accountName: body.get('accountName') }, new Date(now()).toISOString());
             audit.record({ action: saved.added ? 'payee-added' : saved.changed ? 'payee-bank-changed' : 'payee-confirmed', mode: settings.mode, actor: 'owner', detail: { supplier: saved.name, was: saved.was, now: saved.now } });
-            return done(`${saved.name} is confirmed, paying to ${saved.now}.`);
+            return done(`${saved.name} is confirmed, paying to ${saved.now}.`, true);
           } catch (error) { return done(error.message); }
         }
       }
-      if (get && path === '/connections') return page(res, 200, 'Connections', connectionsPage(url.searchParams.get('note') ?? ''));
-      const back = (note) => redirect(res, `../connections?note=${encodeURIComponent(note)}`);
+      if (get && path === '/connections') return page(res, 200, 'Connections', connectionsPage(url.searchParams.get('note') ?? '', url.searchParams.get('ok') === '1'));
+      const back = (note, ok = false) => redirect(res, `../connections?note=${encodeURIComponent(note)}${ok ? '&ok=1' : ''}`);
 
       if (get && path === '/xero/connect') {
         if (!xero) return back('Xero is not set up on the server yet.');
@@ -166,7 +164,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         try {
           const done = await xero.finish({ state: url.searchParams.get('state'), code: url.searchParams.get('code') });
           audit.record({ store: done.store, action: 'xero-connected', mode: settings.mode, actor: 'owner', detail: { organisation: done.organisation.name, demo: done.organisation.isDemo } });
-          return back(`${STORE_NAME[done.store]} is connected to "${done.organisation.name}"${done.organisation.isDemo ? ' (demo company)' : ''}.`);
+          return back(`${STORE_NAME[done.store]} is connected to "${done.organisation.name}"${done.organisation.isDemo ? ' (demo company)' : ''}.`, true);
         } catch (error) { return back(error.message); }
       }
 
@@ -187,7 +185,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         try {
           const done = await mail[pending.store].completeSignIn({ code: url.searchParams.get('code'), verifier: pending.verifier });
           audit.record({ store: pending.store, action: 'mailbox-connected', mode: settings.mode, actor: 'owner', detail: { account: done.account } });
-          return back(`${STORE_NAME[pending.store]} mailbox is connected (${done.account}).`);
+          return back(`${STORE_NAME[pending.store]} mailbox is connected (${done.account}).`, true);
         } catch (error) { return back(error.message); }
       }
       return send(res, 404, { error: 'Not found' });
@@ -197,37 +195,52 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   });
 }
 
-const payeesPage = (list, note) => `<h1>Payees</h1>${note ? `<p class="note">${esc(note)}</p>` : ''}
-  <p class="sub">Books pays a supplier only from this list. Nothing on an invoice or in an email can add to it or change it.</p>
-  <div class="card">${list.map((p) => `<div class="row"><div class="main"><b>${esc(p.name)}</b><span>${esc(p.accountName)} · ${esc(p.bsb)} ${esc(p.accountEnding)}${p.changes ? ` · changed ${p.changes} time${p.changes === 1 ? '' : 's'}` : ''}</span></div>
-    <form method="post" action="payees/remove" class="inline"><input type="hidden" name="supplierId" value="${esc(p.supplierId)}"><input name="password" type="password" placeholder="Password" autocomplete="current-password" required aria-label="Owner password"><button class="btn" type="submit">Remove</button></form></div>`).join('') || '<div class="row"><div class="main"><span>No suppliers confirmed yet.</span></div></div>'}</div>
-  <form method="post" action="payees" class="card"><b>Add or change a supplier</b>
-    <label for="sid">Supplier code (as in Workforce)</label><input id="sid" name="supplierId" required maxlength="80" autocapitalize="off">
-    <label for="sn">Supplier name</label><input id="sn" name="name" required maxlength="120">
-    <label for="an">Account name</label><input id="an" name="accountName" required maxlength="32">
-    <label for="bsb">BSB</label><input id="bsb" name="bsb" required inputmode="numeric" maxlength="7" placeholder="000-000">
-    <label for="acc">Account number</label><input id="acc" name="accountNumber" required inputmode="numeric" maxlength="11">
+const nav = (here) => `<nav><a href="./">‹ Books</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
+const noteLine = (note, ok) => (note ? `<p class="note ${ok ? 'ok' : ''}" role="${ok ? 'status' : 'alert'}">${esc(note)}</p>` : '');
+
+const payeesPage = (list, note, ok) => `${nav('payees')}<h1>Payees</h1>
+  <p class="sub">Books pays a supplier only from this list. Nothing on an invoice or in an email can add to it or change it.</p>${noteLine(note, ok)}
+  <div class="card"><div class="label">Confirmed suppliers</div>${list.map((p) => `<div class="row"><div class="main"><b>${esc(p.name)}</b><span>${esc(p.accountName)} · BSB ${esc(p.bsb)} · account ${esc(p.accountEnding)}${p.changes ? ` · changed ${p.changes} time${p.changes === 1 ? '' : 's'}` : ''}</span></div><span class="pill good">Confirmed</span>
+    <details class="remove"><summary>Remove</summary><form method="post" action="payees/remove"><p>Books stops paying ${esc(p.name)} until you confirm them again.</p><input type="hidden" name="supplierId" value="${esc(p.supplierId)}"><input name="password" type="password" placeholder="Your password" autocomplete="current-password" required aria-label="Your password"><button class="btn" type="submit">Remove ${esc(p.name)}</button></form></details></div>`).join('') || '<div class="row"><div class="main"><span>No suppliers confirmed yet. Add the first one below.</span></div></div>'}</div>
+  <form method="post" action="payees" class="card"><div class="label">Add or change a supplier</div>
+    <label for="sid" style="margin-top:0">Supplier code <small>as in Workforce</small></label><input id="sid" name="supplierId" required maxlength="80" autocapitalize="off" autocomplete="off">
+    <label for="sn">Supplier name</label><input id="sn" name="name" required maxlength="120" autocomplete="off">
+    <label for="an">Account name</label><input id="an" name="accountName" required maxlength="32" autocomplete="off">
+    <label for="bsb">BSB</label><input id="bsb" name="bsb" required inputmode="numeric" maxlength="7" placeholder="000-000" autocomplete="off">
+    <label for="acc">Account number</label><input id="acc" name="accountNumber" required inputmode="numeric" maxlength="11" autocomplete="off">
     <label for="pw">Your password again</label><input id="pw" name="password" type="password" autocomplete="current-password" required>
-    <button class="btn primary" type="submit">Confirm payee</button></form>
-  <p><a href="connections">Connections</a> · <a href="./">Back to the dashboard</a></p>`;
+    <button class="btn primary" type="submit">Confirm payee</button></form>`;
 
-const loginForm = (problem = '') => `<h1>Stax Books</h1>${problem ? `<p class="note">${esc(problem)}</p>` : ''}
-  <form method="post" action="login" class="card"><label for="p">Owner password</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus><button class="btn primary" type="submit">Sign in</button></form>`;
+const loginForm = (problem = '') => `<div class="signin"><form method="post" action="login" class="card"><h1>Stax Books</h1><p class="sub">Owner only</p>${noteLine(problem, false)}
+  <label for="p" style="margin-top:0">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus><button class="btn primary" type="submit">Sign in</button></form></div>`;
 
-const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)} · Stax Books</title><style>
-  body { margin: 0; background: #0f0f0f; color: #f2f2f2; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { max-width: 560px; margin: 0 auto; padding: 24px 16px 48px; }
-  h1 { font-size: 24px; margin: 8px 0 12px; } .sub { color: #a9a9a9; } a { color: #f0c330; }
-  .card { background: #171717; border: 1px solid #2c2c2c; border-radius: 16px; padding: 4px 16px; margin: 14px 0; }
-  form.card { padding: 16px; display: grid; gap: 10px; }
-  .row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 0; border-top: 1px solid #262626; } .row:first-child { border-top: 0; }
-  .main { flex: 1; min-width: 0; } .main b { display: block; } .main span { color: #a9a9a9; font-size: 14px; overflow-wrap: anywhere; }
-  .pill { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid currentColor; } .good { color: #34b25f; }
-  .btn { display: inline-block; min-height: 44px; line-height: 44px; padding: 0 16px; border-radius: 12px; border: 1px solid #3a3a3a; background: #1e1e1e; color: #f2f2f2; text-decoration: none; font: inherit; font-weight: 600; cursor: pointer; }
-  .btn.primary { background: #f0c330; color: #111; border-color: #f0c330; }
-  input { min-height: 44px; border-radius: 12px; border: 1px solid #3a3a3a; background: #101010; color: inherit; padding: 0 12px; font: inherit; }
-  form.inline { display: flex; gap: 8px; flex: none; } form.inline input { width: 110px; } label { color: #a9a9a9; font-size: 14px; }
-  .note { background: #1d1a10; border: 1px solid #5a4a12; border-radius: 12px; padding: 10px 12px; }
+const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="robots" content="noindex"><title>${esc(title)} · Stax Books</title><style>
+  :root { --background: 0 0% 7%; --foreground: 0 0% 94%; --card: 0 0% 10%; --muted: 0 0% 18%; --muted-foreground: 0 0% 62%; --border: 0 0% 25%; --hair: #ffffff14; --brand: 45 86% 56%; --good: 142 55% 45%; --warn: 28 95% 55%; --critical: 0 84% 55%; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; color: hsl(var(--foreground)); background: hsl(var(--background)); font: 14px/1.4 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-variant-numeric: tabular-nums;
+    background-image: radial-gradient(min(1100px, 95vw) min(800px, 50vh) at 0 0, #f0c03026, transparent 70%), radial-gradient(min(1100px, 95vw) min(800px, 50vh) at 100% 100%, #14a8ad2e, transparent 70%); background-attachment: fixed; }
+  main { max-width: 560px; margin: 0 auto; padding: 16px 16px 48px; }
+  nav { display: flex; align-items: center; gap: 4px 20px; flex-wrap: wrap; margin-bottom: 4px; font-size: 13px; }
+  nav a, nav button { all: unset; cursor: pointer; min-height: 44px; display: inline-flex; align-items: center; color: hsl(var(--muted-foreground)); }
+  nav a[aria-current] { color: hsl(var(--foreground)); font-weight: 600; } nav .spacer { flex: 1; } nav form { margin: 0; }
+  h1 { font-size: 20px; font-weight: 700; margin: 4px 0 6px; } .sub { color: hsl(var(--muted-foreground)); margin: 0 0 12px; }
+  .label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; color: hsl(var(--muted-foreground)); padding: 14px 0 6px; }
+  .card { background: hsl(var(--card) / .5); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); border: 1px solid var(--hair); border-radius: 12px; padding: 0 16px; margin: 12px 0; }
+  form.card { padding: 0 16px 16px; display: grid; gap: 6px; }
+  .row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 0; border-top: 1px solid var(--hair); flex-wrap: wrap; } .label + .row, .row:first-child { border-top: 0; }
+  .main { flex: 1; min-width: 0; } .main b { display: block; font-weight: 600; } .main > span { color: hsl(var(--muted-foreground)); font-size: 12px; overflow-wrap: anywhere; }
+  .pill { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid currentColor; white-space: nowrap; color: hsl(var(--muted-foreground)); } .pill.good { color: hsl(var(--good)); }
+  .btn { font: inherit; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid hsl(var(--border)); background: none; color: inherit; text-decoration: none; cursor: pointer; white-space: nowrap; }
+  .btn.primary { background: hsl(var(--brand)); color: #121212; border-color: transparent; margin-top: 10px; }
+  a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid hsl(var(--brand)); outline-offset: 2px; }
+  input { min-height: 44px; width: 100%; border-radius: 10px; border: 1px solid hsl(var(--border)); background: hsl(var(--muted) / .5); color: inherit; padding: 0 12px; font: inherit; font-size: 16px; }
+  input:focus { outline: 2px solid hsl(var(--brand)); outline-offset: 1px; }
+  label { color: hsl(var(--muted-foreground)); font-size: 12px; margin-top: 8px; } label small { font-size: 12px; opacity: .8; }
+  details.remove { flex-basis: 100%; } details.remove summary { list-style: none; cursor: pointer; color: hsl(var(--muted-foreground)); font-size: 13px; min-height: 44px; display: inline-flex; align-items: center; } details.remove summary::-webkit-details-marker { display: none; }
+  details.remove form { display: grid; gap: 8px; padding-bottom: 8px; } details.remove p { margin: 0; color: hsl(var(--muted-foreground)); font-size: 12px; }
+  .note { border: 1px solid hsl(var(--critical) / .55); background: hsl(var(--critical) / .1); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; }
+  .note.ok { border-color: hsl(var(--good) / .5); background: hsl(var(--good) / .1); }
+  .signin { max-width: 380px; margin: 12vh auto 0; } .signin .card { border-radius: 28px; padding: 8px 24px 24px; } .signin h1 { font-size: 24px; text-align: center; } .signin .sub { text-align: center; }
 </style></head><body><main>${inner}</main></body></html>`;
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

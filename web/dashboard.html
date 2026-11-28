@@ -30,10 +30,11 @@
   .sample { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: hsl(var(--warn)); border: 1px solid hsl(var(--warn) / .5); border-radius: 999px; padding: 3px 10px; }
   .spacer { flex: 1; }
   .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: hsl(var(--muted) / .6); border-radius: 10px; padding: 3px; }
-  .seg button { all: unset; cursor: pointer; text-align: center; padding: 0 14px; min-height: 38px; line-height: 38px; border-radius: 8px; font-weight: 500; color: hsl(var(--muted-foreground)); white-space: nowrap; }
+  .seg button { all: unset; cursor: pointer; text-align: center; padding: 0 14px; min-height: 44px; line-height: 44px; border-radius: 8px; font-weight: 500; color: hsl(var(--muted-foreground)); white-space: nowrap; }
   .seg button[aria-pressed="true"] { background: hsl(var(--brand)); color: #121212; font-weight: 600; }
   .btn { all: unset; cursor: pointer; min-height: 44px; padding: 0 16px; border: 1px solid hsl(var(--border)); border-radius: 10px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; }
-  .btn.small { min-height: 36px; padding: 0 12px; font-size: 13px; }
+  .btn.small { min-height: 44px; padding: 0 14px; font-size: 13px; }
+  .btn:focus-visible, .seg button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid hsl(var(--brand)); outline-offset: 2px; }
   .btn.primary { background: hsl(var(--brand)); border-color: transparent; color: #121212; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: hsl(var(--good)); display: inline-block; }
   .dot.paused { background: hsl(var(--critical)); }
@@ -72,6 +73,25 @@
   .empty { color: hsl(var(--muted-foreground)); padding: 12px 0 0; }
   .cash { display: grid; grid-template-columns: minmax(200px, 1fr) 2fr; gap: 16px; align-items: center; }
   .cash .chart { min-width: 0; }
+  .card.attention { border-color: hsl(var(--warn) / .45); }
+  .need { border-bottom: 1px solid var(--hair); }
+  .need:last-child { border-bottom: 0; }
+  .need summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 0; }
+  .need summary::-webkit-details-marker { display: none; }
+  .need .main { flex: 1; min-width: 0; }
+  .need .main b { font-weight: 600; display: block; }
+  .need .main span { font-size: 12px; display: block; }
+  .need .fig { font-weight: 600; white-space: nowrap; }
+  .need .chev, .fold .chev { color: hsl(var(--muted-foreground)); font-size: 18px; transition: transform 160ms; }
+  .need[open] .chev { transform: rotate(90deg); }
+  .need .more { padding: 0 0 14px 20px; color: hsl(var(--muted-foreground)); font-size: 13px; }
+  .need .more p { margin: 0 0 10px; }
+  .need .more a { text-decoration: none; }
+  .group { grid-column: span 12; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; color: hsl(var(--muted-foreground)); margin: 4px 2px -4px; }
+  footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin-top: 20px; color: hsl(var(--muted-foreground)); font-size: 13px; }
+  footer a, footer button { all: unset; cursor: pointer; min-height: 44px; display: inline-flex; align-items: center; color: hsl(var(--muted-foreground)); }
+  footer a:hover, footer button:hover { color: hsl(var(--foreground)); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   .card.fold { padding: 0; }
   .nights { display: flex; gap: 4px; flex: none; }
   .nights i { width: 10px; height: 10px; border-radius: 50%; background: currentColor; color: #5a5a5a; }
@@ -79,9 +99,9 @@
   .nights i.warn { color: hsl(var(--warn)); }
   .fold summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 20px; }
   .fold summary::-webkit-details-marker { display: none; }
-  .fold summary .label { flex: 1; }
-  .fold .headline { font-weight: 600; white-space: nowrap; }
-  .fold .chev { color: hsl(var(--muted-foreground)); font-size: 18px; transition: transform 160ms; }
+  .fold summary .label { flex: 1; white-space: nowrap; }
+  .fold .headline { font-weight: 600; text-align: right; }
+  .fold .headline span, .nw { white-space: nowrap; }
   .fold[open] .chev { transform: rotate(90deg); }
   .fold > .rows { margin: 0 20px 16px; padding-top: 4px; }
   .fold .score { margin-top: 12px; }
@@ -109,10 +129,15 @@
     <span class="spacer"></span>
     <span id="status" class="context"></span>
     <button class="btn small" id="pause"></button>
-    <a class="btn small" href="connections" style="text-decoration:none">Connections</a>
     <div class="seg" id="stores" role="group" aria-label="Store"></div>
   </header>
   <div class="grid" id="grid"></div>
+  <footer>
+    <a href="payees">Payees</a>
+    <a href="connections">Connections</a>
+    <span class="spacer"></span>
+    <form method="post" action="logout" id="signout" hidden style="margin:0"><button type="submit">Sign out</button></form>
+  </footer>
 </main>
 
 <script>
@@ -122,6 +147,7 @@ const COLOUR = { prospect: 'var(--chart-yellow)', grove: 'var(--chart-blue)' };
 let snap = null;
 let store = 'both';
 const opened = new Set(new URLSearchParams(location.search).getAll('open'));
+const openNeeds = new Set();
 const $ = (id) => document.getElementById(id);
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -136,12 +162,13 @@ const plain = (cents) => money(cents).replace(/<\/?small>/g, '');
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 function day(isoDate, { short = false } = {}) {
   const d = new Date(`${isoDate}T00:00:00Z`);
-  return short ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}` : `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+  return short ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}` : `${DAYS[d.getUTCDay()]}, ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
 }
 const keys = () => (store === 'both' ? Object.keys(snap.stores) : [store]);
 const tag = (k) => `<i class="tag" style="background:${COLOUR[k] ?? 'var(--chart-grey)'}" title="${esc(snap.stores[k]?.name)}"></i>`;
 const tone = (v, target) => (v == null ? '' : v <= target ? 'good' : v - target <= 2 ? 'warn' : 'crit');
-const TENDER = { eftpos: 'Cards', cash: 'Cash', uber: 'Delivery app', online: 'Online orders' };
+const TENDER = { eftpos: 'Cards', tyro: 'Cards', cash: 'Cash', uber: 'Uber Eats', doordash: 'DoorDash', menulog: 'Menulog', online: 'Online orders', loke: 'Loke', 'app-payments': 'App payments' };
+const AREA = { close: ['Nightly till count', 'close'], invoices: ['Invoices', 'invoices'], out: ['Money going out', 'out'] };
 
 function profitChart(finalIdx) {
   const ks = keys();
@@ -171,6 +198,7 @@ function render() {
   $('status').innerHTML = `<span class="dot ${snap.paused ? 'paused' : ''}"></span> ${snap.paused ? 'Paused. Nothing is being paid or posted.' : `Running · ${day(snap.asOf)}`}`;
   $('pause').textContent = snap.paused ? 'Resume' : 'Pause all';
   $('pause').className = `btn small ${snap.paused ? 'primary' : ''}`;
+  $('signout').hidden = !snap.signedIn;
 
   const ks = keys();
   const weeks = store === 'both' ? snap.both.weeks : snap.stores[store].weeks;
@@ -213,9 +241,10 @@ function render() {
   const salesPct = prev ? ((last.salesCents - prev.salesCents) / prev.salesCents) * 100 : 0;
 
   $('grid').innerHTML = `
-    <section class="card ${holds.length ? 'urgent' : ''}">
+    <section class="card ${holds.some((h) => h.level === 'crit') ? 'urgent' : holds.length ? 'attention' : ''}">
       <div class="label"><span>Needs you</span><span>${holds.length && heldTotal ? money(heldTotal, { whole: true }) + ' waiting' : ''}</span></div>
-      ${holds.length ? `<div class="rows" style="margin-top:8px">${holds.map((h) => `<div class="row">${tag(h.store)}<div class="main"><b>${esc(h.who)}</b><span class="${h.level}">${esc(h.kind)}</span></div><button class="btn small ${h.level === 'crit' ? 'primary' : ''}">Open</button></div>`).join('')}</div>`
+      ${holds.length ? `<div class="rows" style="margin-top:8px">${holds.map((h, i) => `<details class="need" data-need="${esc(h.store + '|' + h.who + '|' + h.kind)}" ${openNeeds.has(h.store + '|' + h.who + '|' + h.kind) ? 'open' : ''}><summary>${tag(h.store)}<div class="main"><b>${esc(h.who)}</b><span class="${h.level}">${esc(h.kind)}</span></div>${h.cents ? `<span class="fig">${money(h.cents, { whole: true })}</span>` : ''}<span class="chev">›</span></summary>
+        <div class="more"><p>${esc(snap.stores[h.store]?.name)}${h.ref && h.area !== 'close' ? ` · invoice ${esc(h.ref)}` : ''}${h.detail ? `. ${esc(h.detail)}` : ''}</p>${h.area === 'payees' ? `<a class="btn small primary" href="payees">Open Payees</a>` : AREA[h.area] ? `<button class="btn small" data-go="${AREA[h.area][1]}">See ${AREA[h.area][0]}</button>` : ''}</div></details>`).join('')}</div>`
       : `<div class="strong good">Nothing</div><div class="context">Everything is running on its own.</div>`}
     </section>
 
@@ -227,29 +256,31 @@ function render() {
           <div class="context"><b class="${last.marginPct >= 12 ? 'good' : last.marginPct >= 6 ? 'warn' : 'crit'}">${last.marginPct.toFixed(1)}% of sales</b>${prev ? ` · <span class="${up >= 0 ? 'good' : 'crit'}">${up >= 0 ? '▲' : '▼'} ${money(Math.abs(up), { whole: true })} on the week before</span>` : ''}</div>
           <div style="margin-top:10px"><span class="pill good">✓ Final · matched to the bank</span></div>
         </div>
-        <div class="chart">${profitChart(finalIdx)}</div>
+        <div class="chart">${profitChart(finalIdx)}<div class="legend">${ks.map((k) => `<span><i style="background:${COLOUR[k]}"></i>${esc(snap.stores[k].name)}</span>`).join('')}<span>Profit, last ${finalIdx.length} closed weeks</span></div></div>
       </div>
     </section>
 
+    <div class="group">Week to ${day(last.weekEnding)}${prev ? ', against the week before' : ''}</div>
     <div class="tiles">
-      <div class="tile"><div class="label">Sales</div><div class="fig">${money(last.salesCents, { whole: true })}</div><div class="context">${prev ? `<span class="${salesPct >= 0 ? 'good' : 'crit'}">${salesPct >= 0 ? '▲' : '▼'} ${Math.abs(salesPct).toFixed(1)}%</span> · ` : ''}GST out</div></div>
+      <div class="tile"><div class="label">Sales</div><div class="fig">${money(last.salesCents, { whole: true })}</div><div class="context">${prev ? `<span class="${salesPct >= 0 ? 'good' : 'crit'}">${salesPct >= 0 ? '▲' : '▼'} ${Math.abs(salesPct).toFixed(1)}%</span> · ` : ''}before GST</div></div>
       <div class="tile"><div class="label">Food cost</div><div class="fig ${tone(last.foodPct, snap.targets.food)}">${last.foodPct.toFixed(1)}%</div><div class="context">Target ${snap.targets.food}% · ${last.foodBasis === 'counted' ? 'stock counted' : 'purchases only'}</div></div>
       <div class="tile"><div class="label">Labour</div><div class="fig ${tone(last.labourPct, snap.targets.labour)}">${last.labourPct.toFixed(1)}%</div><div class="context">Target ${snap.targets.labour}% · wages and super</div></div>
-      <div class="tile"><div class="label">Till to bank</div><div class="fig ${tillOut ? 'crit' : 'good'}">${tillOut ? plain(tillOut) + ' out' : 'Matched'}</div><div class="context">${tillOut ? `${tillBad.length} to look at` : 'Every dollar arrived'}</div></div>
+      <div class="tile"><div class="label">Till to bank</div><div class="fig ${tillOut ? 'crit' : 'good'}">${tillOut ? plain(tillOut) + ' out' : 'Matched'}</div><div class="context">${tillOut ? `${tillBad.length} to look at` : 'Every dollar arrived'} · all closed days</div></div>
     </div>
 
-    ${names.length > 1 && store === 'both' ? fold('stores', 'By store', names.map(([k, s]) => { const w = s.weeks[finalIdx[finalIdx.length - 1]]; return `<span style="color:${COLOUR[k]}">${esc(s.name)} ${w.marginPct.toFixed(1)}%</span>`; }).join(' · '),
+    ${names.length > 1 && store === 'both' ? fold('stores', 'By store', names.map(([k, s]) => { const w = s.weeks[finalIdx[finalIdx.length - 1]]; return `<span style="color:${COLOUR[k]}">${esc(s.name)} ${w.marginPct.toFixed(1)}%</span>`; }).join(' &nbsp; '),
       `<div class="score">${names.map(([k, s]) => { const w = s.weeks[finalIdx[finalIdx.length - 1]]; return `<div><div class="label"><span>${tag(k)} ${esc(s.name)}</span><span>${w.marginPct.toFixed(1)}% profit</span></div><div style="font-size:20px;font-weight:700;margin-top:2px">${money(w.profitCents, { whole: true })} <span class="context" style="font-weight:400">from ${money(w.salesCents, { whole: true })}</span></div></div>`; }).join('')}
        ${names.map(([k, s]) => bar(`${tag(k)} Food cost`, s.weeks[finalIdx[finalIdx.length - 1]].foodPct, snap.targets.food, COLOUR[k])).join('')}
        ${names.map(([k, s]) => bar(`${tag(k)} Labour`, s.weeks[finalIdx[finalIdx.length - 1]].labourPct, snap.targets.labour, COLOUR[k])).join('')}</div>`) : ''}
-    ${fold('where', 'Where the money went', `${money(last.profitCents, { whole: true })} kept`, [['Sales, GST out', last.salesCents, ''], ['Food and packaging', -last.foodCents, last.foodBasis === 'counted' ? 'Opening stock + purchases - closing stock' : 'Purchases only, stock not counted'], ['Wages and super', -last.labourCents, 'From the posted pay run'], ['Card and delivery fees', -last.feesCents, 'What providers kept, from the bank'], ['Running costs', -last.runningCents, 'Bills dated in the week'], ['Profit', last.profitCents, '']]
+    ${fold('where', 'Where the money went', `${money(last.profitCents, { whole: true })} kept`, [['Sales, before GST', last.salesCents, ''], ['Food and packaging', -last.foodCents, last.foodBasis === 'counted' ? 'Opening stock + purchases - closing stock' : 'Purchases only, stock not counted'], ['Wages and super', -last.labourCents, 'From the posted pay run'], ['Card and delivery fees', -last.feesCents, 'What providers kept, from the bank'], ['Running costs', -last.runningCents, 'Bills dated in the week'], ['Profit', last.profitCents, '']]
       .map(([n, c, d]) => `<div class="row"><div class="main"><b>${n}</b>${d ? `<span>${d}</span>` : ''}</div><div class="fig ${n === 'Profit' ? 'good' : ''}">${plain(c)}</div></div>`).join(''))}
     ${now ? fold('now', 'This week so far', `<span class="warn">Open</span> · ${money(now.salesCents, { whole: true })} sales`,
-      `<div class="row"><div class="main"><b>Sales so far</b><span>From the till, GST out. Not final until the money is matched.</span></div><div class="fig">${money(now.salesCents, { whole: true })}</div></div>
+      `<div class="row"><div class="main"><b>Sales so far</b><span>From the till, before GST. Not final until the money is matched.</span></div><div class="fig">${money(now.salesCents, { whole: true })}</div></div>
        ${now.open.map((o) => `<div class="row"><div class="main"><b style="font-weight:500;white-space:normal">${esc(o[0].toUpperCase() + o.slice(1))}</b></div><span class="pill warn">Open</span></div>`).join('')}
        <div class="row"><div class="main"><span style="white-space:normal">No profit figure is shown for a week until every one of these is closed.</span></div></div>`) : ''}
     ${closeNights.length ? fold('close', 'Nightly till count', closeBad.length ? `<span class="warn">${closeBad.length} to look at</span>` : `<span class="good">${closeOk} of ${closeNights.length} counted</span>`,
-      `${ks.filter((k) => snap.stores[k].nightly).map((k) => `<div class="row">${tag(k)}<div class="main"><b style="font-weight:500">${snap.stores[k].nightly.countedNights} of ${snap.stores[k].nightly.totalNights} nights counted to the till</b><span>From the close staff do in Lightspeed</span></div><div class="nights">${snap.stores[k].nightly.nights.map((n) => `<i class="${n.status === 'ok' ? 'good' : n.status === 'not-read' ? '' : 'warn'}" title="${day(n.date)}"></i>`).join('')}</div></div>`).join('')}
+      `${ks.filter((k) => snap.stores[k].nightly).map((k) => `<div class="row">${tag(k)}<div class="main"><b style="font-weight:500;white-space:normal">${snap.stores[k].nightly.countedNights} of ${snap.stores[k].nightly.totalNights} nights match the till</b><span>From the close staff do in Lightspeed</span></div><div class="nights">${snap.stores[k].nightly.nights.map((n) => `<i class="${n.status === 'ok' ? 'good' : n.status === 'not-read' ? '' : 'warn'}" title="${day(n.date)}"></i>`).join('')}</div></div>`).join('')}
+       <div class="row"><div class="main"><span>Last 7 nights, oldest first. Green matched, orange needs a look, grey not read yet.</span></div></div>
        ${closeBad.map((n) => `<div class="row">${tag(n.store)}<div class="main"><b>${day(n.date)}</b><span style="white-space:normal">${n.status === 'variance' ? n.lines.map((l) => `${TENDER[l.tender] ?? esc(l.tender)}: till ${plain(l.tillCents)}, counted ${plain(l.countedCents)}`).join('. ') : n.status === 'not-closed' ? 'The till was not closed in Lightspeed.' : esc(n.flags[0] ?? 'Needs a look.')}</span></div><div class="fig warn">${n.status === 'variance' ? plain(n.varianceCents) : ''}</div></div>`).join('')}`) : ''}
     ${fold('till', 'Till to bank', tillOut ? `<span class="crit">${plain(tillOut)} out</span>` : `<span class="good">Matched</span>`,
       `${tillBad.map((l) => `<div class="row">${tag(l.store)}<div class="main"><b>${TENDER[l.tender] ?? esc(l.tender)} · ${day(l.from)}</b><span style="white-space:normal">${esc(l.note)} Till ${plain(l.expectedCents)}, bank ${plain(l.receivedCents)}.</span></div><div class="fig crit">${plain(l.differenceCents)}</div></div>`).join('') || `<div class="row"><div class="main"><b class="good">Every closed day matches</b></div></div>`}
@@ -260,25 +291,31 @@ function render() {
       <div class="row"><div class="main"><b>Super, last pay run</b><span>${plain(out.superC)} · must be in the funds by ${day(out.superDue)}</span></div><div class="fig ${superTone}">${out.days} days left</div></div>`)}
     ${fold('prices', 'Supplier prices', `<span class="crit">${prices.filter((p) => p.direction === 'up').length} up</span> · <span class="good">${prices.filter((p) => p.direction === 'down').length} down</span>`,
       prices.map((p) => `<div class="row"><div class="main"><b>${esc(p.item)}</b><span>${esc(p.supplierName)}${p.likelyPermanent ? ' · likely permanent' : ' · seen once'} · ${p.lastCents > 0 ? 'cost' : 'saved'} ${plain(Math.abs(p.lastCents))} last delivery</span></div><div class="fig ${p.direction === 'up' ? 'crit' : 'good'}">${p.direction === 'up' ? '▲' : '▼'} ${Math.abs(p.percent).toFixed(1)}%<span>${plain(p.fromCents)} to ${plain(p.toCents)}</span></div></div>`).join('')
-      + (snap.unpriced.length ? `<div class="row"><div class="main"><b style="font-weight:500">No agreed price on file</b><span style="white-space:normal">${snap.unpriced.map(esc).join(', ')}</span></div></div>` : ''))}
-    ${fold('invoices', 'Invoices', `${invTotal} in · <span class="${inv.held ? 'warn' : 'good'}">${inv.held} held</span>`, `<div class="share">
+      + (prices.length ? '' : `<div class="row"><div class="main"><span>No price changes on recent invoices.</span></div></div>`) + (snap.unpriced.length ? `<div class="row"><div class="main"><b style="font-weight:500">No agreed price on file</b><span style="white-space:normal">${snap.unpriced.map(esc).join(', ')}</span></div></div>` : ''))}
+    ${fold('invoices', 'Invoices', `${invTotal} in · <span class="${inv.held ? 'warn' : 'good'}">${inv.held} held</span>`, !invTotal ? `<div class="row"><div class="main"><span>No invoices in yet.</span></div></div>` : `<div class="share">
         <i style="width:${(inv.paid / invTotal) * 100}%;background:hsl(var(--good))"></i>
         <i style="width:${(inv.queued / invTotal) * 100}%;background:var(--chart-grey)"></i>
         <i style="width:${(inv.held / invTotal) * 100}%;background:hsl(var(--warn))"></i>
       </div>
-      <div class="legend"><span><i style="background:hsl(var(--good))"></i>${inv.paid} paid</span><span><i style="background:var(--chart-grey)"></i>${inv.queued} queued</span><span><i style="background:hsl(var(--warn))"></i>${inv.held} held</span></div>`)}
-    ${fold('log', 'What it did', `${today.length} lately`, today.map((a) => `<div class="row">${tag(a.store)}<div class="main"><b style="white-space:normal;font-weight:500">${esc(a.what)}</b><span>${day(a.at)} · ${esc(a.result)}</span></div></div>`).join(''))}`;
+      <div class="legend"><span><i style="background:hsl(var(--good))"></i>${inv.paid} paid</span><span><i style="background:var(--chart-grey)"></i>${inv.queued} queued</span><span><i style="background:hsl(var(--warn))"></i>${inv.held} held</span></div>
+      ${holds.filter((h) => h.area === 'invoices' || h.area === 'payees').map((h) => `<div class="row">${tag(h.store)}<div class="main"><b>${esc(h.who)}${h.ref ? ` · ${esc(h.ref)}` : ''}</b><span class="${h.level}" style="white-space:normal">${esc(h.detail ?? h.kind)}</span></div><div class="fig">${plain(h.cents)}</div></div>`).join('')}`)}
+    ${fold('log', 'What it did', `${today.length} lately`, today.map((a) => `<div class="row">${tag(a.store)}<div class="main"><b style="white-space:normal;font-weight:500">${esc(a.what)}</b><span>${day(a.at)} · ${esc(a.result)}</span></div></div>`).join('') || `<div class="row"><div class="main"><span>Nothing yet.</span></div></div>`)}`;
 
   for (const d of document.querySelectorAll('details.fold')) {
     d.addEventListener('toggle', () => { if (d.open) opened.add(d.dataset.fold); else opened.delete(d.dataset.fold); });
+  }
+  for (const d of document.querySelectorAll('details.need')) {
+    d.addEventListener('toggle', () => { if (d.open) openNeeds.add(d.dataset.need); else openNeeds.delete(d.dataset.need); });
   }
 }
 
 async function load() {
   try {
     const res = await fetch('api/dashboard', { headers: { accept: 'application/json' } });
+    if (res.status === 401) { location.href = 'login'; return; }
     if (!res.ok) throw new Error(`Books answered ${res.status}`);
     snap = await res.json();
+    loadedAt = Date.now();
     render();
   } catch (error) {
     $('grid').innerHTML = `<section class="card urgent"><div class="label"><span>Books</span></div><div class="strong crit">Can't load the numbers</div><div class="context">${esc(error.message)}. Nothing is shown rather than something out of date.</div></section>`;
@@ -286,10 +323,24 @@ async function load() {
 }
 
 $('stores').addEventListener('click', (e) => { const k = e.target.dataset.store; if (k) { store = k; render(); } });
-$('pause').addEventListener('click', async () => {
-  const res = await fetch('api/pause', { method: 'POST' });
-  if (res.ok) { snap.paused = (await res.json()).paused; render(); }
+$('grid').addEventListener('click', (e) => {
+  const go = e.target.closest('[data-go]')?.dataset.go;
+  if (!go) return;
+  const target = document.querySelector(`details.fold[data-fold="${go}"]`);
+  if (target) { target.open = true; target.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }
 });
+$('pause').addEventListener('click', async () => {
+  if (!snap) return;
+  try {
+    const res = await fetch('api/pause', { method: 'POST' });
+    if (!res.ok) throw new Error();
+    snap.paused = (await res.json()).paused; render();
+  } catch { $('status').innerHTML = `<span class="crit">Could not ${snap.paused ? 'resume' : 'pause'}. Try again.</span>`; }
+});
+// Keep the numbers fresh when the page is left open or the phone comes back to it.
+let loadedAt = 0;
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - loadedAt > 60_000) load(); });
+setInterval(() => { if (!document.hidden) load(); }, 300_000);
 $('grid').innerHTML = `<section class="card"><div class="context">Opening…</div></section>`;
 load();
 </script>
