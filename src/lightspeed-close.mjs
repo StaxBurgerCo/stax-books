@@ -23,11 +23,13 @@ const add = (values) => {
  * @param {object} feed  { schema: 'stax-books-close', version: 1, site, date, closed, reconciliations: [...] }
  * @param {object} [options]
  * @param {Array}  [options.tenders]  extra [pattern, tender] pairs tried before the defaults
- * @returns {{ date, site, closed, pos: Array, counted: Array, unmapped: string[], notCounted: string[] }}
+ * @returns {{ date, site, closed, pos: Array, counted: Array, unmapped: string[], notCounted: string[], levels: string[], mixedLevels: boolean }}
  *   pos:     [{ date, tender, grossCents }]
  *   counted: [{ date, tender, countedCents }]
  *   unmapped: payment method names Books does not recognise (kept under their own name, and flagged)
  *   notCounted: tenders the till recorded but nobody counted
+ *   mixedLevels: the day has closes at more than one level (whole store, per till, per person). Lightspeed
+ *     does not say whether those overlap, so the sums may count the same money twice: treat the day as unproven.
  */
 export function closeToRows(feed, { tenders = [] } = {}) {
   if (feed?.schema !== 'stax-books-close' || feed.version !== 1) throw new Error('Not a Books till-close feed this version understands.');
@@ -49,6 +51,7 @@ export function closeToRows(feed, { tenders = [] } = {}) {
     }
   }
 
+  const levels = [...new Set((feed.reconciliations ?? []).map((c) => c.level ?? 'unknown'))].sort();
   const date = feed.date;
   return {
     date, site: feed.site, closed: Boolean(feed.closed) && (feed.reconciliations ?? []).length > 0,
@@ -56,5 +59,6 @@ export function closeToRows(feed, { tenders = [] } = {}) {
     counted: [...counted].map(([tender, countedCents]) => ({ date, tender, countedCents })),
     unmapped: [...unmapped].sort(),
     notCounted: [...recorded.keys()].filter((t) => recorded.get(t) !== 0 && !counted.has(t)).sort(),
+    levels, mixedLevels: levels.length > 1,
   };
 }
