@@ -53,7 +53,12 @@ store's own. Any one missing and Books only says what it would have posted.
 ## Xero permissions
 Reads need `payroll.payruns.read payroll.payslip.read payroll.employees.read payroll.settings.read`
 (and `accounting.banktransactions.read` for super payments). Posting needs `payroll.payruns`.
-Set them with `BOOKS_XERO_SCOPES`. Not proven yet on the "Stax Books" app: the first connect that asks
+Set them with `BOOKS_XERO_SCOPES`, which replaces the whole list, so it must also carry the look-only accounting names:
+
+    offline_access accounting.settings.read accounting.contacts.read accounting.invoices.read accounting.payments.read accounting.banktransactions.read accounting.manualjournals.read accounting.reports.profitandloss.read accounting.reports.trialbalance.read payroll.payruns.read payroll.payslip.read payroll.employees.read payroll.settings.read
+
+Then press Reconnect for the store on the Connections page. (The old way of pasting the address back into a
+script no longer works now Books is hosted: the hosted callback takes the code first.) Not proven yet on the "Stax Books" app: the first connect that asks
 for them will show whether Xero grants these names to an app made after 2 March 2026.
 
 ## The Workforce pay week feed
