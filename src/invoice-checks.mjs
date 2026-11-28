@@ -19,7 +19,7 @@ function issue(code, to, message, extra = {}) {
 
 /**
  * @param {object} invoice { supplierId, number, date, store, totalCents, gstCents,
- *                           lines: [{ sku, description, qty, unitCents, lineCents, sumChecked?, extra? }],
+ *                           lines: [{ sku, description, qty, unitCents, lineCents, sumChecked?, extra?, byWeight? }],
  *                           bank: { bsb, accountNumber } | null, readable: true }
  * @param {object} context { supplier: { id, name, confirmed, bank: { bsb, accountNumber } } | null,
  *                           order: { store, lines: [{ sku, qty, received? }] } | null,
@@ -118,7 +118,11 @@ export function checkInvoice(invoice, context) {
         continue;
       }
       const expectedQty = want.received ?? want.qty;
-      if (line.qty > expectedQty) {
+      if (line.byWeight === true) {
+        // Meat and chicken are billed by the kilo against an order placed in cartons, so the two quantities
+        // cannot be compared. It is noted, never held on quantity; the line still has to add up and be on the order.
+        notes.push({ code: 'by-weight', sku: line.sku, cents: line.lineCents, message: `${line.description ?? line.sku} is billed by weight (${line.qty}), so the quantity is not checked against the order.` });
+      } else if (line.qty > expectedQty) {
         const over = Math.round((line.qty - expectedQty) * (line.unitCents ?? 0));
         issues.push(issue('quantity', TO_SUPPLIER,
           `"${line.description ?? line.sku}": billed ${line.qty}, ${want.received != null ? 'received' : 'ordered'} ${expectedQty}.`, { sku: line.sku, cents: over }));

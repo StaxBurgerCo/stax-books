@@ -281,3 +281,17 @@ test('invoice checks: part-cent prices the reader proved, and freight inside or 
   const unproven = checkInvoice({ ...base, lines: [{ ...base.lines[0], unitCents: 40, sumChecked: false }, base.lines[1]] }, { ...ctx, limits: { extraChargeCents: 2000 } });
   assert.ok(unproven.issues.some((i) => i.code === 'line-sum'));
 });
+
+test('invoice checks: a line billed by weight is noted, not held on quantity, and must still be on the order', async () => {
+  const { checkInvoice } = await import('../src/invoice-checks.mjs');
+  const context = { supplier: { id: 'm', name: 'Made Up Meats', confirmed: true, bank: null }, order: { store: 'prospect', lines: [{ sku: 'thigh', qty: 4 }] }, catalogue: {}, knownInvoices: [], limits: {} };
+  const line = { sku: 'thigh', description: 'Chicken thigh', qty: 60.28, unitCents: 920, lineCents: 55458, byWeight: true };
+  const ok = checkInvoice({ supplierId: 'm', number: 'W1', date: '2026-11-20', store: 'prospect', totalCents: 55458, lines: [line] }, context);
+  assert.deepEqual(ok.issues, []);
+  assert.equal(ok.heldCents, 0);
+  assert.ok(ok.notes.some((n) => n.code === 'by-weight' && n.sku === 'thigh'));
+  const counted = checkInvoice({ supplierId: 'm', number: 'W2', date: '2026-11-21', store: 'prospect', totalCents: 55458, lines: [{ ...line, byWeight: undefined }] }, context);
+  assert.ok(counted.issues.some((i) => i.code === 'quantity'));
+  const stray = checkInvoice({ supplierId: 'm', number: 'W3', date: '2026-11-22', store: 'prospect', totalCents: 55458, lines: [{ ...line, sku: 'wings' }] }, context);
+  assert.ok(stray.issues.some((i) => i.code === 'not-ordered'));
+});
