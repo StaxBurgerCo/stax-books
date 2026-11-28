@@ -84,7 +84,8 @@ export const subjectSaysNotAnInvoice = (subject) => NOT_INVOICE_SUBJECT.test(Str
 export async function processMessage({ message, files = [], reader, books }) {
   const results = [];
   const emailText = `${message.subject ?? ''}\n${message.text ?? ''}`;
-  const skip = files.length > 0 && subjectSaysNotAnInvoice(message.subject);
+  // An attachment whose own name says invoice is read whatever the subject says ("Statement" with INV-1234.pdf attached).
+  const skip = files.length > 0 && subjectSaysNotAnInvoice(message.subject) && !files.some((f) => /inv(oice)?[\s_-]*\d|invoice/i.test(String(f.name ?? '')));
   if (skip) results.push({ kind: 'not-an-invoice', documentType: 'other', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, notRead: true,
     summary: 'The subject says this is not an invoice, so the attachment was not read.' });
   for (const f of skip ? [] : files) {
@@ -120,15 +121,24 @@ export function memorySeen(initial = []) {
 
 /**
  * Read everything new in each store's inbox once.
- * @param {object} input { mailboxes: [mailbox with .store], reader, books, seen, audit, settings, since }
- * @returns {Promise<{ results: Array, read: number, stopped: string|null }>}
+ * @param {object} input { mailboxes: [mailbox with .store], reader, books, seen, audit, settings, since, keep, limit }
+ *   keep   async ({ key, found, message }) => void. Called once per handled email, in place of seen.add: the caller
+ *          stores the results and marks the email seen together, so a stop between the two can never lose an invoice.
+ *   limit  the most emails listed from one mailbox in one go. When a mailbox has more, `more` says where the next
+ *          run must start from, so the rest are not skipped.
+ * @returns {Promise<{ results: Array, read: number, stopped: string|null, more: string|null }>}
  */
-export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since }) {
+export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since, keep = null, limit = 1000 }) {
   const results = [];
-  let read = 0, stopped = null;
+  let read = 0, stopped = null, more = null;
   for (const box of mailboxes ?? [mailbox]) {
     let messages;
-    try { messages = await box.listMessages({ since }); }
+    try {
+      messages = await box.listMessages({ since, limit });
+      // A full list means there may be more behind it: the next run starts at the last email this one listed.
+      const last = messages.length >= limit ? messages.at(-1)?.receivedAt : null;
+      if (last && (!more || last < more)) more = last;
+    }
     catch (error) {
       // One mailbox being down does not stop the other store's invoices.
       stopped = `${box.mailbox}: ${String(error?.message ?? error)}`;
@@ -142,8 +152,8 @@ export async function readInbox({ mailboxes, mailbox, reader, books, seen = memo
       try {
         const { files } = message.hasAttachments ? await box.attachments(message.id) : { files: [] };
         const found = await processMessage({ message, files, reader, books });
-        results.push(...found);
-        seen.add(key); read += 1;
+        if (keep) await keep({ key, found, message }); else seen.add(key);
+        results.push(...found); read += 1;
         audit?.record({ store: box.store ?? undefined, action: 'read:accounts-email', mode: settings.mode, detail: { message: brief(message), found: found.map((r) => ({ kind: r.kind, supplier: r.supplier?.name ?? null, number: r.invoice?.number ?? null, summary: r.summary, held: r.bill?.heldFor ?? [] })) } });
       } catch (error) {
         // An outage is not a verdict on the invoice: stop this mailbox, leave the email unseen and pick it up on the next run.
@@ -153,5 +163,5 @@ export async function readInbox({ mailboxes, mailbox, reader, books, seen = memo
       }
     }
   }
-  return { results, read, stopped };
+  return { results, read, stopped, more };
 }

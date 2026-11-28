@@ -39,6 +39,15 @@ export function openInvoiceStore(path = ':memory:') {
     save(result, at = new Date().toISOString()) {
       insert.run(at, result.store ?? result.message?.store ?? null, result.kind, result.supplier?.id ?? null, result.invoice?.number ?? null, result.bill?.status ?? null, result.forOwner ? 1 : 0, JSON.stringify(forKeeping(result)));
     },
+    /**
+     * One handled email: its results are stored and the email is marked seen together, or neither is. So a restart
+     * in the middle of a run can never leave an email marked seen with its invoice thrown away.
+     */
+    keep(key, results, at = new Date().toISOString()) {
+      db.exec('BEGIN');
+      try { for (const result of results) this.save(result, at); this.seen.add(key); db.exec('COMMIT'); }
+      catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
     /** Newest first. */
     list(limit = 200) { return rows.all(limit).map((r) => ({ id: r.id, at: r.at, ...JSON.parse(r.body) })); },
     /** Invoices already entered, for catching copies, and the orders already taken by a ready bill. */
@@ -100,22 +109,31 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
       const { knownInvoices, usedOrderIds, lastPrices } = store.known();
       const since = new Date((forgotten ? 0 : Date.parse(store.lastRun()?.readFrom ?? '')) || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
       const started = new Date(now()).toISOString();
+      // Each email's results are kept the moment it is handled (store.keep), not at the end of the run: a run can take
+      // many minutes, and a new release restarts the service in the middle of one.
       const out = await readInbox({ mailboxes: connected, reader, audit, settings, seen: store.seen, since,
+        keep: ({ key, found }) => store.keep(key, found, started),
         books: { ...books, lastPrices, knownInvoices: [...(books.knownInvoices ?? []), ...knownInvoices], usedOrderIds: new Set([...(books.usedOrderIds ?? []), ...usedOrderIds]) } });
       let queries = 0, sent = 0;
       for (const result of out.results) {
-        store.save(result, started);
-        const { email } = supplierQuery(result, books.suppliers?.[result.supplier?.id]);
-        const box = email && connected.find((m) => m.store === result.store);
-        if (!email || !box) continue;
-        queries += 1;
-        const outcome = await sendSupplierQuery({ mailbox: box, email, store: result.store, settings, audit, sent: store.sent, fetcher });
-        if (outcome.done) sent += 1;
+        // One query that cannot be written or sent never stops the others.
+        try {
+          const { email } = supplierQuery(result, books.suppliers?.[result.supplier?.id]);
+          const box = email && connected.find((m) => m.store === result.store);
+          if (!email || !box) continue;
+          queries += 1;
+          const outcome = await sendSupplierQuery({ mailbox: box, email, store: result.store, settings, audit, sent: store.sent, fetcher });
+          if (outcome.done) sent += 1;
+        } catch (error) {
+          audit?.record({ store: result.store ?? undefined, action: 'failed:supplier-query', mode: settings.mode, detail: { supplier: result.supplier?.name ?? null, number: result.invoice?.number ?? null, error: String(error?.message ?? error) } });
+        }
       }
       // The next run looks again from a day before this one started: emails can land late, and "seen" stops repeats.
       const summary = { read: out.read, found: out.results.length, ready: out.results.filter((r) => r.bill?.status === 'ready').length,
         held: out.results.filter((r) => r.bill?.status === 'held' || r.kind === 'unreadable').length, forOwner: out.results.filter((r) => r.forOwner).length,
-        supplierQueries: queries, sent, stopped: out.stopped, readFrom: out.stopped ? since : new Date(now() - 86400000).toISOString() };
+        supplierQueries: queries, sent, stopped: out.stopped,
+        // A mailbox with more emails than one run lists: start the next run at the last one listed, so none is skipped.
+        readFrom: out.stopped ? since : new Date(Math.min(now() - 86400000, Date.parse(out.more ?? '') || Infinity)).toISOString() };
       store.recordRun(summary, started);
       return summary;
     } finally { running = false; }
