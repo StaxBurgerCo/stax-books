@@ -8,7 +8,7 @@
 
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { buildSnapshot } from './snapshot.mjs';
 import { loadSettings } from './guard.mjs';
@@ -55,6 +55,15 @@ export function createConnections({ env = process.env, fetcher = fetch, now = ()
 export function createBooksServer({ env = process.env, loadBooks = () => sampleBooks(env.BOOKS_TODAY), audit = null, connections = null, runs = null, startRuns = false, fetcher = fetch, now = () => Date.now() } = {}) {
   const settings = loadSettings(env);
   const hosted = Boolean(env.BOOKS_PUBLIC_URL || env.RENDER);
+  // The off switch is kept on disk when hosted, so a restart or a new release never switches Books back on by itself.
+  const pauseFile = hosted ? `${env.BOOKS_DATA_DIR ?? './private'}/paused.json` : null;
+  if (pauseFile) { try { if (JSON.parse(readFileSync(pauseFile, 'utf8')).paused === true) settings.paused = true; } catch { /* never switched off */ } }
+  const keepPause = () => {
+    if (!pauseFile) return;
+    mkdirSync(env.BOOKS_DATA_DIR ?? './private', { recursive: true });
+    writeFileSync(`${pauseFile}.tmp`, JSON.stringify({ paused: settings.paused, at: new Date(now()).toISOString() }));
+    renameSync(`${pauseFile}.tmp`, pauseFile);
+  };
   // The password can be given as a hash, or typed as it is into the host's secret settings (hashed here, never logged).
   const passwordHash = env.BOOKS_OWNER_PASSWORD_HASH || (env.BOOKS_OWNER_PASSWORD ? hashPassword(env.BOOKS_OWNER_PASSWORD) : '');
   const access = createOwnerAccess({ passwordHash, key: env.BOOKS_KEY, hosted, now });
@@ -71,12 +80,17 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   const stopRuns = startRuns && runs ? runs.start() : null;
   const addressOf = (req) => String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? 'unknown').split(',')[0].trim();
 
+  // Books pages load nothing from anywhere else: their own inline style and script, and their own address for data.
+  // So nothing injected into a page can call out, and nothing else can frame Books or take its forms. Hosted, the
+  // browser is also told to use https only.
+  const SAFE = { 'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    ...(hosted ? { 'strict-transport-security': 'max-age=31536000' } : {}) };
   const send = (res, status, body, type = 'application/json; charset=utf-8', headers = {}) => {
-    res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin', ...headers });
+    res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin', ...SAFE, ...headers });
     res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
   };
   const page = (res, status, title, inner, headers) => send(res, status, shell(title, inner), 'text/html; charset=utf-8', headers);
-  const redirect = (res, to, headers = {}) => { res.writeHead(303, { location: to, 'cache-control': 'no-store', ...headers }); res.end(); };
+  const redirect = (res, to, headers = {}) => { res.writeHead(303, { location: to, 'cache-control': 'no-store', ...SAFE, ...headers }); res.end(); };
   const form = async (req) => {
     let text = '';
     for await (const chunk of req) { text += chunk; if (text.length > 4096) throw Object.assign(new Error('Too large'), { status: 413 }); }
@@ -137,6 +151,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         // Without a sign-in (a laptop, sample numbers) the switch only works in test mode.
         if (!sameSite(req) || (access.state !== 'ready' && settings.mode !== 'test')) return send(res, 403, { error: 'Not allowed.' });
         settings.paused = !settings.paused;
+        // If the switch cannot be kept, it still holds until the next restart, and the owner is told.
+        try { keepPause(); } catch { audit.record({ action: 'failed:keep-pause', mode: settings.mode, actor: 'owner' }); }
         audit.record({ action: settings.paused ? 'paused' : 'resumed', mode: settings.mode, actor: 'owner' });
         return send(res, 200, { paused: settings.paused });
       }

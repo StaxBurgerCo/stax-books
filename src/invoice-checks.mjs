@@ -89,6 +89,11 @@ export function checkInvoice(invoice, context) {
     const sumOk = Math.abs(lineSum - invoice.totalCents) <= 1 || Math.abs(lineSum + gst - invoice.totalCents) <= 1;
     if (!sumOk) issues.push(issue('total-sum', TO_SUPPLIER, 'The lines do not add up to the invoice total.'));
   }
+  // GST can never be more than one eleventh of the total (a cent a line is allowed for rounding). More than that
+  // would be claimed back from the ATO as a credit that was never paid.
+  if (invoice.totalCents > 0 && (invoice.gstCents ?? 0) * 11 > invoice.totalCents + 11 * (lines.length + 1)) {
+    issues.push(issue('gst-too-high', TO_SUPPLIER, `The GST shown (${formatCents(invoice.gstCents)}) is more than a tenth of the goods. GST cannot be more than one eleventh of the total (${formatCents(invoice.totalCents)}).`));
+  }
 
   // Against the order and the catalogue.
   let heldCents = 0;

@@ -4,7 +4,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 
-const SECRET_KEYS = /(tfn|taxfile|accountnumber|bsb|token|secret|password|authorization)/i;
+const SECRET_KEYS = /(tfn|taxfile|accountnumber|bsb|token|secret|password|authorization|apikey|cookie|verifier|devicecode)/i;
 
 /** Remove values that must never be written to a log. */
 export function redact(value) {

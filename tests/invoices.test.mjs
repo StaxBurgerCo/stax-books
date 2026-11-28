@@ -10,6 +10,7 @@ import { STATEMENT_SCHEMA, cleanStatement, reconcileStatement } from '../src/inv
 import { openAudit } from '../src/audit.mjs';
 import { fetchWorkforceFeed, feedToBooks, workforceBooksLoader } from '../src/workforce-feed.mjs';
 import { openInvoiceStore, createInvoiceRun } from '../src/mailbox-run.mjs';
+import { checkInvoice as checkBill } from '../src/invoice-checks.mjs';
 import { supplierQuery, sendSupplierQuery, memorySent } from '../src/mailbox-send.mjs';
 import { lookUp, isBillingService } from '../src/invoice-reader-register.mjs';
 import { decide, ACTIONS } from '../src/invoice-reader-decide.mjs';
@@ -855,4 +856,86 @@ test('workforce feed: the invoice run waits while the feed is off or not answeri
   const up = await workforceBooksLoader({ baseUrl: 'https://workforce.example', token, limits: () => ({ extraChargeCents: 2000 }), fetcher: async () => ({ ok: true, status: 200, json: async () => feedAnswer() }) })();
   assert.equal(up.orders.length, 2);
   assert.equal(up.limits.extraChargeCents, 2000);
+});
+
+// ---- found in the audit of 29 Nov 2026 ----
+const auditBox = (ids, { store = 'prospect', address = 'prospect.accounts@stax.example', listed = [] } = {}) => ({ mailbox: address, store, status: () => ({ connected: true }),
+  listMessages: async ({ since, limit }) => { listed.push({ since, limit }); return ids.filter((m) => !since || m.receivedAt >= since).slice(0, limit).map((m) => ({ id: m.id, internetMessageId: `<${m.id}@x.example>`, receivedAt: m.receivedAt, from: 'orders@samplegreens.example.test', fromName: 'Sample Greens', subject: m.subject ?? 'Invoice', text: '', hasAttachments: true })); },
+  attachments: async (id) => ({ files: [{ name: ids.find((m) => m.id === id).file ?? `${id}.pdf`, type: 'application/pdf', kind: 'pdf', data: Buffer.from(id).toString('base64') }], skipped: [] }) });
+const numbered = (n) => cleanRead(greensRaw({ customer_account: null, deliver_to: null, invoice_number: `SG-${n}`, invoice_date: `2030-03-${String(1 + (n % 5)).padStart(2, '0')}`,
+  lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '1', unit: 'CTN', unit_price: `${30 + n}.00`, line_total: `${30 + n}.00` }], subtotal: `${30 + n}.00`, total: `${30 + n}.00` }));
+
+test('scheduled run: a restart in the middle of a run loses no invoice that was already read and paid for', async () => {
+  const ids = [1, 2, 3].map((n) => ({ id: `m${n}`, receivedAt: `2030-03-0${n}T01:00:00Z` }));
+  const store = openInvoiceStore();
+  let reads = 0, die = true, atThird;
+  const third = new Promise((r) => { atThird = r; });
+  // The third read never comes back: the service is restarted (a new release) while the run is going.
+  const reader = { enabled: true, read: async () => { reads += 1; if (die && reads === 3) { atThird(); return new Promise(() => {}); } return numbered(reads); } };
+  const make = () => createInvoiceRun({ mailboxes: [auditBox(ids)], reader, loadInvoiceBooks: async () => books(), store, audit: openAudit(), settings: { mode: 'test', paused: false, pausedStores: [] }, now: () => Date.parse('2030-03-04T00:00:00Z') });
+  make().runOnce();
+  await third;
+  // What the first two emails cost to read is already kept, with the emails marked seen, though the run never finished.
+  assert.deepEqual(store.list().map((r) => r.invoice.number).sort(), ['SG-1', 'SG-2']);
+  assert.equal(store.seen.has('prospect.accounts@stax.example|<m1@x.example>'), true);
+  assert.equal(store.seen.has('prospect.accounts@stax.example|<m3@x.example>'), false);
+  die = false;
+  const again = await make().runOnce();
+  assert.equal(again.read, 1);
+  assert.equal(reads, 4, 'only the email that was not finished is read again');
+  assert.equal(store.list().length, 3);
+});
+
+test('scheduled run: results and the seen mark are kept together or not at all', () => {
+  const store = openInvoiceStore();
+  const bad = { kind: 'invoice', invoice: { number: 'X-1' }, message: {}, toJSON() { throw new Error('cannot be written'); } };
+  assert.throws(() => store.keep('box|<a>', [{ kind: 'ignored', message: {}, flags: [] }, bad]), /cannot be written/);
+  assert.equal(store.seen.has('box|<a>'), false);
+  assert.equal(store.list().length, 0);
+});
+
+test('inbox: a mailbox with more emails than one run lists is carried on from where it stopped, none skipped', async () => {
+  const ids = [1, 2, 3, 4, 5].map((n) => ({ id: `m${n}`, receivedAt: `2030-03-01T0${n}:00:00Z` }));
+  const listed = [];
+  const reader = { read: async ({ files }) => numbered(Number(Buffer.from(files[0].data, 'base64').toString().slice(1))) };
+  const seen = memorySeen();
+  const first = await readInbox({ mailboxes: [auditBox(ids, { listed })], reader, books: books(), seen, since: '2030-02-20T00:00:00Z', limit: 2 });
+  assert.equal(first.read, 2);
+  assert.equal(first.more, '2030-03-01T02:00:00Z', 'the next run must start here, not a day before now');
+  const second = await readInbox({ mailboxes: [auditBox(ids, { listed })], reader, books: books(), seen, since: first.more, limit: 3 });
+  assert.equal(second.more, '2030-03-01T04:00:00Z');
+  const third = await readInbox({ mailboxes: [auditBox(ids, { listed })], reader, books: books(), seen, since: second.more, limit: 3 });
+  assert.equal(third.more, null);
+  assert.equal(seen.all().length, 5);
+});
+
+test('scheduled run: when a mailbox was not finished, the next run starts where it stopped', async () => {
+  const ids = Array.from({ length: 1001 }, (_, n) => ({ id: `m${n}`, receivedAt: new Date(Date.parse('2030-02-25T00:00:00Z') + n * 60000).toISOString().replace('.000Z', 'Z'), subject: 'Price list' }));
+  const store = openInvoiceStore();
+  const reader = { enabled: true, read: async () => { throw new Error('a price list is never read'); } };
+  const run = createInvoiceRun({ mailboxes: [auditBox(ids)], reader, loadInvoiceBooks: async () => books(), store, audit: openAudit(), settings: { mode: 'test', paused: false, pausedStores: [] }, now: () => Date.parse('2030-03-04T00:00:00Z') });
+  const out = await run.runOnce();
+  assert.equal(out.read, 1000);
+  assert.equal(out.readFrom, '2030-02-25T16:39:00.000Z', 'not a day before now, which would skip the email not yet listed');
+  assert.equal((await run.runOnce()).read, 1);
+});
+
+test('inbox: an attachment named as an invoice is read even when the subject says it is not an invoice', async () => {
+  let reads = 0;
+  const reader = { read: async () => { reads += 1; return cleanRead(greensRaw()); } };
+  const file = (name) => [{ name, type: 'application/pdf', data: 'AAAA' }];
+  const skipped = await processMessage({ message: email({ subject: 'Order confirmation 5521' }), files: file('order-5521.pdf'), reader, books: books() });
+  assert.equal(skipped[0].notRead, true);
+  const read = await processMessage({ message: email({ subject: 'Order confirmation 5521' }), files: file('INV-1001.pdf'), reader, books: books() });
+  assert.equal(read[0].kind, 'invoice');
+  assert.equal((await processMessage({ message: email({ subject: 'Delivery notification' }), files: file('Tax Invoice.pdf'), reader, books: books() }))[0].kind, 'invoice');
+  assert.equal(reads, 2);
+});
+
+test('invoice check: GST of more than one eleventh of the total is queried, ordinary GST is not', () => {
+  const invoice = (gstCents) => ({ supplierId: 's', number: 'A1', date: '2030-03-01', store: 'prospect', totalCents: 11000, gstCents, lines: [{ sku: 'a', description: 'Buns', qty: 1, unitCents: 11000, lineCents: 11000 }], bank: null });
+  const context = { supplier: { id: 's', name: 'Sample', confirmed: true, bank: null }, order: { store: 'prospect', lines: [{ sku: 'a', qty: 1 }] }, knownInvoices: [], limits: {} };
+  assert.deepEqual(checkBill(invoice(1000), context).issues, []);
+  assert.deepEqual(checkBill(invoice(0), context).issues, []);
+  assert.deepEqual(checkBill(invoice(2000), context).issues.map((i) => i.code), ['gst-too-high']);
 });
