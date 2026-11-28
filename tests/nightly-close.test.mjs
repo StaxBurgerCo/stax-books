@@ -9,7 +9,7 @@ import { closeToRows } from '../src/lightspeed-close.mjs';
 import { assignCloses, nightlyReport, pullCloses, tradingDay } from '../src/nightly-close.mjs';
 
 // Made-up figures, ids and names throughout.
-const pay = (name, recorded, counted) => ({ name, sales: { recordedCents: recorded, countedCents: counted } });
+const pay = (name, recorded, counted, moneyIn = name === 'Cash' ? 0 : null, moneyOut = null) => ({ name, sales: { recordedCents: recorded, countedCents: counted }, moneyInCents: moneyIn, moneyOutCents: moneyOut });
 const close = (id, createdAt, payments, level = 'site') => ({ id, level, createdAt, payments });
 const feed = (date, reconciliations, site = 'prospect') => ({ schema: 'stax-books-close', version: 1, site, date, pulledAt: `${date}T22:00:00Z`, closed: reconciliations.length > 0, reconciliations });
 
@@ -122,13 +122,35 @@ test('morning run: reads each store and day with GET, keeps them, survives a fai
   await assert.rejects(fetchCloseFeed({ baseUrl: 'https://kitchen.example', token, site: 'prospect', date: '2026-11-23', fetcher: async () => Response.json({ site: 'prospect', date: '2026-11-23', schema: 'other' }) }), /understands/);
 });
 
-test('the stores\' real payment type names each map to their own tender', () => {
-  const real = feed('2026-11-28', [close('1', '2026-11-28T22:10:58+10:30', [pay('App Payments', 100, 100), pay('Cash', 200, 190), pay('DoorDash', 300, 300), pay('Loke', 400, 400), pay('Tyro', 500, 500)])]);
-  const rows = closeToRows(real);
-  assert.deepEqual(Object.fromEntries(rows.pos.map((p) => [p.tender, p.grossCents])), { 'app-payments': 100, cash: 200, doordash: 300, loke: 400, eftpos: 500 });
+test('the stores\' real payment types: App Payments is Loke, and the float (money in) comes off the cash count', () => {
+  const day = (cash) => feed('2026-11-28', [close('1', '2026-11-28T22:10:58+10:30', [pay('App Payments', 100, 100), cash, pay('DoorDash', 300, 300), pay('Loke', 400, 400), pay('Tyro', 500, 500)])]);
+  const report = (cash) => nightlyReport({ feeds: [day(cash)], dates: ['2026-11-28'], today: '2026-11-29' }).nights[0];
+
+  const rows = closeToRows(day(pay('Cash', 20000, 50000, 30000)));
+  assert.deepEqual(Object.fromEntries(rows.pos.map((p) => [p.tender, p.grossCents])), { loke: 500, cash: 20000, doordash: 300, eftpos: 500 });
   assert.deepEqual(rows.unmapped, []);
-  const night = nightlyReport({ feeds: [real], dates: ['2026-11-28'], today: '2026-11-29' }).nights[0];
-  assert.equal(night.status, 'variance');
-  assert.equal(night.varianceCents, -10);
-  assert.deepEqual(night.flags, []);
+  assert.deepEqual(rows.adjustments.cash, { moneyInCents: 30000, moneyOutCents: null });
+
+  const exact = report(pay('Cash', 20000, 50000, 30000)); // counted $500 with a $300 float = $200 of takings
+  assert.equal(exact.status, 'ok');
+  assert.deepEqual(exact.flags, []);
+  assert.equal(exact.lines.find((l) => l.tender === 'cash').countedCents, 20000);
+
+  const short = report(pay('Cash', 20000, 49000, 30000));
+  assert.equal(short.status, 'variance');
+  assert.equal(short.varianceCents, -1000);
+
+  const noFloat = report(pay('Cash', 20000, 50000, null));
+  assert.equal(noFloat.status, 'check');
+  assert.match(noFloat.flags.join('|'), /Cash float unknown/);
+
+  const takenOut = report(pay('Cash', 20000, 48000, 30000, 2000));
+  assert.equal(takenOut.status, 'check');
+  assert.match(takenOut.flags.join('|'), /taken out/);
+});
+
+test('the counted cash that must reach the bank is the count without the float', () => {
+  const feeds2 = [feed('2026-11-28', [close('1', '2026-11-28T22:10:58+10:30', [pay('Cash', 20000, 50000, 30000)])])];
+  const r = nightlyReport({ feeds: feeds2, dates: ['2026-11-28'], today: '2026-11-30', bank: [{ id: 'c1', date: '2026-11-28', tender: 'cash', amountCents: 20000 }], rules: { cash: { settleDays: 7 } } });
+  assert.deepEqual([r.nights[0].status, r.nights[0].bank, r.nights[0].proven], ['ok', 'matched', true]);
 });

@@ -34,7 +34,9 @@ First real read (29 Nov 2026, Saturday 28 Nov's close, both stores, through Kitc
 - Payment method names at both stores: `App Payments`, `Cash`, `DoorDash`, `Loke`, `Tyro`. No Uber or Menulog.
 - Every method comes back counted. Only Cash was counted differently from the till; the others equal the till figure
   (they look auto-filled), so for those the bank is the real proof.
-- Not known yet: what "App Payments" is and where it pays out, and whether the counted cash includes the float.
+- Zaynn (29 Nov 2026): "App Payments" is Loke, paid into the income accounts, so it shares the `loke` tender. The cash
+  count at close includes the float, and the float is entered at close as "money in". So `nightlyReport` takes the cash
+  `moneyInCents` off the cash count. A night with cash but no "money in", or with money taken out, is `check`.
 
 ## How Books uses it
 `node scripts/pull-closes.mjs` (each morning): `pullCloses` reads each store and day from Kitchen and keeps the answers

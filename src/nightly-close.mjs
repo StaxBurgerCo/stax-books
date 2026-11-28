@@ -86,12 +86,16 @@ export async function pullCloses({ sites, from, to, today, fetchFeed, store }) {
  * @param {object} [input.toleranceCents]  allowed count variance per tender (default 0: to the cent)
  * @param {string[]} [input.uncounted]  tenders nobody can count at the till (delivery apps, online):
  *                                      not counting them is not a fault, the bank alone proves them
+ * Cash float: the stores count the float with the cash, and enter the float at close as "money in"
+ * (Zaynn, 29 Nov 2026). So the cash "money in" is taken off the cash count before the count is compared
+ * with the till or the bank. A night whose cash has no "money in" figure, or has money taken out, is
+ * flagged `check` and never proven.
  * @returns {{ nights: Array, provenDays: number, varianceCents: number, allProven: boolean }}
  *   night: { date, status, lines, varianceCents, flags: string[], bank, proven }
  *   status: 'ok' | 'variance' | 'not-closed' | 'not-read' | 'check'
  *   bank:   'matched' | 'waiting' | 'out' | 'missing' | 'unexplained' | null (no bank figures given)
  */
-export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, toleranceCents = {}, tenders, uncounted = ['uber', 'doordash', 'menulog', 'online', 'loke', 'app-payments'], cutoverHour = 5 }) {
+export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, toleranceCents = {}, tenders, uncounted = ['uber', 'doordash', 'menulog', 'online', 'loke'], cutoverHour = 5 }) {
   const site = feeds[0]?.site ?? null;
   const readDates = new Set(feeds.map((f) => f.date));
   const assigned = assignCloses(feeds, { cutoverHour });
@@ -102,6 +106,9 @@ export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, to
     const closes = assigned.get(date) ?? [];
     const rows = closeToRows({ schema: 'stax-books-close', version: 1, site, date, closed: closes.length > 0, reconciliations: closes }, { tenders });
     perDay.set(date, { rows, closes });
+    // The cash count includes the float, entered as "money in": take it off so the count is takings only.
+    const cash = rows.adjustments.cash;
+    if (cash?.moneyInCents != null) rows.counted = rows.counted.map((c) => (c.tender === 'cash' ? { ...c, countedCents: c.countedCents - cash.moneyInCents } : c));
     pos.push(...rows.pos);
     counted.push(...rows.counted);
     // What should reach the bank is what was counted; where nothing can be counted, what the till recorded.
@@ -120,12 +127,16 @@ export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, to
     if (rows.unmapped.length) flags.push(`Payment types Books does not know yet: ${rows.unmapped.join(', ')}`);
     if (rows.mixedLevels) flags.push('Closes at more than one level (store, till or person) may count the same money twice');
     if (closes.some((c) => c.filedUnder !== night.date)) flags.push('Closed after midnight');
+    const cashAdj = rows.adjustments.cash;
+    const cashCounted = lines.some((l) => l.tender === 'cash' && l.countedCents !== null);
+    if (cashCounted && cashAdj?.moneyInCents == null) flags.push('Cash float unknown: no "money in" was entered at close');
+    if (cashCounted && cashAdj?.moneyOutCents) flags.push('Money was taken out of the till: check the cash by hand');
     const missed = lines.filter((l) => l.status === 'not-counted').map((l) => l.tender);
     if (missed.length) flags.push(`Not counted: ${missed.join(', ')}`);
 
     let status;
     if (closes.length === 0) status = readDates.has(night.date) ? 'not-closed' : 'not-read';
-    else if (rows.mixedLevels || rows.unmapped.length) status = 'check';
+    else if (rows.mixedLevels || rows.unmapped.length || flags.some((f) => f.startsWith('Cash float unknown') || f.startsWith('Money was taken out'))) status = 'check';
     else status = lines.every((l) => l.status === 'ok' || l.status === 'bank-only') ? 'ok' : 'variance';
 
     const bankState = takings ? (takings.days[night.date] ?? (closes.length ? 'matched' : null)) : null;
