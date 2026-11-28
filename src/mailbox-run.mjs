@@ -4,7 +4,7 @@
 // It reads the mailboxes with GET only. The one thing it can send is a supplier query, and only when Books is live.
 
 import { DatabaseSync } from 'node:sqlite';
-import { readInbox, rememberPrices } from './mailbox-invoices.mjs';
+import { readInbox, rememberPrices, subjectSaysStatement } from './mailbox-invoices.mjs';
 import { supplierQuery, sendSupplierQuery } from './mailbox-send.mjs';
 
 const FIRST_LOOK_BACK_DAYS = 14;
@@ -76,6 +76,18 @@ export function openInvoiceStore(path = ':memory:') {
       }
       return n;
     },
+    /** Statements were skipped unread until Books could read them (29 Nov 2026). Forget those, so they are read and compared. */
+    forgetSkippedStatements() {
+      const rows = db.prepare("SELECT id, body FROM invoice_results WHERE kind = 'not-an-invoice'").all();
+      const drop = db.prepare('DELETE FROM invoice_results WHERE id = ?'), unsee = db.prepare('DELETE FROM mail_seen WHERE key = ?');
+      let n = 0;
+      for (const row of rows) {
+        const r = JSON.parse(row.body);
+        if (!r.notRead || !subjectSaysStatement(r.message?.subject)) continue;
+        drop.run(row.id); if (r.message?.mailbox && r.message?.id) unsee.run(`${r.message.mailbox}|${r.message.id}`); n += 1;
+      }
+      return n;
+    },
     recordRun(summary, at = new Date().toISOString()) { addRun.run(at, JSON.stringify(summary)); },
     lastRun() { const r = lastRun.get(); return r ? { at: r.at, ...JSON.parse(r.summary) } : null; },
   };
@@ -105,7 +117,7 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
         store.recordRun(summary, new Date(now()).toISOString());
         return summary;
       }
-      const forgotten = store.forgetRejectedReads?.() ?? 0;
+      const forgotten = (store.forgetRejectedReads?.() ?? 0) + (store.forgetSkippedStatements?.() ?? 0);
       const { knownInvoices, usedOrderIds, lastPrices } = store.known();
       const since = new Date((forgotten ? 0 : Date.parse(store.lastRun()?.readFrom ?? '')) || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
       const started = new Date(now()).toISOString();

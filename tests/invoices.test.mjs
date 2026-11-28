@@ -5,12 +5,15 @@ import { createMailbox, memoryTokens, checkScopes, attachmentKind, storeMailboxe
 import { cleanRead, createInvoiceReader, SCHEMA, ReaderError } from '../src/invoice-reader.mjs';
 import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, prepareInvoice, catalogueFor, kilosPerUnit } from '../src/invoice-reader-match.mjs';
 import { fromWorkforce } from '../src/invoice-reader-workforce.mjs';
-import { checkReading, processMessage, readInbox, memorySeen, rememberPrices, subjectSaysNotAnInvoice } from '../src/mailbox-invoices.mjs';
+import { checkReading, checkStatement, processMessage, readInbox, memorySeen, rememberPrices, subjectSaysNotAnInvoice, subjectSaysStatement } from '../src/mailbox-invoices.mjs';
+import { STATEMENT_SCHEMA, cleanStatement, reconcileStatement } from '../src/invoice-reader-statement.mjs';
 import { openAudit } from '../src/audit.mjs';
 import { fetchWorkforceFeed, feedToBooks, workforceBooksLoader } from '../src/workforce-feed.mjs';
 import { openInvoiceStore, createInvoiceRun } from '../src/mailbox-run.mjs';
 import { checkInvoice as checkBill } from '../src/invoice-checks.mjs';
 import { supplierQuery, sendSupplierQuery, memorySent } from '../src/mailbox-send.mjs';
+import { lookUp, isBillingService } from '../src/invoice-reader-register.mjs';
+import { decide, ACTIONS } from '../src/invoice-reader-decide.mjs';
 
 // ---- sample books: a Workforce workspace state and Books' confirmed payee list ----
 const workforce = () => ({
@@ -331,6 +334,168 @@ test('other documents: statements are not entered, credit notes and unknown send
   assert.equal(stranger.forOwner, true);
 });
 
+// ---- the register and the decision ----
+// Made-up register entries: a pest controller with no order ever, and a drinks company ordered in its own portal.
+const register = [
+  { key: 'sample-pest', name: 'Sample Pest Control', abn: '99888777666', kind: 'service', what: 'pest control', names: ['sample pest'] },
+  { key: 'sample-linen', name: 'Sample Linen', abn: null, kind: 'service', what: 'linen', names: ['sample linen'] },
+  { key: 'sample-cola', name: 'Sample Cola Partners', abn: '12121212121', kind: 'stock', what: 'drinks', names: ['sample cola'], orderedOutsideWorkforce: true },
+];
+const pestRaw = (over = {}) => greensRaw({ supplier_name: 'Sample Pest Control Pty Ltd', supplier_abn: '99 888 777 666', invoice_number: 'PC-77', customer_account: '',
+  lines: [{ code: '', description: 'Monthly pest service', quantity: '1', unit: 'EA', unit_price: '150.00', line_total: '150.00' }], subtotal: '150.00', gst: '15.00', total: '165.00', bank: null, ...over });
+const choose = (r, more = {}) => decide(r, { register, knownInvoices: [], limits: {}, ...more });
+
+test('register: the printed ABN decides who it is, a name only counts when no ABN says otherwise', () => {
+  assert.deepEqual([lookUp({ abn: '99 888 777 666', name: 'Anything At All' }, register).entry.key, lookUp({ abn: '99 888 777 666' }, register).by], ['sample-pest', 'abn']);
+  assert.equal(lookUp({ name: 'SAMPLE LINEN SERVICES PTY LTD' }, register).by, 'name');
+  // A look-alike name printed with somebody else's ABN is not the business in the register.
+  assert.equal(lookUp({ abn: '10101010101', name: 'Sample Pest Control' }, register), null);
+  assert.equal(lookUp({ abn: '10101010101', name: 'Sample Linen' }, register).entry.key, 'sample-linen');
+  assert.equal(lookUp({ name: 'Nobody We Know' }, register), null);
+  assert.equal(isBillingService('messaging-service@post.xero.com'), true);
+  assert.equal(isBillingService('accounts@samplegreens.example'), false);
+  assert.equal(isBillingService('accounts@notpost.xero.com.example'), false);
+});
+
+test('decision: every result ends in exactly one action with its reason', async () => {
+  const good = choose(run(greensRaw()));
+  assert.deepEqual([good.action, good.ready, good.amountCents], ['enter-bill', true, 29600]);
+  // The supplier billed more than was ordered: Books writes to them, nobody else is needed.
+  const over = choose(run(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '8', unit: 'CTN', unit_price: '32.00', line_total: '256.00' }, greensRaw().lines[1]], subtotal: '360.00', total: '360.00' })));
+  assert.equal(over.action, 'query-supplier');
+  assert.ok(over.reasons.includes('quantity'));
+  assert.equal(choose(run(greensRaw({ document_type: 'statement' }))).action, 'reconcile-statement');
+  assert.equal(choose(run(greensRaw({ document_type: 'statement' }))).ready, false);
+  assert.equal(choose(run(greensRaw({ document_type: 'other' }))).action, 'file');
+  const stranger = choose(run(greensRaw({ supplier_name: 'Totally New Foods', supplier_abn: '10101010101' }), email({ from: 'bill@newfoods.example' })));
+  assert.equal(stranger.action, 'ask-owner');
+  assert.match(stranger.why, /does not know/);
+  const unreadable = choose({ kind: 'unreadable', summary: 'The scan is too faint.', message: email(), forOwner: true });
+  assert.equal(unreadable.action, 'ask-owner');
+  const skipped = await processMessage({ message: email({ subject: 'Sales Order Confirmation : SO1' }), files: [{ name: 's.pdf', type: 'application/pdf', data: 'JVBERi0=' }], reader: { enabled: true, read: async () => { throw new Error('must not be read'); } }, books: books() });
+  assert.equal(skipped[0].decision.action, 'file');
+  for (const r of [good, over, stranger, unreadable]) { assert.ok(ACTIONS.includes(r.action)); assert.ok(r.why.length > 10); }
+});
+
+test('decision: changed bank details outrank everything and go to the owner as urgent', () => {
+  const r = choose(run(greensRaw({ bank: { bsb: '484-799', account_number: '55556666', account_name: 'Sample Greens' } })));
+  assert.deepEqual([r.action, r.urgent], ['ask-owner', true]);
+  assert.equal(JSON.stringify(r).includes('55556666'), false);
+  // Even from a known service supplier that would otherwise go straight in.
+  const pest = choose(run(pestRaw({ mentions_bank_change: true }), email({ from: 'accounts@samplepest.example', text: 'We have changed bank accounts.' })));
+  assert.deepEqual([pest.action, pest.urgent], ['ask-owner', true]);
+});
+
+test('decision: a known service supplier needs no order, but is not payable until it is on the confirmed payee list', () => {
+  const r = choose(run(pestRaw(), email({ from: 'messaging-service@post.xero.com', fromName: 'Sample Pest Control' })));
+  assert.equal(r.action, 'enter-service-bill');
+  assert.equal(r.ready, false);
+  assert.match(r.waitingOn, /payee list/);
+  assert.deepEqual([r.supplier.key, r.supplier.knownBy, r.amountCents], ['sample-pest', 'abn', 16500]);
+  // The same name with a different ABN is a stranger, not the pest controller.
+  assert.equal(choose(run(pestRaw({ supplier_abn: '10101010101' }), email({ from: 'bill@elsewhere.example' }))).action, 'ask-owner');
+  // Over the cap for bills with no order: ask first.
+  assert.equal(choose(run(pestRaw(), email({ from: 'messaging-service@post.xero.com' })), { limits: { serviceBillCents: 10000 } }).action, 'ask-owner');
+  // An invoice that does not add up is not waved through because no order is expected.
+  const wrong = choose(run(pestRaw({ total: '175.00' }), email({ from: 'messaging-service@post.xero.com' })));
+  assert.notEqual(wrong.action, 'enter-service-bill');
+});
+
+test('decision: a credit note comes off the invoice it names, or is asked back when that invoice is already paid', () => {
+  const credit = run(greensRaw({ document_type: 'credit_note', invoice_number: 'CN-9', order_reference: 'Credit for invoice SG-1001', total: '-32.00' }));
+  const open = choose(credit, { knownInvoices: [{ supplierId: 'greens', number: 'SG-1001', totalCents: 29600 }] });
+  assert.deepEqual([open.action, open.against, open.refund, open.amountCents], ['apply-credit', 'SG-1001', false, 3200]);
+  const paid = choose(credit, { knownInvoices: [{ supplierId: 'greens', number: 'SG-1001', totalCents: 29600, paid: true }] });
+  assert.deepEqual([paid.against, paid.refund], ['SG-1001', true]);
+  // Another supplier's invoice with the same number is not the one being credited.
+  assert.equal(choose(credit, { knownInvoices: [{ supplierId: 'packs', number: 'SG-1001', totalCents: 1 }] }).against, null);
+  const unknown = choose(run(greensRaw({ document_type: 'credit_note', supplier_name: 'Totally New Foods', supplier_abn: '10101010101' }), email({ from: 'bill@newfoods.example' })));
+  assert.equal(unknown.action, 'ask-owner');
+});
+
+// ---- statements ----
+const statementRaw = (over = {}) => ({ document_type: 'statement', confidence: 'clear', supplier_name: 'Sample Greens Pty Ltd', supplier_abn: '11 222 333 444', statement_date: '2026-11-30', customer_account: 'STAXP',
+  entries: [
+    { kind: 'invoice', date: '2026-10-02', reference: 'SG-0800', amount: '120.00' },
+    { kind: 'invoice', date: '2026-11-24', reference: 'INV SG-1001', amount: '296.00' },
+    { kind: 'invoice', date: '2026-11-26', reference: 'SG-1002', amount: '88.00' },
+    { kind: 'payment', date: '2026-11-10', reference: 'EFT', amount: '(120.00)' },
+  ], total_owing: '384.00', mentions_bank_change: false, problems: '', ...over });
+const heldGreens = (more = {}) => [{ supplierId: 'greens', number: 'SG-1001', date: '2026-11-24', totalCents: 29600, ...more }];
+
+test('statement: the schema has no "string or null" fields and nothing optional, and blanks are never guessed', () => {
+  const walk = (node) => { if (!node || typeof node !== 'object') return; assert.equal(Array.isArray(node.type), false); if (node.type === 'object') { assert.equal(node.additionalProperties, false); assert.deepEqual([...node.required].sort(), Object.keys(node.properties).sort()); } for (const v of Object.values(node)) walk(v); };
+  walk(STATEMENT_SCHEMA);
+  const clean = cleanStatement(statementRaw());
+  assert.deepEqual([clean.readable, clean.owingCents, clean.entries[3].amountCents], [true, 38400, -12000]);
+  assert.equal(cleanStatement(statementRaw({ entries: [{ kind: 'invoice', date: '2026-11-24', reference: 'SG-1001', amount: '' }] })).readable, false);
+});
+
+test('statement: compared with the invoices Books holds, an invoice never received is raised with the supplier', () => {
+  const rec = reconcileStatement(cleanStatement(statementRaw()), heldGreens());
+  // SG-0800 is from before Books started reading this supplier, so it is not judged. SG-1002 should have arrived.
+  assert.deepEqual([rec.matched, rec.before, rec.missing.map((m) => m.reference), rec.agrees], [1, 1, ['SG-1002'], false]);
+  const r = checkStatement({ statement: cleanStatement(statementRaw()), message: email({ subject: 'Statement' }), file, books: books({ knownInvoices: heldGreens() }) });
+  assert.deepEqual([r.kind, r.bill, r.forOwner], ['statement', null, false]);
+  const decision = choose(r);
+  assert.deepEqual([decision.action, decision.reasons], ['query-supplier', ['statement-missing-invoice']]);
+  const { email: draft } = supplierQuery(r, books().suppliers.greens);
+  assert.deepEqual(draft.to, ['orders@samplegreens.example']);
+  assert.match(draft.body, /SG-1002.*not received/);
+  // The same findings next month give the same key, so it is asked once.
+  assert.equal(supplierQuery({ ...r, statement: { date: '2026-12-31' } }, books().suppliers.greens).email.key, draft.key);
+});
+
+test('statement: agreeing is settled, a different amount is queried, paid-but-listed and strangers go to the owner', () => {
+  const at = (statement, held) => { const r = checkStatement({ statement: cleanStatement(statement), message: email({ subject: 'Statement' }), file, books: books({ knownInvoices: held }) }); return { r, decision: choose(r) }; };
+  const two = statementRaw({ entries: statementRaw().entries.slice(0, 2) });
+  const agrees = at(two, heldGreens());
+  assert.deepEqual([agrees.decision.action, agrees.decision.ready, agrees.r.forOwner], ['reconcile-statement', true, false]);
+  assert.equal(supplierQuery(agrees.r, books().suppliers.greens).email, null);
+  assert.equal(at(two, heldGreens({ totalCents: 29000 })).decision.action, 'query-supplier');
+  const paid = at(two, heldGreens({ paid: true }));
+  assert.deepEqual([paid.decision.action, paid.r.forOwner], ['ask-owner', true]);
+  assert.equal(supplierQuery(paid.r, books().suppliers.greens).email, null);
+  const nothingHeld = at(two, []);
+  assert.deepEqual([nothingHeld.decision.action, nothingHeld.decision.ready], ['reconcile-statement', false]);
+  const stranger = checkStatement({ statement: cleanStatement(statementRaw({ supplier_name: 'Totally New Foods', supplier_abn: '10101010101' })), message: email({ from: 'bill@newfoods.example' }), file, books: books() });
+  assert.deepEqual([stranger.supplier, stranger.forOwner, choose(stranger).ready], [null, true, false]);
+  // Words about new bank details on a statement go to the owner and are never raised with the sender.
+  const notice = at(statementRaw({ mentions_bank_change: true }), heldGreens());
+  assert.deepEqual([notice.decision.action, notice.decision.urgent], ['ask-owner', true]);
+  assert.equal(supplierQuery(notice.r, books().suppliers.greens).email, null);
+});
+
+test('statement: read with the short statement reading, and a document of the other kind is read again the right way', async () => {
+  const calls = [];
+  const reader = { enabled: true,
+    ask: async ({ schema }) => { calls.push(schema === STATEMENT_SCHEMA ? 'statement' : 'other'); return { raw: statementRaw(), usage: { inputTokens: 1, outputTokens: 1, model: 'm' } }; },
+    read: async () => { calls.push('invoice'); return cleanRead(greensRaw({ document_type: 'statement' })); } };
+  const pdf = { name: 's.pdf', type: 'application/pdf', data: 'JVBERi0=' };
+  assert.equal(subjectSaysStatement('Statement from Sample Greens'), true);
+  assert.equal(subjectSaysStatement('Your Invoice or Statement is here'), false);
+  const bySubject = await processMessage({ message: email({ subject: 'Statement from Sample Greens' }), files: [pdf], reader, books: books({ knownInvoices: heldGreens() }) });
+  assert.deepEqual([calls.splice(0), bySubject[0].kind, bySubject[0].decision.action], [['statement'], 'statement', 'query-supplier']);
+  // The subject said nothing, the invoice reading found a statement: read again as one.
+  const found = await processMessage({ message: email({ subject: 'From Sample Greens' }), files: [pdf], reader, books: books({ knownInvoices: heldGreens() }) });
+  assert.deepEqual([calls.splice(0), found[0].kind], [['invoice', 'statement'], 'statement']);
+  // The subject said statement, the document is an invoice: read again as an invoice so no bill is missed.
+  const invoiceReader = { enabled: true, ask: async () => ({ raw: statementRaw({ document_type: 'invoice', entries: [] }), usage: null }), read: async () => { calls.push('invoice'); return cleanRead(greensRaw()); } };
+  const really = await processMessage({ message: email({ subject: 'Statement' }), files: [pdf], reader: invoiceReader, books: books() });
+  assert.deepEqual([calls.splice(0), really[0].kind, really[0].bill.status], [['invoice'], 'invoice', 'ready']);
+});
+
+test('scheduled run: statements that were skipped before statement reading existed are read again', () => {
+  const store = openInvoiceStore();
+  const message = (id, subject) => ({ id, mailbox: 'prospect.accounts@stax.example', store: 'prospect', from: 'a@x.example', subject });
+  for (const id of ['<a@x.example>', '<b@x.example>']) store.seen.add(`prospect.accounts@stax.example|${id}`);
+  store.save({ kind: 'not-an-invoice', notRead: true, message: message('<a@x.example>', 'Statement for October'), summary: 'x' });
+  store.save({ kind: 'not-an-invoice', notRead: true, message: message('<b@x.example>', 'Delivery notification'), summary: 'x' });
+  assert.equal(store.forgetSkippedStatements(), 1);
+  assert.deepEqual([store.seen.has('prospect.accounts@stax.example|<a@x.example>'), store.seen.has('prospect.accounts@stax.example|<b@x.example>'), store.list().length], [false, true, 1]);
+  assert.equal(store.forgetSkippedStatements(), 0);
+});
+
 test('reader: the schema stays inside what the API will compile (no "string or null" fields, nothing optional)', () => {
   let unions = 0, optional = 0;
   const walk = (node) => {
@@ -382,10 +547,10 @@ test('saving credits: an email whose subject says it is not an invoice is not se
   let reads = 0;
   const reader = { enabled: true, read: async () => { reads += 1; return cleanRead(greensRaw()); } };
   const file = { name: 's.pdf', type: 'application/pdf', data: 'JVBERi0=' };
-  const skipped = await processMessage({ message: email({ subject: 'Statement from Sample Greens' }), files: [file], reader, books: books() });
+  const skipped = await processMessage({ message: email({ subject: 'Sample Greens - Delivery notification' }), files: [file], reader, books: books() });
   assert.deepEqual([reads, skipped[0].kind, skipped[0].notRead], [0, 'not-an-invoice', true]);
   // A bank notice in the email text is still caught without reading the attachment.
-  const notice = await processMessage({ message: email({ subject: 'Statement', text: 'Our bank details have changed.' }), files: [file], reader, books: books() });
+  const notice = await processMessage({ message: email({ subject: 'Order confirmation', text: 'Our bank details have changed.' }), files: [file], reader, books: books() });
   assert.deepEqual([reads, notice.map((r) => r.kind)], [0, ['not-an-invoice', 'bank-notice']]);
   await processMessage({ message: email({ subject: 'Invoice SG-1001' }), files: [file], reader, books: books() });
   assert.equal(reads, 1);
@@ -745,9 +910,9 @@ test('inbox: a mailbox with more emails than one run lists is carried on from wh
 });
 
 test('scheduled run: when a mailbox was not finished, the next run starts where it stopped', async () => {
-  const ids = Array.from({ length: 1001 }, (_, n) => ({ id: `m${n}`, receivedAt: new Date(Date.parse('2030-02-25T00:00:00Z') + n * 60000).toISOString().replace('.000Z', 'Z'), subject: 'Statement' }));
+  const ids = Array.from({ length: 1001 }, (_, n) => ({ id: `m${n}`, receivedAt: new Date(Date.parse('2030-02-25T00:00:00Z') + n * 60000).toISOString().replace('.000Z', 'Z'), subject: 'Price list' }));
   const store = openInvoiceStore();
-  const reader = { enabled: true, read: async () => { throw new Error('a statement is never read'); } };
+  const reader = { enabled: true, read: async () => { throw new Error('a price list is never read'); } };
   const run = createInvoiceRun({ mailboxes: [auditBox(ids)], reader, loadInvoiceBooks: async () => books(), store, audit: openAudit(), settings: { mode: 'test', paused: false, pausedStores: [] }, now: () => Date.parse('2030-03-04T00:00:00Z') });
   const out = await run.runOnce();
   assert.equal(out.read, 1000);
@@ -755,15 +920,15 @@ test('scheduled run: when a mailbox was not finished, the next run starts where 
   assert.equal((await run.runOnce()).read, 1);
 });
 
-test('inbox: an attachment named as an invoice is read even when the subject says statement', async () => {
+test('inbox: an attachment named as an invoice is read even when the subject says it is not an invoice', async () => {
   let reads = 0;
   const reader = { read: async () => { reads += 1; return cleanRead(greensRaw()); } };
   const file = (name) => [{ name, type: 'application/pdf', data: 'AAAA' }];
-  const skipped = await processMessage({ message: email({ subject: 'Statement for November' }), files: file('statement.pdf'), reader, books: books() });
+  const skipped = await processMessage({ message: email({ subject: 'Order confirmation 5521' }), files: file('order-5521.pdf'), reader, books: books() });
   assert.equal(skipped[0].notRead, true);
-  const read = await processMessage({ message: email({ subject: 'Statement for November' }), files: file('INV-1001.pdf'), reader, books: books() });
+  const read = await processMessage({ message: email({ subject: 'Order confirmation 5521' }), files: file('INV-1001.pdf'), reader, books: books() });
   assert.equal(read[0].kind, 'invoice');
-  assert.equal((await processMessage({ message: email({ subject: 'Order confirmation' }), files: file('Tax Invoice.pdf'), reader, books: books() }))[0].kind, 'invoice');
+  assert.equal((await processMessage({ message: email({ subject: 'Delivery notification' }), files: file('Tax Invoice.pdf'), reader, books: books() }))[0].kind, 'invoice');
   assert.equal(reads, 2);
 });
 
