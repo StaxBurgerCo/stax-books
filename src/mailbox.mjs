@@ -1,7 +1,9 @@
 // Reads a store's accounts mailbox through Microsoft Graph. There is one mailbox per store (Prospect and Golden
 // Grove), so the mailbox an invoice arrived in says which store it is for. Read-only by construction:
 // - the only Graph request this file can make is a GET (there is no code path for another method);
-// - it asks Microsoft for Mail.Read only, and refuses a sign-in that came back able to send or change mail;
+// - it asks Microsoft for Mail.Read only, and refuses a sign-in that came back able to send or change mail.
+//   When Zaynn turns supplier emails on (allowSend), the sign-in also asks for Mail.Send, which is used only by
+//   mailbox-send.mjs, behind the write guard. A sign-in that can change or delete mail is always refused;
 // - it never marks a message read, moves it or deletes it. What has been handled is remembered on our side.
 // The one POST in this file goes to Microsoft's sign-in service, to get or renew the read token.
 // Two ways to connect: the web sign-in (signInUrl / completeSignIn, the same pattern as Workforce's Outlook link)
@@ -16,6 +18,9 @@ export const SHARED_MAILBOX_SCOPES = [...MAILBOX_SCOPES, 'https://graph.microsof
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const LOGIN = 'https://login.microsoftonline.com';
 const WRITE_SCOPE = /^(Mail\.(Send|ReadWrite)|MailboxSettings\.ReadWrite|Files\.ReadWrite|Directory\.ReadWrite)/i;
+const SEND_SCOPE = /^Mail\.Send(\.Shared)?$/i;
+export const SEND_SCOPES = ['https://graph.microsoft.com/Mail.Send'];
+export const SHARED_SEND_SCOPES = ['https://graph.microsoft.com/Mail.Send.Shared'];
 const READABLE = { 'application/pdf': 'pdf', 'image/jpeg': 'image', 'image/png': 'image', 'image/webp': 'image' };
 const BY_EXTENSION = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 export const MAX_ATTACHMENT_BYTES = 20_000_000;
@@ -27,10 +32,10 @@ export class MailboxError extends Error {
 const shortScopes = (scope) => String(scope ?? '').split(/\s+/).filter(Boolean).map((s) => s.split('/').at(-1));
 
 /** A token is only accepted when it can read mail and cannot send or change anything. */
-export function checkScopes(scope) {
+export function checkScopes(scope, { allowSend = false } = {}) {
   const scopes = shortScopes(scope);
-  const write = scopes.filter((s) => WRITE_SCOPE.test(s));
-  if (write.length) throw new MailboxError('too-much-access', `Microsoft granted more than read access (${write.join(', ')}). Books only accepts a read-only sign-in.`);
+  const write = scopes.filter((s) => WRITE_SCOPE.test(s) && !(allowSend && SEND_SCOPE.test(s)));
+  if (write.length) throw new MailboxError('too-much-access', `Microsoft granted more than read access (${write.join(', ')}). Books only accepts a sign-in that reads${allowSend ? ' and sends' : ', a read-only sign-in'}.`);
   if (!scopes.some((s) => /^Mail\.Read(\.Shared)?$/i.test(s))) throw new MailboxError('no-read-access', 'Microsoft did not grant permission to read mail.');
   return scopes;
 }
@@ -52,10 +57,11 @@ export function attachmentKind(attachment) {
  *   mailbox  the address to read
  *   store    the store this mailbox belongs to: 'prospect' or 'grove'
  *   shared   true when the mailbox is a shared one opened through another sign-in
+ *   allowSend  true once supplier emails are wanted: the sign-in then also asks for Mail.Send (see mailbox-send.mjs)
  */
-export function createMailbox({ config, tokens, fetcher = fetch, mailbox, store = null, shared = false, now = () => Date.now() }) {
+export function createMailbox({ config, tokens, fetcher = fetch, mailbox, store = null, shared = false, allowSend = false, now = () => Date.now() }) {
   if (!config?.tenantId || !config?.clientId || !mailbox) throw new MailboxError('not-set-up', 'The accounts mailbox is not connected yet.');
-  const scopes = (shared ? SHARED_MAILBOX_SCOPES : MAILBOX_SCOPES).join(' ');
+  const scopes = [...(shared ? SHARED_MAILBOX_SCOPES : MAILBOX_SCOPES), ...(allowSend ? (shared ? SHARED_SEND_SCOPES : SEND_SCOPES) : [])].join(' ');
   const root = shared ? `${GRAPH}/users/${encodeURIComponent(mailbox)}` : `${GRAPH}/me`;
 
   async function signInService(path, params, { secret = true } = {}) {
@@ -71,7 +77,7 @@ export function createMailbox({ config, tokens, fetcher = fetch, mailbox, store 
   }
 
   function keep(data, previous) {
-    checkScopes(data.scope ?? previous?.scope);
+    checkScopes(data.scope ?? previous?.scope, { allowSend });
     const saved = { accessToken: data.access_token, refreshToken: data.refresh_token ?? previous?.refreshToken, scope: data.scope ?? previous?.scope,
       expires: now() + Number(data.expires_in ?? 0) * 1000, connectedAt: previous?.connectedAt ?? new Date(now()).toISOString(), account: previous?.account ?? null };
     if (!saved.accessToken || !saved.refreshToken) throw new MailboxError('sign-in-failed', 'Microsoft did not return a usable sign-in.');
@@ -121,9 +127,16 @@ export function createMailbox({ config, tokens, fetcher = fetch, mailbox, store 
   return {
     mailbox,
     store,
+    /** For mailbox-send.mjs only: where to post a message and the token to do it with. Throws unless sending was allowed and granted. */
+    async sendAccess() {
+      if (!allowSend) throw new MailboxError('send-off', 'Sending is not switched on for this mailbox.');
+      const token = await access();
+      if (!shortScopes(tokens.load()?.scope).some((s) => SEND_SCOPE.test(s))) throw new MailboxError('no-send-access', 'Microsoft has not granted permission to send from this mailbox. Connect it again.');
+      return { url: `${root}/sendMail`, token };
+    },
     status() {
       const saved = tokens.load();
-      return { connected: Boolean(saved?.refreshToken), account: saved?.account ?? null, connectedAt: saved?.connectedAt ?? null, readOnly: true };
+      return { connected: Boolean(saved?.refreshToken), account: saved?.account ?? null, connectedAt: saved?.connectedAt ?? null, readOnly: !allowSend };
     },
 
     /** Step 1 of connecting: returns the short code Zaynn types at microsoft.com/devicelogin. */
