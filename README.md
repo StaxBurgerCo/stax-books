@@ -11,6 +11,11 @@ The standalone bookkeeping agent for Stax Burger Co. Plan: https://claude.ai/art
 | `src/payment-run.mjs` | Chooses the week's payments per store within the caps and the cash floor. |
 | `src/payrun-checks.mjs` | Compares a Xero draft pay run with Workforce, to the cent. |
 | `src/business-days.mjs` | Counts the Payday Super deadline (7 business days after pay day). |
+| `src/takings.mjs` | Matches till sales to the money that reached the bank, per day and way of paying. |
+| `src/performance.mjs` | The true weekly result per store. A week that is not fully closed shows no profit and says why. |
+| `src/snapshot.mjs` | Works out everything the dashboard shows by running the checks over a set of books. |
+| `src/server.mjs` | The Books service: serves the dashboard and its numbers. `npm start`, then open http://localhost:8787 |
+| `fixtures/sample.mjs` | Made-up books for two stores, for tests and for running the dashboard before real links exist. |
 | `src/guard.mjs` | The one gate for every outside write: mode, off switch, right Xero organisation. |
 | `src/audit.mjs` | The log that cannot be edited, with secrets hidden. |
 

@@ -2,7 +2,7 @@
 // The checker trusts only the order, the catalogue and the confirmed payee list.
 // It never trusts what an invoice says about itself (bank details, "urgent" notes).
 
-import { assertCents } from './money.mjs';
+import { assertCents, formatCents } from './money.mjs';
 import { normaliseBsb } from './aba.mjs';
 
 /** Who an issue goes to. */
@@ -114,18 +114,18 @@ export function checkInvoice(invoice, context) {
       if (line.unitCents == null) continue;
       if (!agreed) {
         // The catalogue has no price (or a zero price) for this item, so there is nothing to compare.
-        notes.push({ code: 'price-unknown', sku: line.sku, unitCents: line.unitCents, message: `"${name}" has no agreed price in the catalogue. Billed ${line.unitCents} cents each.` });
+        notes.push({ code: 'price-unknown', sku: line.sku, unitCents: line.unitCents, message: `${name} has no agreed price in the catalogue. Billed ${formatCents(line.unitCents)} each.` });
       } else if (line.unitCents - agreed > tolerance) {
         const over = Math.round((line.unitCents - agreed) * line.qty);
         issues.push(issue('price', TO_SUPPLIER,
-          `"${name}": billed ${line.unitCents} cents each, agreed price is ${agreed} cents.`,
+          `${name}: billed ${formatCents(line.unitCents)} each, agreed price is ${formatCents(agreed)}.`,
           { sku: line.sku, cents: over, fromCents: agreed, toCents: line.unitCents, percent: percent(agreed, line.unitCents) }));
         heldCents += over;
       } else if (agreed - line.unitCents > tolerance) {
         // A price drop never holds a bill. It is recorded so the owner hears about it and the catalogue can follow.
         notes.push({ code: 'price-drop', sku: line.sku, fromCents: agreed, toCents: line.unitCents, percent: percent(agreed, line.unitCents),
           savedCents: Math.round((agreed - line.unitCents) * line.qty),
-          message: `"${name}" dropped from ${agreed} to ${line.unitCents} cents each.` });
+          message: `${name} dropped from ${formatCents(agreed)} to ${formatCents(line.unitCents)} each.` });
       }
     }
   }

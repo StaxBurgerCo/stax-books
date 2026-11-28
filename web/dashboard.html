@@ -26,6 +26,7 @@
   main { max-width: 880px; margin: 0 auto; padding: 16px 16px 48px; }
   header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 12px; }
   h1 { font-size: 20px; font-weight: 700; margin: 0; }
+  [hidden] { display: none !important; }
   .sample { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: hsl(var(--warn)); border: 1px solid hsl(var(--warn) / .5); border-radius: 999px; padding: 3px 10px; }
   .spacer { flex: 1; }
   .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: hsl(var(--muted) / .6); border-radius: 10px; padding: 3px; }
@@ -100,7 +101,7 @@
 <main>
   <header>
     <h1>Books</h1>
-    <span class="sample">Sample numbers</span>
+    <span class="sample" id="sample" hidden>Sample numbers</span>
     <span class="spacer"></span>
     <span id="status" class="context"></span>
     <button class="btn small" id="pause"></button>
@@ -110,211 +111,176 @@
 </main>
 
 <script>
-// Sample data only. The real page will load the same shape from the Books service.
-const STORES = { prospect: { name: 'Prospect', colour: 'var(--chart-yellow)' }, grove: { name: 'Golden Grove', colour: 'var(--chart-blue)' } };
-const DATA = {
-  asOf: 'Sat 28 Nov, 10:55 pm',
-  holds: [
-    { store: 'grove', kind: 'Bank details changed', who: 'Nupak', detail: 'Invoice 48213 shows a different BSB and account. Payments to Nupak are frozen until you confirm by phone.', cents: 41860, action: 'Confirm or reject', level: 'crit' },
-    { store: 'prospect', kind: 'Over the per-bill cap', who: 'Timpecha', detail: 'Invoice 77102 is $1,912.40. Your cap is $1,500.', cents: 191240, action: 'Pay or hold', level: 'warn' },
-    { store: 'grove', kind: 'First pay', who: 'New starter, 1 person', detail: 'First pays are always checked by a person. The rest of the pay run is ready.', cents: 31250, action: 'Check payslip', level: 'warn' },
-  ],
-  cash: {
-    prospect: { nowCents: 2841530, floorCents: 1000000, weeks: [28.4, 27.1, 29.6, 26.2, 24.9, 27.8, 30.3, 28.8, 31.5, 33.0, 30.9, 32.4, 34.1] },
-    grove:    { nowCents: 1962075, floorCents: 1000000, weeks: [19.6, 17.9, 18.8, 15.2, 12.6, 11.4, 14.9, 16.3, 18.1, 19.7, 18.4, 20.2, 21.6] },
-  },
-  perf: {
-    // one week per entry, oldest first; the last entry is this week so far (Mon to today)
-    prospect: { salesCents: 2741000, lastSalesCents: 2580000, runningPct: 21.5, profitWeeks: [3.1, 3.6, 2.9, 3.8, 4.1, 3.4, 4.4, 5.4] },
-    grove:    { salesCents: 2290000, lastSalesCents: 2378000, runningPct: 23.0, profitWeeks: [1.9, 2.4, 1.2, 2.0, 2.6, 1.8, 2.1, 2.6] },
-  },
-  tiles: {
-    prospect: { billsDueCents: 684210, billsCount: 9, payRunCents: 1123400, payRunStaff: 16, superDaysLeft: 5, superCents: 131870, heldCents: 191240 },
-    grove:    { billsDueCents: 512980, billsCount: 7, payRunCents: 987050, payRunStaff: 14, superDaysLeft: 5, superCents: 118446, heldCents: 73110 },
-  },
-  week: [
-    { day: 'Mon 30 Nov', what: 'Check both stores are approved for payroll', state: 'next' },
-    { day: 'Tue 1 Dec', what: 'Pay run posts at 9:00 am, STP filed, super raised', state: 'next' },
-    { day: 'Thu 3 Dec', what: 'Supplier payment run, bank file at 8:00 am', state: 'next' },
-    { day: 'Thu 10 Dec', what: 'Super from the 1 Dec pay run must be in the funds', state: 'deadline' },
-  ],
-  prices: [
-    { store: 'both', supplier: 'Timpecha', item: 'Chicken thigh fillet, per kg', fromCents: 920, toCents: 980, pct: 6.5, weekCents: 5400, permanent: true },
-    { store: 'both', supplier: 'Fresco', item: 'Milk buns, tray of 60', fromCents: 3300, toCents: 3450, pct: 4.5, weekCents: 2100, permanent: false },
-    { store: 'both', supplier: 'Nice n\' Fresh', item: 'Iceberg lettuce, each', fromCents: 380, toCents: 320, pct: -15.8, weekCents: -1680, permanent: true },
-    { store: 'both', supplier: 'Nupak', item: 'Burger box, carton of 250', fromCents: 4200, toCents: 4050, pct: -3.6, weekCents: -600, permanent: false },
-  ],
-  invoices: {
-    prospect: { paid: 11, queued: 9, held: 2, reading: 1 },
-    grove:    { paid: 8, queued: 7, held: 2, reading: 0 },
-  },
-  score: {
-    prospect: { food: 31.2, labour: 27.4 },
-    grove:    { food: 33.8, labour: 31.9 },
-    target:   { food: 32, labour: 28 },
-  },
-  activity: [
-    { at: '10:41 pm', store: 'prospect', what: 'Entered Fresco invoice 20931, matched to Friday\'s order', result: 'Queued for Thursday' },
-    { at: '10:41 pm', store: 'grove', what: 'Nupak invoice 48213: bank details differ from the confirmed ones', result: 'Frozen, sent to you' },
-    { at: '6:02 pm', store: 'grove', what: 'Emailed Timpecha about chicken billed at $9.80, agreed $9.20', result: 'Credit of $54.00 requested' },
-    { at: '9:12 am', store: 'prospect', what: 'Bank shows Thursday\'s payment run leaving for the exact total', result: 'Matched' },
-    { at: '9:00 am', store: 'both', what: 'Daily check of the log', result: 'Nothing altered' },
-  ],
-};
-
+// The dashboard draws what the Books service worked out. It does no sums of its own
+// beyond adding the two stores' lines together for display.
+const COLOUR = { prospect: 'var(--chart-yellow)', grove: 'var(--chart-blue)' };
+let snap = null;
 let store = 'both';
-let paused = false;
 const opened = new Set(new URLSearchParams(location.search).getAll('open'));
 const $ = (id) => document.getElementById(id);
-const pick = (obj) => store === 'both' ? Object.keys(STORES).map((k) => obj[k]) : [obj[store]];
-const sum = (obj, key) => pick(obj).reduce((t, o) => t + o[key], 0);
-const inStore = (row) => store === 'both' || row.store === 'both' || row.store === store;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 function money(cents, { whole = false } = {}) {
+  if (cents == null) return '–';
   const sign = cents < 0 ? '-' : '';
-  const abs = Math.abs(cents);
+  const abs = Math.abs(Math.round(cents));
   const dollars = Math.floor(abs / 100).toLocaleString('en-AU');
-  return whole ? `${sign}$${dollars}` : `${sign}$${dollars}<small>.${String(abs % 100).padStart(2, '0')}</small>`;
+  return whole ? `${sign}$${Math.round(abs / 100).toLocaleString('en-AU')}` : `${sign}$${dollars}<small>.${String(abs % 100).padStart(2, '0')}</small>`;
 }
-const storeTag = (key) => key === 'both' ? '' : `<i class="tag" style="background:${STORES[key].colour}" title="${STORES[key].name}"></i>`;
-const storeName = (key) => key === 'both' ? 'Both stores' : STORES[key].name;
-
-function cashChart() {
-  const keys = store === 'both' ? Object.keys(STORES) : [store];
-  const W = 640, H = 130, L = 34, R = 8, T = 10, B = 22;
-  const all = keys.flatMap((k) => DATA.cash[k].weeks);
-  const max = Math.ceil(Math.max(...all) / 10) * 10;
-  const x = (i) => L + (i * (W - L - R)) / 12;
-  const y = (v) => T + (H - T - B) * (1 - v / max);
-  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Forecast bank balance for the next 13 weeks">`;
-  for (const v of [0, max / 2, max]) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#ffffff14"/><text x="${L - 6}" y="${y(v) + 4}" fill="#9e9e9e" font-size="11" text-anchor="end">$${v}k</text>`;
-  const floor = DATA.cash[keys[0]].floorCents / 100000;
-  s += `<line x1="${L}" x2="${W - R}" y1="${y(floor)}" y2="${y(floor)}" stroke="hsl(0 84% 55%)" stroke-dasharray="4 4" opacity=".8"/><text x="${W - R}" y="${y(floor) - 5}" fill="hsl(0 84% 60%)" font-size="11" text-anchor="end">Cash floor $${floor}k</text>`;
-  for (const k of keys) {
-    const pts = DATA.cash[k].weeks.map((v, i) => `${x(i)},${y(v)}`).join(' ');
-    s += `<polyline points="${pts}" fill="none" stroke="${STORES[k].colour}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
-    const low = Math.min(...DATA.cash[k].weeks), li = DATA.cash[k].weeks.indexOf(low);
-    s += `<circle cx="${x(li)}" cy="${y(low)}" r="4" fill="${STORES[k].colour}" stroke="#121212" stroke-width="2"/>`;
-  }
-  for (const i of [0, 4, 8, 12]) s += `<text x="${x(i)}" y="${H - 5}" fill="#9e9e9e" font-size="11" text-anchor="${i === 0 ? 'start' : i === 12 ? 'end' : 'middle'}">${i === 0 ? 'Now' : `Week ${i}`}</text>`;
-  return s + '</svg>';
+const plain = (cents) => money(cents).replace(/<\/?small>/g, '');
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function day(isoDate, { short = false } = {}) {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  return short ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}` : `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
 }
+const keys = () => (store === 'both' ? Object.keys(snap.stores) : [store]);
+const tag = (k) => `<i class="tag" style="background:${COLOUR[k] ?? 'var(--chart-grey)'}" title="${esc(snap.stores[k]?.name)}"></i>`;
+const tone = (v, target) => (v == null ? '' : v <= target ? 'good' : v - target <= 2 ? 'warn' : 'crit');
+const TENDER = { eftpos: 'Cards', cash: 'Cash', uber: 'Delivery app', online: 'Online orders' };
 
-function profitChart() {
-  const keys = store === 'both' ? Object.keys(STORES) : [store];
-  const W = 640, H = 130, L = 34, R = 8, T = 10, B = 22, n = 8;
-  const max = Math.ceil(Math.max(...keys.flatMap((k) => DATA.perf[k].profitWeeks)) / 2) * 2;
-  const y = (v) => T + (H - T - B) * (1 - v / max);
-  const slot = (W - L - R) / n, bw = Math.min(18, (slot - 10) / keys.length);
-  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Profit each week for the last 8 weeks">`;
+function profitChart(finalIdx) {
+  const ks = keys();
+  const W = 640, H = 130, L = 34, R = 8, T = 10, B = 22, n = finalIdx.length;
+  const val = (k, i) => snap.stores[k].weeks[i].profitCents / 100000;
+  const max = Math.max(2, Math.ceil(Math.max(...ks.flatMap((k) => finalIdx.map((i) => val(k, i)))) / 2) * 2);
+  const y = (v) => T + (H - T - B) * (1 - Math.max(0, v) / max);
+  const slot = (W - L - R) / n, bw = Math.min(18, (slot - 10) / ks.length);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Profit for each closed week">`;
   for (const v of [0, max / 2, max]) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#ffffff14"/><text x="${L - 6}" y="${y(v) + 4}" fill="#9e9e9e" font-size="11" text-anchor="end">$${v}k</text>`;
-  for (let i = 0; i < n; i++) {
-    const x0 = L + i * slot + (slot - bw * keys.length - 3 * (keys.length - 1)) / 2;
-    keys.forEach((k, j) => {
-      const v = DATA.perf[k].profitWeeks[i];
-      s += `<rect x="${x0 + j * (bw + 3)}" y="${y(v)}" width="${bw}" height="${y(0) - y(v)}" rx="3" fill="${STORES[k].colour}" opacity="${i === n - 1 ? 1 : .55}"/>`;
+  finalIdx.forEach((wi, i) => {
+    const x0 = L + i * slot + (slot - bw * ks.length - 3 * (ks.length - 1)) / 2;
+    ks.forEach((k, j) => {
+      const v = val(k, wi);
+      s += `<rect x="${x0 + j * (bw + 3)}" y="${y(v)}" width="${bw}" height="${Math.max(1, y(0) - y(v))}" rx="3" fill="${COLOUR[k]}" opacity="${i === n - 1 ? 1 : .55}"/>`;
     });
-    if (i === 0 || i === n - 1 || i === 4) s += `<text x="${L + i * slot + slot / 2}" y="${H - 5}" fill="#9e9e9e" font-size="11" text-anchor="middle">${i === n - 1 ? 'This week' : `${n - 1 - i} wks ago`}</text>`;
-  }
+    if (i === 0 || i === n - 1 || i === Math.floor(n / 2)) s += `<text x="${L + i * slot + slot / 2}" y="${H - 5}" fill="#9e9e9e" font-size="11" text-anchor="middle">${day(snap.stores[ks[0]].weeks[wi].weekEnding, { short: true })}</text>`;
+  });
   return s + '</svg>';
 }
 
 function render() {
-  $('stores').innerHTML = [['both', 'Both'], ['prospect', 'Prospect'], ['grove', 'Golden Grove']]
-    .map(([k, n]) => `<button aria-pressed="${store === k}" data-store="${k}">${n}</button>`).join('');
-  $('status').innerHTML = `<span class="dot ${paused ? 'paused' : ''}"></span> ${paused ? 'Paused. Nothing is being paid or posted.' : `Running · ${DATA.asOf}`}`;
-  $('pause').textContent = paused ? 'Resume' : 'Pause all';
-  $('pause').className = `btn small ${paused ? 'primary' : ''}`;
+  if (!snap) return;
+  const names = Object.entries(snap.stores);
+  $('sample').hidden = !snap.sample;
+  $('stores').innerHTML = [['both', 'Both'], ...names.map(([k, s]) => [k, s.name])].map(([k, n]) => `<button aria-pressed="${store === k}" data-store="${k}">${esc(n)}</button>`).join('');
+  $('status').innerHTML = `<span class="dot ${snap.paused ? 'paused' : ''}"></span> ${snap.paused ? 'Paused. Nothing is being paid or posted.' : `Running · ${day(snap.asOf)}`}`;
+  $('pause').textContent = snap.paused ? 'Resume' : 'Pause all';
+  $('pause').className = `btn small ${snap.paused ? 'primary' : ''}`;
 
-  const holds = DATA.holds.filter(inStore);
+  const ks = keys();
+  const weeks = store === 'both' ? snap.both.weeks : snap.stores[store].weeks;
+  const finalIdx = weeks.map((w, i) => (w.final ? i : -1)).filter((i) => i >= 0).slice(-8);
+  const last = weeks[finalIdx[finalIdx.length - 1]];
+  const prev = weeks[finalIdx[finalIdx.length - 2]];
+  const now = weeks[weeks.length - 1].final ? null : weeks[weeks.length - 1];
+  const holds = snap.holds.filter((h) => store === 'both' || h.store === store);
   const heldTotal = holds.reduce((t, h) => t + h.cents, 0);
-  const cashNow = sum(DATA.cash, 'nowCents');
-  const lows = (store === 'both' ? Object.keys(STORES) : [store]).map((k) => ({ k, low: Math.min(...DATA.cash[k].weeks), week: DATA.cash[k].weeks.indexOf(Math.min(...DATA.cash[k].weeks)), floor: DATA.cash[k].floorCents / 100000 }));
-  const tight = lows.filter((l) => l.low < l.floor * 1.3).sort((a, b) => a.low - b.low)[0];
-  const t = { bills: sum(DATA.tiles, 'billsDueCents'), billsN: sum(DATA.tiles, 'billsCount'), pay: sum(DATA.tiles, 'payRunCents'), staff: sum(DATA.tiles, 'payRunStaff'), superC: sum(DATA.tiles, 'superCents'), days: Math.min(...pick(DATA.tiles).map((o) => o.superDaysLeft)) };
-  const inv = { paid: sum(DATA.invoices, 'paid'), queued: sum(DATA.invoices, 'queued'), held: sum(DATA.invoices, 'held'), reading: sum(DATA.invoices, 'reading') };
-  const invTotal = inv.paid + inv.queued + inv.held + inv.reading;
-  const prices = DATA.prices.filter(inStore);
-  const priceNet = prices.reduce((s, p) => s + p.weekCents, 0);
-  const scoreKeys = store === 'both' ? Object.keys(STORES) : [store];
-  const scoreBar = (k, metric) => {
-    const v = DATA.score[k][metric], target = DATA.score.target[metric], over = v > target;
-    return `<div><div class="label"><span>${storeTag(k)} ${STORES[k].name} · ${metric === 'food' ? 'Food cost' : 'Labour'}</span><span class="${over ? 'warn' : 'good'}">${over ? `${(v - target).toFixed(1)} over` : 'On target'}</span></div>
-      <div style="font-size:20px;font-weight:700;margin-top:2px">${v.toFixed(1)}%</div>
-      <div class="bar"><i style="width:${Math.min(100, v * 2)}%;background:${STORES[k].colour}"></i><u style="left:${target * 2}%"></u></div>
-      <div class="context" style="margin-top:6px">Target ${target}% of sales, last 7 days</div></div>`;
-  };
+  const sum = (path) => ks.reduce((t, k) => t + path(snap.stores[k]), 0);
+  const tillOut = sum((s) => s.takings.outCents);
+  const tillLines = ks.flatMap((k) => snap.stores[k].takings.lines.map((l) => ({ ...l, store: k })));
+  const tillBad = tillLines.filter((l) => l.status !== 'waiting');
+  const tillWaiting = tillLines.filter((l) => l.status === 'waiting').reduce((t, l) => t + l.expectedCents, 0);
+  const prices = snap.prices;
+  const out = { bills: sum((s) => s.out.billsCents), billsN: sum((s) => s.out.billsCount), pay: sum((s) => s.out.payRunCents), staff: sum((s) => s.out.payRunStaff), superC: sum((s) => s.out.superCents), days: Math.min(...ks.map((k) => snap.stores[k].out.superDaysLeft)), canPost: ks.every((k) => snap.stores[k].out.payRunCanPost), payDay: snap.stores[ks[0]].out.payDay, superDue: snap.stores[ks[0]].out.superDueOn, superStatus: ks.map((k) => snap.stores[k].out.superStatus) };
+  const inv = { paid: sum((s) => s.invoices.paid), queued: sum((s) => s.invoices.queued), held: sum((s) => s.invoices.held) };
+  const invTotal = inv.paid + inv.queued + inv.held;
+  const today = snap.activity.filter((a) => store === 'both' || a.store === store);
+  const superTone = out.superStatus.includes('late') ? 'crit' : out.superStatus.includes('urgent') ? 'warn' : 'good';
 
-  const storePerf = (k) => {
-    const d = DATA.perf[k], sc = DATA.score[k];
-    const margin = 100 - sc.food - sc.labour - d.runningPct;
-    return { sales: d.salesCents, margin, profit: Math.round(d.salesCents * margin / 100), food: sc.food, labour: sc.labour, lastProfit: Math.round(d.profitWeeks[6] * 100000) };
-  };
-  const sp = scoreKeys.map(storePerf);
-  const perf = { sales: sp.reduce((x, o) => x + o.sales, 0), profit: sp.reduce((x, o) => x + o.profit, 0), lastProfit: sp.reduce((x, o) => x + o.lastProfit, 0) };
-  perf.margin = (perf.profit / perf.sales) * 100;
-  perf.food = sp.reduce((x, o) => x + o.food * o.sales, 0) / perf.sales;
-  perf.labour = sp.reduce((x, o) => x + o.labour * o.sales, 0) / perf.sales;
-  const lastSales = scoreKeys.reduce((x, k) => x + DATA.perf[k].lastSalesCents, 0);
-  perf.salesPct = ((perf.sales - lastSales) / lastSales) * 100;
-  const tone = (v, target) => v <= target ? 'good' : v - target <= 2 ? 'warn' : 'crit';
-  const fold = (id, label, headline, tone, body) => `
+  const fold = (id, label, headline, body) => `
     <details class="card fold" data-fold="${id}" ${opened.has(id) ? 'open' : ''}>
-      <summary><span class="label">${label}</span><span class="headline ${tone}">${headline}</span><span class="chev">›</span></summary>
+      <summary><span class="label">${label}</span><span class="headline">${headline}</span><span class="chev">›</span></summary>
       <div class="rows">${body}</div>
     </details>`;
-  const worst = scoreKeys.flatMap((k) => ['food', 'labour'].map((m) => ({ k, m, over: DATA.score[k][m] - DATA.score.target[m] }))).sort((x, y) => y.over - x.over)[0];
-  const today = DATA.activity.filter(inStore);
-  const plain = (cents) => money(cents).replace(/<\/?small>/g, '');
+  const bar = (label, value, target, colour) => `<div><div class="label"><span>${label}</span><span class="${tone(value, target)}">${value == null ? '' : value <= target ? 'On target' : `${(value - target).toFixed(1)} over`}</span></div>
+      <div style="font-size:20px;font-weight:700;margin-top:2px">${value == null ? '–' : value.toFixed(1) + '%'}</div>
+      <div class="bar"><i style="width:${Math.min(100, (value ?? 0) * 2)}%;background:${colour}"></i><u style="left:${target * 2}%"></u></div>
+      <div class="context" style="margin-top:6px">Target ${target}% of sales</div></div>`;
+
+  if (!last) {
+    $('grid').innerHTML = `<section class="card"><div class="label"><span>Performance</span></div><div class="strong">No closed week yet</div><div class="context">A week shows here once its takings are matched to the bank, the pay run is posted and stock is counted.</div></section>`;
+    return;
+  }
+  const up = prev ? last.profitCents - prev.profitCents : 0;
+  const salesPct = prev ? ((last.salesCents - prev.salesCents) / prev.salesCents) * 100 : 0;
 
   $('grid').innerHTML = `
     <section class="card ${holds.length ? 'urgent' : ''}">
-      <div class="label"><span>Needs you</span><span>${holds.length ? money(heldTotal, { whole: true }) + ' waiting' : ''}</span></div>
-      ${holds.length ? `<div class="rows" style="margin-top:8px">${holds.map((h) => `<div class="row">${storeTag(h.store)}<div class="main"><b>${h.who}</b><span class="${h.level}">${h.kind}</span></div><button class="btn small ${h.level === 'crit' ? 'primary' : ''}">Open</button></div>`).join('')}</div>`
+      <div class="label"><span>Needs you</span><span>${holds.length && heldTotal ? money(heldTotal, { whole: true }) + ' waiting' : ''}</span></div>
+      ${holds.length ? `<div class="rows" style="margin-top:8px">${holds.map((h) => `<div class="row">${tag(h.store)}<div class="main"><b>${esc(h.who)}</b><span class="${h.level}">${esc(h.kind)}</span></div><button class="btn small ${h.level === 'crit' ? 'primary' : ''}">Open</button></div>`).join('')}</div>`
       : `<div class="strong good">Nothing</div><div class="context">Everything is running on its own.</div>`}
     </section>
 
     <section class="card feature">
       <div class="cash">
         <div>
-          <div class="label"><span>Profit this week, estimate</span></div>
-          <div class="strong ${perf.profit >= 0 ? '' : 'crit'}">${money(perf.profit, { whole: true })}</div>
-          <div class="context"><b class="${perf.margin >= 12 ? 'good' : perf.margin >= 6 ? 'warn' : 'crit'}">${perf.margin.toFixed(1)}% of sales</b> · <span class="${perf.profit >= perf.lastProfit ? 'good' : 'crit'}">${perf.profit >= perf.lastProfit ? '▲' : '▼'} ${money(Math.abs(perf.profit - perf.lastProfit), { whole: true })} on last week</span></div>
+          <div class="label"><span>Profit, week to ${day(last.weekEnding)}</span></div>
+          <div class="strong ${last.profitCents >= 0 ? '' : 'crit'}">${money(last.profitCents, { whole: true })}</div>
+          <div class="context"><b class="${last.marginPct >= 12 ? 'good' : last.marginPct >= 6 ? 'warn' : 'crit'}">${last.marginPct.toFixed(1)}% of sales</b>${prev ? ` · <span class="${up >= 0 ? 'good' : 'crit'}">${up >= 0 ? '▲' : '▼'} ${money(Math.abs(up), { whole: true })} on the week before</span>` : ''}</div>
+          <div style="margin-top:10px"><span class="pill good">✓ Final · matched to the bank</span></div>
         </div>
-        <div class="chart">${profitChart()}</div>
+        <div class="chart">${profitChart(finalIdx)}</div>
       </div>
     </section>
 
     <div class="tiles">
-      <div class="tile"><div class="label">Sales</div><div class="fig">${money(perf.sales, { whole: true })}</div><div class="context"><span class="${perf.salesPct >= 0 ? 'good' : 'crit'}">${perf.salesPct >= 0 ? '▲' : '▼'} ${Math.abs(perf.salesPct).toFixed(1)}%</span> on last week</div></div>
-      <div class="tile"><div class="label">Food cost</div><div class="fig ${tone(perf.food, DATA.score.target.food)}">${perf.food.toFixed(1)}%</div><div class="context">Target ${DATA.score.target.food}%</div></div>
-      <div class="tile"><div class="label">Labour</div><div class="fig ${tone(perf.labour, DATA.score.target.labour)}">${perf.labour.toFixed(1)}%</div><div class="context">Target ${DATA.score.target.labour}%</div></div>
-      <div class="tile"><div class="label">Supplier prices</div><div class="fig ${priceNet > 0 ? 'warn' : 'good'}">${priceNet > 0 ? '+' : '-'}${money(Math.abs(priceNet), { whole: true })}</div><div class="context">a week, ${prices.length} changes</div></div>
+      <div class="tile"><div class="label">Sales</div><div class="fig">${money(last.salesCents, { whole: true })}</div><div class="context">${prev ? `<span class="${salesPct >= 0 ? 'good' : 'crit'}">${salesPct >= 0 ? '▲' : '▼'} ${Math.abs(salesPct).toFixed(1)}%</span> · ` : ''}GST out</div></div>
+      <div class="tile"><div class="label">Food cost</div><div class="fig ${tone(last.foodPct, snap.targets.food)}">${last.foodPct.toFixed(1)}%</div><div class="context">Target ${snap.targets.food}% · ${last.foodBasis === 'counted' ? 'stock counted' : 'purchases only'}</div></div>
+      <div class="tile"><div class="label">Labour</div><div class="fig ${tone(last.labourPct, snap.targets.labour)}">${last.labourPct.toFixed(1)}%</div><div class="context">Target ${snap.targets.labour}% · wages and super</div></div>
+      <div class="tile"><div class="label">Till to bank</div><div class="fig ${tillOut ? 'crit' : 'good'}">${tillOut ? plain(tillOut) + ' out' : 'Matched'}</div><div class="context">${tillOut ? `${tillBad.length} to look at` : 'Every dollar arrived'}</div></div>
     </div>
 
-    ${fold('stores', 'By store', scoreKeys.map((k) => `<span style="color:${STORES[k].colour}">${STORES[k].name.split(' ').map((w) => w[0]).join('')} ${storePerf(k).margin.toFixed(1)}%</span>`).join(' · '), '', `<div class="score">${scoreKeys.map((k) => { const sp = storePerf(k); return `<div><div class="label"><span>${storeTag(k)} ${STORES[k].name}</span><span>${sp.margin.toFixed(1)}% profit</span></div><div style="font-size:20px;font-weight:700;margin-top:2px">${money(sp.profit, { whole: true })} <span class="context" style="font-weight:400">from ${money(sp.sales, { whole: true })} sales</span></div></div>`; }).join('')}${scoreKeys.map((k) => scoreBar(k, 'food')).join('')}${scoreKeys.map((k) => scoreBar(k, 'labour')).join('')}</div>`)}
-    ${fold('out', 'Money going out', `${money(t.bills + t.pay, { whole: true })} this week`, '', `
-      <div class="row"><div class="main"><b>Supplier bills</b><span>${t.billsN} bills, paid Thursday</span></div><div class="fig">${money(t.bills, { whole: true })}</div></div>
-      <div class="row"><div class="main"><b>Pay run</b><span>${t.staff} staff, Tuesday</span></div><div class="fig">${money(t.pay, { whole: true })}</div></div>
-      <div class="row"><div class="main"><b>Super</b><span>Last pay run, ${money(t.superC, { whole: true })} sent</span></div><div class="fig ${t.days <= 2 ? 'crit' : 'good'}">${t.days} days left</div></div>`)}
-    ${fold('cash', 'Cash forecast', tight ? `${STORES[tight.k].name} dips to $${tight.low}k` : 'Above the floor', tight ? 'warn' : 'good', `<div style="padding-top:8px">${cashChart()}</div><div class="legend">${scoreKeys.map((k) => `<span><i style="background:${STORES[k].colour}"></i>${STORES[k].name}</span>`).join('')}<span>Next 13 weeks. ${money(cashNow, { whole: true })} in the bank now.</span></div>`)}
-    ${fold('prices', 'Supplier prices', `<span class="crit">${prices.filter((p) => p.pct > 0).length} up</span> · <span class="good">${prices.filter((p) => p.pct < 0).length} down</span>`, '', prices.map((p) => `<div class="row"><div class="main"><b>${p.item}</b><span>${p.supplier}${p.permanent ? ' · likely permanent' : ''}</span></div><div class="fig ${p.pct > 0 ? 'crit' : 'good'}">${p.pct > 0 ? '▲' : '▼'} ${Math.abs(p.pct).toFixed(1)}%<span>${plain(p.fromCents)} to ${plain(p.toCents)}</span></div></div>`).join(''))}
-    ${fold('invoices', 'Invoices', `${invTotal} in · <span class="${inv.held ? 'warn' : 'good'}">${inv.held} held</span>`, '', `<div class="share">
+    ${names.length > 1 && store === 'both' ? fold('stores', 'By store', names.map(([k, s]) => { const w = s.weeks[finalIdx[finalIdx.length - 1]]; return `<span style="color:${COLOUR[k]}">${esc(s.name)} ${w.marginPct.toFixed(1)}%</span>`; }).join(' · '),
+      `<div class="score">${names.map(([k, s]) => { const w = s.weeks[finalIdx[finalIdx.length - 1]]; return `<div><div class="label"><span>${tag(k)} ${esc(s.name)}</span><span>${w.marginPct.toFixed(1)}% profit</span></div><div style="font-size:20px;font-weight:700;margin-top:2px">${money(w.profitCents, { whole: true })} <span class="context" style="font-weight:400">from ${money(w.salesCents, { whole: true })}</span></div></div>`; }).join('')}
+       ${names.map(([k, s]) => bar(`${tag(k)} Food cost`, s.weeks[finalIdx[finalIdx.length - 1]].foodPct, snap.targets.food, COLOUR[k])).join('')}
+       ${names.map(([k, s]) => bar(`${tag(k)} Labour`, s.weeks[finalIdx[finalIdx.length - 1]].labourPct, snap.targets.labour, COLOUR[k])).join('')}</div>`) : ''}
+    ${fold('where', 'Where the money went', `${money(last.profitCents, { whole: true })} kept`, [['Sales, GST out', last.salesCents, ''], ['Food and packaging', -last.foodCents, last.foodBasis === 'counted' ? 'Opening stock + purchases - closing stock' : 'Purchases only, stock not counted'], ['Wages and super', -last.labourCents, 'From the posted pay run'], ['Card and delivery fees', -last.feesCents, 'What providers kept, from the bank'], ['Running costs', -last.runningCents, 'Bills dated in the week'], ['Profit', last.profitCents, '']]
+      .map(([n, c, d]) => `<div class="row"><div class="main"><b>${n}</b>${d ? `<span>${d}</span>` : ''}</div><div class="fig ${n === 'Profit' ? 'good' : ''}">${plain(c)}</div></div>`).join(''))}
+    ${now ? fold('now', 'This week so far', `<span class="warn">Open</span> · ${money(now.salesCents, { whole: true })} sales`,
+      `<div class="row"><div class="main"><b>Sales so far</b><span>From the till, GST out. Not final until the money is matched.</span></div><div class="fig">${money(now.salesCents, { whole: true })}</div></div>
+       ${now.open.map((o) => `<div class="row"><div class="main"><b style="font-weight:500;white-space:normal">${esc(o[0].toUpperCase() + o.slice(1))}</b></div><span class="pill warn">Open</span></div>`).join('')}
+       <div class="row"><div class="main"><span style="white-space:normal">No profit figure is shown for a week until every one of these is closed.</span></div></div>`) : ''}
+    ${fold('till', 'Till to bank', tillOut ? `<span class="crit">${plain(tillOut)} out</span>` : `<span class="good">Matched</span>`,
+      `${tillBad.map((l) => `<div class="row">${tag(l.store)}<div class="main"><b>${TENDER[l.tender] ?? esc(l.tender)} · ${day(l.from)}</b><span style="white-space:normal">${esc(l.note)} Till ${plain(l.expectedCents)}, bank ${plain(l.receivedCents)}.</span></div><div class="fig crit">${plain(l.differenceCents)}</div></div>`).join('') || `<div class="row"><div class="main"><b class="good">Every closed day matches</b></div></div>`}
+       <div class="row"><div class="main"><b style="font-weight:500">Not due in the bank yet</b><span>Today's cards and cash, this week's delivery payout</span></div><div class="fig">${money(tillWaiting, { whole: true })}</div></div>`)}
+    ${fold('out', 'Money going out', `${money(out.bills + out.pay, { whole: true })} this week`, `
+      <div class="row"><div class="main"><b>Supplier bills</b><span>${out.billsN} bills, checked and queued</span></div><div class="fig">${plain(out.bills)}</div></div>
+      <div class="row"><div class="main"><b>Pay run, ${day(out.payDay)}</b><span>${out.staff} staff, net pay · ${out.canPost ? 'matches Workforce' : 'held, see Needs you'}</span></div><div class="fig ${out.canPost ? '' : 'warn'}">${plain(out.pay)}</div></div>
+      <div class="row"><div class="main"><b>Super, last pay run</b><span>${plain(out.superC)} · must be in the funds by ${day(out.superDue)}</span></div><div class="fig ${superTone}">${out.days} days left</div></div>`)}
+    ${fold('prices', 'Supplier prices', `<span class="crit">${prices.filter((p) => p.direction === 'up').length} up</span> · <span class="good">${prices.filter((p) => p.direction === 'down').length} down</span>`,
+      prices.map((p) => `<div class="row"><div class="main"><b>${esc(p.item)}</b><span>${esc(p.supplierName)}${p.likelyPermanent ? ' · likely permanent' : ' · seen once'} · ${p.lastCents > 0 ? 'cost' : 'saved'} ${plain(Math.abs(p.lastCents))} last delivery</span></div><div class="fig ${p.direction === 'up' ? 'crit' : 'good'}">${p.direction === 'up' ? '▲' : '▼'} ${Math.abs(p.percent).toFixed(1)}%<span>${plain(p.fromCents)} to ${plain(p.toCents)}</span></div></div>`).join('')
+      + (snap.unpriced.length ? `<div class="row"><div class="main"><b style="font-weight:500">No agreed price on file</b><span style="white-space:normal">${snap.unpriced.map(esc).join(', ')}</span></div></div>` : ''))}
+    ${fold('invoices', 'Invoices', `${invTotal} in · <span class="${inv.held ? 'warn' : 'good'}">${inv.held} held</span>`, `<div class="share">
         <i style="width:${(inv.paid / invTotal) * 100}%;background:hsl(var(--good))"></i>
         <i style="width:${(inv.queued / invTotal) * 100}%;background:var(--chart-grey)"></i>
         <i style="width:${(inv.held / invTotal) * 100}%;background:hsl(var(--warn))"></i>
       </div>
       <div class="legend"><span><i style="background:hsl(var(--good))"></i>${inv.paid} paid</span><span><i style="background:var(--chart-grey)"></i>${inv.queued} queued</span><span><i style="background:hsl(var(--warn))"></i>${inv.held} held</span></div>`)}
-    ${fold('week', 'This week', 'Pay run Tue · Bills Thu', '', DATA.week.map((w) => `<div class="row"><div class="main"><b style="white-space:normal;font-weight:500">${w.what}</b><span>${w.day}</span></div></div>`).join(''))}
-    ${fold('log', 'Today', `${today.length} done`, '', today.map((a) => `<div class="row">${storeTag(a.store)}<div class="main"><b style="white-space:normal;font-weight:500">${a.what}</b><span>${a.at} · ${a.result}</span></div></div>`).join(''))}`;
+    ${fold('log', 'What it did', `${today.length} lately`, today.map((a) => `<div class="row">${tag(a.store)}<div class="main"><b style="white-space:normal;font-weight:500">${esc(a.what)}</b><span>${day(a.at)} · ${esc(a.result)}</span></div></div>`).join(''))}`;
 
   for (const d of document.querySelectorAll('details.fold')) {
     d.addEventListener('toggle', () => { if (d.open) opened.add(d.dataset.fold); else opened.delete(d.dataset.fold); });
   }
 }
 
+async function load() {
+  try {
+    const res = await fetch('api/dashboard', { headers: { accept: 'application/json' } });
+    if (!res.ok) throw new Error(`Books answered ${res.status}`);
+    snap = await res.json();
+    render();
+  } catch (error) {
+    $('grid').innerHTML = `<section class="card urgent"><div class="label"><span>Books</span></div><div class="strong crit">Can't load the numbers</div><div class="context">${esc(error.message)}. Nothing is shown rather than something out of date.</div></section>`;
+  }
+}
+
 $('stores').addEventListener('click', (e) => { const k = e.target.dataset.store; if (k) { store = k; render(); } });
-$('pause').addEventListener('click', () => { paused = !paused; render(); });
-render();
+$('pause').addEventListener('click', async () => {
+  const res = await fetch('api/pause', { method: 'POST' });
+  if (res.ok) { snap.paused = (await res.json()).paused; render(); }
+});
+$('grid').innerHTML = `<section class="card"><div class="context">Opening…</div></section>`;
+load();
 </script>
 </body>
 </html>
