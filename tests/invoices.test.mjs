@@ -294,6 +294,22 @@ test('mailbox: connects with a code, refuses the wrong account, and every mailbo
   assert.equal(attachmentKind({ name: 'scan.JPG', contentType: 'application/octet-stream' }).kind, 'image');
 });
 
+test('mailbox: the web sign-in asks Microsoft for read access only and uses the app secret', async () => {
+  const graph = fakeGraph();
+  const bodies = [];
+  const fetcher = async (url, init) => { if (init.body) bodies.push(String(init.body)); return graph.fetcher(url, init); };
+  const mailbox = createMailbox({ config: { tenantId: 't', clientId: 'c', clientSecret: 'made-up-secret', redirectUri: 'https://books.example/mail/callback' }, tokens: memoryTokens(), fetcher });
+  const start = mailbox.signInUrl();
+  const asked = new URL(start.url).searchParams;
+  assert.equal(asked.get('scope'), 'offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.Read');
+  assert.equal(asked.get('redirect_uri'), 'https://books.example/mail/callback');
+  assert.equal(asked.get('code_challenge_method'), 'S256');
+  assert.deepEqual(await mailbox.completeSignIn({ code: 'code', verifier: start.verifier }), { connected: true, account: 'accounts@staxburger.co' });
+  assert.match(bodies[0], /grant_type=authorization_code/);
+  assert.match(bodies[0], /client_secret=made-up-secret/);
+  assert.equal(start.url.includes('made-up-secret'), false);
+});
+
 test('inbox: new emails are read once, results are logged with bank details hidden, an outage leaves the email for next time', async () => {
   const graph = fakeGraph({ pages: [{ value: [graphMessage('a'), graphMessage('b', { hasAttachments: false, subject: 'Lunch?' , body: { content: 'See you Friday' } })] }], attachments: { a: [pdf('SG-1001.pdf')] } });
   const mailbox = createMailbox({ config: { tenantId: 't', clientId: 'c' }, tokens: memoryTokens({ refreshToken: 'r', accessToken: 'a', expires: Date.now() + 3600000, scope: 'Mail.Read' }), fetcher: graph.fetcher });

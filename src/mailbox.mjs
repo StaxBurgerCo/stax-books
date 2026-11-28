@@ -3,6 +3,10 @@
 // - it asks Microsoft for Mail.Read only, and refuses a sign-in that came back able to send or change mail;
 // - it never marks a message read, moves it or deletes it. What has been handled is remembered on our side.
 // The one POST in this file goes to Microsoft's sign-in service, to get or renew the read token.
+// Two ways to connect: the web sign-in (signInUrl / completeSignIn, the same pattern as Workforce's Outlook link)
+// and a short code typed at microsoft.com/devicelogin (startSignIn / finishSignIn) for when Books has no web address.
+
+import { createHash, randomBytes } from 'node:crypto';
 
 export const MAILBOX = 'accounts@staxburger.co';
 export const MAILBOX_SCOPES = ['offline_access', 'https://graph.microsoft.com/User.Read', 'https://graph.microsoft.com/Mail.Read'];
@@ -42,7 +46,7 @@ export function attachmentKind(attachment) {
 
 /**
  * @param {object} options
- *   config   { tenantId, clientId }            the Microsoft app registration (no secret: device sign-in)
+ *   config   { tenantId, clientId, clientSecret?, redirectUri? }   the Microsoft app registration "Stax Books"
  *   tokens   { load(): object|null, save(o) }  where the sign-in is kept (encrypted at rest by the caller)
  *   fetcher  fetch-compatible, injected in tests
  *   mailbox  the address to read; defaults to accounts@staxburger.co
@@ -53,12 +57,12 @@ export function createMailbox({ config, tokens, fetcher = fetch, mailbox = MAILB
   const scopes = (shared ? SHARED_MAILBOX_SCOPES : MAILBOX_SCOPES).join(' ');
   const root = shared ? `${GRAPH}/users/${encodeURIComponent(mailbox)}` : `${GRAPH}/me`;
 
-  async function signInService(path, params) {
+  async function signInService(path, params, { secret = true } = {}) {
     const url = `${LOGIN}/${encodeURIComponent(config.tenantId)}/oauth2/v2.0/${path}`;
     let response;
     try {
       response = await fetcher(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000),
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: config.clientId, ...params }).toString() });
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: config.clientId, ...(secret && config.clientSecret ? { client_secret: config.clientSecret } : {}), ...params }).toString() });
     } catch { throw new MailboxError('unavailable', 'Microsoft sign-in did not answer.'); }
     let data = null;
     try { data = await response.json(); } catch { /* handled below */ }
@@ -100,6 +104,19 @@ export function createMailbox({ config, tokens, fetcher = fetch, mailbox = MAILB
     return response.json();
   }
 
+  async function connected(data) {
+    const saved = keep(data, null);
+    tokens.save(saved);
+    const me = await graphGet(`${GRAPH}/me?$select=id,mail,userPrincipalName`);
+    const account = String(me.mail ?? me.userPrincipalName ?? '').toLowerCase();
+    if (!shared && account !== mailbox.toLowerCase()) {
+      tokens.save(null);
+      throw new MailboxError('wrong-account', `Signed in as ${account || 'another account'}. Sign in as ${mailbox}.`);
+    }
+    tokens.save({ ...saved, account });
+    return { connected: true, account };
+  }
+
   return {
     mailbox,
     status() {
@@ -109,28 +126,37 @@ export function createMailbox({ config, tokens, fetcher = fetch, mailbox = MAILB
 
     /** Step 1 of connecting: returns the short code Zaynn types at microsoft.com/devicelogin. */
     async startSignIn() {
-      const { ok, data } = await signInService('devicecode', { scope: scopes });
+      const { ok, data } = await signInService('devicecode', { scope: scopes }, { secret: false });
       if (!ok || !data.device_code) throw new MailboxError('sign-in-failed', 'Microsoft would not start the sign-in. Check the app settings.');
       return { deviceCode: data.device_code, userCode: data.user_code, verificationUri: data.verification_uri, expiresIn: data.expires_in, interval: data.interval ?? 5 };
     },
 
     /** Step 2: call until it returns connected. Returns { pending: true } while waiting for the code to be typed. */
     async finishSignIn(deviceCode) {
-      const { ok, data } = await signInService('token', { grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: deviceCode });
+      const { ok, data } = await signInService('token', { grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: deviceCode }, { secret: false });
       if (!ok) {
         if (data.error === 'authorization_pending' || data.error === 'slow_down') return { pending: true };
         throw new MailboxError('sign-in-failed', data.error === 'expired_token' ? 'The sign-in code expired. Start again.' : 'Microsoft did not complete the sign-in.');
       }
-      const saved = keep(data, null);
-      tokens.save(saved);
-      const me = await graphGet(`${GRAPH}/me?$select=id,mail,userPrincipalName`);
-      const account = String(me.mail ?? me.userPrincipalName ?? '').toLowerCase();
-      if (!shared && account !== mailbox.toLowerCase()) {
-        tokens.save(null);
-        throw new MailboxError('wrong-account', `Signed in as ${account || 'another account'}. Sign in as ${mailbox}.`);
-      }
-      tokens.save({ ...saved, account });
-      return { connected: true, account };
+      return connected(data);
+    },
+
+    /** Web sign-in, step 1: the Microsoft address to open, with the state and verifier to keep until the callback. */
+    signInUrl({ redirectUri = config.redirectUri } = {}) {
+      if (!redirectUri) throw new MailboxError('not-set-up', 'The web sign-in needs a callback address.');
+      const state = randomBytes(24).toString('base64url'), verifier = randomBytes(48).toString('base64url');
+      const url = new URL(`${LOGIN}/${encodeURIComponent(config.tenantId)}/oauth2/v2.0/authorize`);
+      url.search = new URLSearchParams({ client_id: config.clientId, response_type: 'code', response_mode: 'query', redirect_uri: redirectUri, scope: scopes, state,
+        code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', login_hint: mailbox, prompt: 'select_account' }).toString();
+      return { url: url.href, state, verifier };
+    },
+
+    /** Web sign-in, step 2: called from the callback once the state has been checked by the caller. */
+    async completeSignIn({ code, verifier, redirectUri = config.redirectUri }) {
+      if (!code || !verifier || !redirectUri) throw new MailboxError('sign-in-failed', 'The sign-in did not come back complete.');
+      const { ok, data } = await signInService('token', { grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: verifier, scope: scopes });
+      if (!ok) throw new MailboxError('sign-in-failed', 'Microsoft did not complete the sign-in.');
+      return connected(data);
     },
 
     /**

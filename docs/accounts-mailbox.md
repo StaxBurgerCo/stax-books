@@ -31,14 +31,17 @@ of the email itself, which are checked without the reader, so a plain email with
 
 ## Connecting the real mailbox (not done yet)
 
-Needs a Microsoft app registration of its own, separate from the Workforce one that sends mail, so the sign-in
-can only ever read:
+A Microsoft app registration of its own, separate from the Workforce one that sends mail, so the sign-in can
+only ever read:
 
-1. Entra admin centre, App registrations, New registration. Name "Stax Books mailbox", this organisation only, no redirect address.
-2. Authentication: allow public client flows.
-3. API permissions: Microsoft Graph, delegated, `Mail.Read` (plus `Mail.Read.Shared` if accounts@ is a shared mailbox).
-4. Settings for Books: `BOOKS_MAIL_TENANT_ID`, `BOOKS_MAIL_CLIENT_ID`. There is no secret.
-5. `startSignIn()` gives a short code. Zaynn types it at microsoft.com/devicelogin signed in as accounts@staxburger.co. `finishSignIn()` completes it and refuses any other account.
+1. Entra admin centre, App registrations, New registration. Name "Stax Books", this organisation only, Web redirect `https://books.staxburger.co/mail/callback`.
+2. API permissions: Microsoft Graph, delegated, `Mail.Read`, `offline_access`, `User.Read`. No Send. Add `Mail.Read.Shared` only if accounts@ is a shared mailbox (then create the mailbox with `shared: true`).
+3. Certificates and secrets: a new client secret.
+4. Settings for Books: `BOOKS_MAIL_TENANT_ID`, `BOOKS_MAIL_CLIENT_ID`, `BOOKS_MAIL_CLIENT_SECRET`.
+5. Sign in once as accounts@staxburger.co. Books refuses any other account, and refuses a sign-in that could send.
+   - With a web address: `signInUrl()` then `completeSignIn()` from the callback (auth code with PKCE, as Workforce does).
+   - Before Books has a web address: turn on "Allow public client flows" in the app's Authentication page, then
+     `startSignIn()` gives a short code to type at microsoft.com/devicelogin and `finishSignIn()` completes it.
 
 The sign-in must be kept encrypted by the service (`tokens.load` / `tokens.save`). `memoryTokens` is for tests.
 
