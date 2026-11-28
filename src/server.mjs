@@ -20,6 +20,8 @@ import { createMailbox, storeMailboxes } from './mailbox.mjs';
 import { openPayees } from './payees.mjs';
 import { createRuns } from './runs.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
+import { payrollSnapshot } from './payroll-run.mjs';
+import { samplePayroll } from '../fixtures/payroll-sample.mjs';
 
 const webDir = fileURLToPath(new URL('../web/', import.meta.url));
 const STORE_NAME = { prospect: 'Prospect', grove: 'Golden Grove' };
@@ -126,7 +128,11 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       if (req.method === 'POST' && path === '/logout') return sameSite(req) ? redirect(res, 'login', { 'set-cookie': access.signOut() }) : send(res, 403, { error: 'Not allowed.' });
 
       if (get && path === '/') return send(res, 200, await readFile(`${webDir}dashboard.html`, 'utf8'), 'text/html; charset=utf-8');
-      if (get && path === '/api/dashboard') return send(res, 200, { ...buildSnapshot(await loadBooks(), settings), signedIn: access.state === 'ready' });
+      if (get && path === '/api/dashboard') {
+        // Payroll is drawn from the made-up sample too, until the dashboard moves to the real links.
+        const snapshot = buildSnapshot(await loadBooks(), settings);
+        return send(res, 200, { ...snapshot, payroll: payrollSnapshot(samplePayroll(snapshot.asOf), { today: snapshot.asOf }), signedIn: access.state === 'ready' });
+      }
       if (req.method === 'POST' && path === '/api/pause') {
         // Without a sign-in (a laptop, sample numbers) the switch only works in test mode.
         if (!sameSite(req) || (access.state !== 'ready' && settings.mode !== 'test')) return send(res, 403, { error: 'Not allowed.' });
