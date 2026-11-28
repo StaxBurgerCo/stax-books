@@ -14,8 +14,10 @@ export class ReaderError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 
-const text = (description) => ({ type: ['string', 'null'], description });
-const SCHEMA = { type: 'object', additionalProperties: false,
+// The API allows at most 16 fields that can be "a string or null" in one schema, and this one has more than that, so
+// every field is a plain string and "not printed" is an empty string. cleanRead turns empty strings back into null.
+const text = (description) => ({ type: 'string', description: `${description} An empty string when it is not printed or cannot be read.` });
+export const SCHEMA = { type: 'object', additionalProperties: false,
   required: ['document_type', 'confidence', 'supplier_name', 'supplier_abn', 'invoice_number', 'invoice_date', 'due_date', 'order_reference', 'customer_account', 'bill_to', 'deliver_to', 'prices_include_gst', 'lines', 'subtotal', 'gst', 'total', 'bank', 'mentions_bank_change', 'problems'],
   properties: {
     document_type: { type: 'string', enum: ['invoice', 'credit_note', 'statement', 'remittance', 'order_confirmation', 'other'] },
@@ -29,7 +31,7 @@ const SCHEMA = { type: 'object', additionalProperties: false,
     customer_account: text('The customer account number or code the supplier uses for this customer, if printed.'),
     bill_to: text('The bill-to name and address as printed, on one line.'),
     deliver_to: text('The deliver-to or ship-to name and address as printed, on one line.'),
-    prices_include_gst: { type: ['boolean', 'null'], description: 'true when the unit prices and line totals printed on the lines include GST, false when GST is added after, null when it cannot be told.' },
+    prices_include_gst: { type: 'string', enum: ['yes', 'no', 'unknown'], description: 'yes when the unit prices and line totals printed on the lines include GST, no when GST is added after, unknown when it cannot be told.' },
     lines: { type: 'array', description: 'Every charged line, in the order printed, including freight, levies and surcharges.', items: { type: 'object', additionalProperties: false,
       required: ['code', 'description', 'quantity', 'unit', 'weight', 'unit_price', 'line_total'],
       properties: {
@@ -44,7 +46,7 @@ const SCHEMA = { type: 'object', additionalProperties: false,
     subtotal: text('The total before GST exactly as printed.'),
     gst: text('The GST amount exactly as printed.'),
     total: text('The total payable including GST exactly as printed.'),
-    bank: { type: ['object', 'null'], additionalProperties: false, required: ['bsb', 'account_number', 'account_name'], description: 'Bank details for payment printed on the document. Null if none are printed.',
+    bank: { type: 'object', additionalProperties: false, required: ['bsb', 'account_number', 'account_name'], description: 'Bank details for payment printed on the document. Empty strings if none are printed.',
       properties: { bsb: text('BSB as printed.'), account_number: text('Account number as printed.'), account_name: text('Account name as printed.') } },
     mentions_bank_change: { type: 'boolean', description: 'true if the document or the covering email says the supplier\'s bank details are new, changed or updated.' },
     problems: { type: 'string', description: 'One short sentence if pages are missing, blurred or cut off, or the file is not a supplier document. Otherwise an empty string.' },
@@ -52,7 +54,7 @@ const SCHEMA = { type: 'object', additionalProperties: false,
 
 const SYSTEM = `You read supplier documents sent to the accounts mailbox of Stax Burger Co, a burger business with two stores in Adelaide (Prospect and Golden Grove), so that each invoice can be entered as a bill and checked against what was ordered.
 
-Copy what is printed. Every amount goes in as the characters printed on the page, without rounding, converting or working anything out. If the page shows a line total but no unit price, leave the unit price null and do not divide. If a figure is smudged, cut off or could be read two ways, leave it null and set confidence to "unsure". A person checks anything that is not "clear", and a wrong amount here becomes a wrong payment, so an honest null is worth more than a likely guess.
+Copy what is printed. Every amount goes in as the characters printed on the page, without rounding, converting or working anything out. If the page shows a line total but no unit price, leave the unit price as an empty string and do not divide. If a figure is smudged, cut off or could be read two ways, leave it as an empty string and set confidence to "unsure". A person checks anything that is not "clear", and a wrong amount here becomes a wrong payment, so an honest blank is worth more than a likely guess.
 
 Report every charged line, including freight, fuel levies, surcharges and credits. Leave out sub-totals, running totals and lines with no charge.
 
@@ -111,7 +113,7 @@ export function cleanRead(raw) {
     number: clip(raw?.invoice_number, 60), date: isoDate(raw?.invoice_date), dueDate: isoDate(raw?.due_date),
     orderReference: clip(raw?.order_reference, 80), customerAccount: clip(raw?.customer_account, 80),
     billTo: clip(raw?.bill_to, 300), deliverTo: clip(raw?.deliver_to, 300),
-    pricesIncludeGst: typeof raw?.prices_include_gst === 'boolean' ? raw.prices_include_gst : null,
+    pricesIncludeGst: typeof raw?.prices_include_gst === 'boolean' ? raw.prices_include_gst : raw?.prices_include_gst === 'yes' ? true : raw?.prices_include_gst === 'no' ? false : null,
     lines, subtotalCents: money('subtotal', raw?.subtotal), gstCents: money('GST', raw?.gst), totalCents: money('total', raw?.total),
     bank, mentionsBankChange: raw?.mentions_bank_change === true, problems: clip(raw?.problems, 300) ?? '', unclear,
   };
@@ -158,8 +160,17 @@ export function createInvoiceReader({ apiKey = process.env.ANTHROPIC_API_KEY ?? 
       } catch { throw new ReaderError('unavailable', 'The invoice reader did not answer.'); }
       if (response.status === 401 || response.status === 403) throw new ReaderError('key', 'The Anthropic key was not accepted.');
       if (response.status === 429 || response.status >= 500) throw new ReaderError('unavailable', 'The invoice reader is busy. It will be tried again.');
-      // A file Anthropic cannot open (damaged, password protected, too many pages) is unreadable, not an outage.
-      if (response.status === 400 || response.status === 413) return unreadable('The file could not be opened by the reader.');
+      if (response.status === 413) return unreadable('The file is too large for the reader.');
+      if (response.status === 400) {
+        // Two very different things answer 400. A file Anthropic cannot open (damaged, password protected, too many
+        // pages) is a verdict on that file. A request it will not accept is a fault here: it must stop the run with
+        // the reason shown, and leave every email unseen, or a whole inbox is written off as unreadable.
+        let why = '';
+        try { why = clip((await response.json())?.error?.message, 300) ?? ''; } catch { /* no body */ }
+        const aboutTheFile = /\b(pdf|image|file|page|pages|password|encrypted|corrupt|base64|media)\b/i.test(why) && !/schema|output_config|max_tokens|thinking|fallback|beta|anthropic-version|model\b/i.test(why);
+        if (aboutTheFile) return unreadable(`The reader could not open this file: ${why}`);
+        throw new ReaderError('request', `The invoice reader rejected the request${why ? `: ${why}` : '.'}`);
+      }
       if (!response.ok) throw new ReaderError('unavailable', `The invoice reader answered ${response.status}.`);
       const message = await response.json();
       if (message.stop_reason === 'refusal') return unreadable('The reader would not read this file.');

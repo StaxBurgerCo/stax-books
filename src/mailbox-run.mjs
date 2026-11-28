@@ -52,6 +52,21 @@ export function openInvoiceStore(path = ':memory:') {
       }
       return { knownInvoices, usedOrderIds, lastPrices };
     },
+    /**
+     * The first real run (29 Nov 2026) wrote a whole inbox off as unreadable because the reader's request was rejected.
+     * Forget those verdicts, and that their emails were seen, so they are read again. Returns how many were forgotten.
+     */
+    forgetRejectedReads() {
+      const rows = db.prepare("SELECT id, body FROM invoice_results WHERE kind = 'unreadable'").all();
+      const drop = db.prepare('DELETE FROM invoice_results WHERE id = ?'), unsee = db.prepare('DELETE FROM mail_seen WHERE key = ?');
+      let n = 0;
+      for (const row of rows) {
+        const r = JSON.parse(row.body);
+        if (r.summary !== 'The file could not be opened by the reader.') continue;
+        drop.run(row.id); if (r.message?.mailbox && r.message?.id) unsee.run(`${r.message.mailbox}|${r.message.id}`); n += 1;
+      }
+      return n;
+    },
     recordRun(summary, at = new Date().toISOString()) { addRun.run(at, JSON.stringify(summary)); },
     lastRun() { const r = lastRun.get(); return r ? { at: r.at, ...JSON.parse(r.summary) } : null; },
   };
@@ -81,8 +96,9 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
         store.recordRun(summary, new Date(now()).toISOString());
         return summary;
       }
+      const forgotten = store.forgetRejectedReads?.() ?? 0;
       const { knownInvoices, usedOrderIds, lastPrices } = store.known();
-      const since = new Date(Date.parse(store.lastRun()?.readFrom ?? '') || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
+      const since = new Date((forgotten ? 0 : Date.parse(store.lastRun()?.readFrom ?? '')) || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
       const started = new Date(now()).toISOString();
       const out = await readInbox({ mailboxes: connected, reader, audit, settings, seen: store.seen, since,
         books: { ...books, lastPrices, knownInvoices: [...(books.knownInvoices ?? []), ...knownInvoices], usedOrderIds: new Set([...(books.usedOrderIds ?? []), ...usedOrderIds]) } });
