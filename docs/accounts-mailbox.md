@@ -20,7 +20,7 @@ invoice is made out to the other store it is held for the owner (`store-mismatch
 
 `readInbox` returns one result per document: `kind` is `invoice`, `credit-note`, `unreadable`, `not-an-invoice`,
 `bank-notice` or `ignored`. An invoice carries `check` (from `checkInvoice`), `flags` (found while matching),
-`priceChanges` (rises and drops against the catalogue), `bill` (`status` `ready` or `held`, with `heldFor`),
+`priceChanges` (rises and drops against the catalogue once it is trusted; until then against the supplier's last invoice, marked `against: 'last-invoice'`), `bill` (`status` `ready` or `held`, with `heldFor`),
 `forOwner` and `freezeSupplier`. A bill is `ready` only when `checkInvoice` found nothing and there are no flags.
 The bill never carries bank details from the invoice.
 
@@ -89,3 +89,16 @@ The sign-in must be kept encrypted by the service (`tokens.load` / `tokens.save`
 - One file is read as one invoice. A PDF holding several invoices is not split yet.
 - Credit notes are recognised and sent to the owner; they are not yet applied against a bill.
 - The Workforce feed is built on both sides but not switched on: it needs the Workforce pull request merged (Zaynn's word) and the shared secret set on both services.
+
+## The Workforce price list is not trusted yet
+
+Zaynn, 29 Nov 2026: the Workforce price list is off. So Books does not compare invoice prices with it unless the
+books it is given say `catalogueTrusted: true` (`workforceBooksLoader({ catalogueTrusted: () => true })`). The default
+is not trusted. While it is not trusted:
+
+- A price that differs from the list never holds a bill and never produces an email to a supplier about price.
+  Quantities, sums, totals, items not ordered and duplicates are still checked as before.
+- Price changes are worked out against what the same supplier last invoiced for the same product
+  (`changesSinceLastInvoice`, kept across restarts by `openInvoiceStore().known().lastPrices`). They are for Zaynn's
+  price watch only.
+- Turn it on only when Zaynn says the price list is right.

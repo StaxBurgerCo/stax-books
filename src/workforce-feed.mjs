@@ -34,10 +34,10 @@ export function feedToBooks(feed, payees = {}) {
 }
 
 /** For createInvoiceRun: returns null (the run waits) while the feed is not set up or not answering. */
-export function workforceBooksLoader({ baseUrl, token, payees = () => ({}), limits = () => ({}), fetcher = fetch, onError = () => {} }) {
+export function workforceBooksLoader({ baseUrl, token, payees = () => ({}), limits = () => ({}), catalogueTrusted = () => false, fetcher = fetch, onError = () => {} }) {
   return async () => {
     if (!baseUrl || !token) return null;
-    try { return { ...feedToBooks(await fetchWorkforceFeed({ baseUrl, token, fetcher }), await payees()), limits: await limits() }; }
+    try { return { ...feedToBooks(await fetchWorkforceFeed({ baseUrl, token, fetcher }), await payees()), limits: await limits(), catalogueTrusted: (await catalogueTrusted()) === true }; }
     catch (error) { onError(error); return null; }
   };
 }

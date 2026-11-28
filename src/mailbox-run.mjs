@@ -4,7 +4,7 @@
 // It reads the mailboxes with GET only. The one thing it can send is a supplier query, and only when Books is live.
 
 import { DatabaseSync } from 'node:sqlite';
-import { readInbox } from './mailbox-invoices.mjs';
+import { readInbox, rememberPrices } from './mailbox-invoices.mjs';
 import { supplierQuery, sendSupplierQuery } from './mailbox-send.mjs';
 
 const FIRST_LOOK_BACK_DAYS = 14;
@@ -43,13 +43,14 @@ export function openInvoiceStore(path = ':memory:') {
     list(limit = 200) { return rows.all(limit).map((r) => ({ id: r.id, at: r.at, ...JSON.parse(r.body) })); },
     /** Invoices already entered, for catching copies, and the orders already taken by a ready bill. */
     known() {
-      const knownInvoices = [], usedOrderIds = new Set();
+      const knownInvoices = [], usedOrderIds = new Set(), lastPrices = {};
       for (const { body } of invoices.all()) {
         const r = JSON.parse(body);
         if (r.invoice?.number) knownInvoices.push({ supplierId: r.invoice.supplierId, number: r.invoice.number, date: r.invoice.date, totalCents: r.invoice.totalCents });
         if (r.order?.id && r.bill?.status === 'ready') usedOrderIds.add(r.order.id);
+        rememberPrices(lastPrices, r);
       }
-      return { knownInvoices, usedOrderIds };
+      return { knownInvoices, usedOrderIds, lastPrices };
     },
     recordRun(summary, at = new Date().toISOString()) { addRun.run(at, JSON.stringify(summary)); },
     lastRun() { const r = lastRun.get(); return r ? { at: r.at, ...JSON.parse(r.summary) } : null; },
@@ -80,11 +81,11 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
         store.recordRun(summary, new Date(now()).toISOString());
         return summary;
       }
-      const { knownInvoices, usedOrderIds } = store.known();
+      const { knownInvoices, usedOrderIds, lastPrices } = store.known();
       const since = new Date(Date.parse(store.lastRun()?.readFrom ?? '') || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
       const started = new Date(now()).toISOString();
       const out = await readInbox({ mailboxes: connected, reader, audit, settings, seen: store.seen, since,
-        books: { ...books, knownInvoices: [...(books.knownInvoices ?? []), ...knownInvoices], usedOrderIds: new Set([...(books.usedOrderIds ?? []), ...usedOrderIds]) } });
+        books: { ...books, lastPrices, knownInvoices: [...(books.knownInvoices ?? []), ...knownInvoices], usedOrderIds: new Set([...(books.usedOrderIds ?? []), ...usedOrderIds]) } });
       let queries = 0, sent = 0;
       for (const result of out.results) {
         store.save(result, started);
