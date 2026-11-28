@@ -121,3 +121,14 @@ test('morning run: reads each store and day with GET, keeps them, survives a fai
   assert.deepEqual(calls.slice(n).map((c) => c[2]), ['2026-11-24']);
   await assert.rejects(fetchCloseFeed({ baseUrl: 'https://kitchen.example', token, site: 'prospect', date: '2026-11-23', fetcher: async () => Response.json({ site: 'prospect', date: '2026-11-23', schema: 'other' }) }), /understands/);
 });
+
+test('the stores\' real payment type names each map to their own tender', () => {
+  const real = feed('2026-11-28', [close('1', '2026-11-28T22:10:58+10:30', [pay('App Payments', 100, 100), pay('Cash', 200, 190), pay('DoorDash', 300, 300), pay('Loke', 400, 400), pay('Tyro', 500, 500)])]);
+  const rows = closeToRows(real);
+  assert.deepEqual(Object.fromEntries(rows.pos.map((p) => [p.tender, p.grossCents])), { 'app-payments': 100, cash: 200, doordash: 300, loke: 400, eftpos: 500 });
+  assert.deepEqual(rows.unmapped, []);
+  const night = nightlyReport({ feeds: [real], dates: ['2026-11-28'], today: '2026-11-29' }).nights[0];
+  assert.equal(night.status, 'variance');
+  assert.equal(night.varianceCents, -10);
+  assert.deepEqual(night.flags, []);
+});
