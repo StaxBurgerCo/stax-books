@@ -17,6 +17,7 @@ import { createOwnerAccess, hashPassword } from './owner-access.mjs';
 import { sealedFile } from './sealed-file.mjs';
 import { createXeroLink, openTokenStore, xeroSettings, STORES } from './xero-link.mjs';
 import { createMailbox, storeMailboxes } from './mailbox.mjs';
+import { openPayees } from './payees.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 
 const webDir = fileURLToPath(new URL('../web/', import.meta.url));
@@ -58,6 +59,9 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   }
   const { xero, mail } = connections ?? createConnections({ env, fetcher, now });
   const pendingMail = new Map(); // state → { store, verifier, expires }
+  // The confirmed payee list needs the key (it is encrypted) and a real sign-in (the password is asked again).
+  const payees = env.BOOKS_KEY && access.state === 'ready' ? openPayees({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payees.sealed`, key: env.BOOKS_KEY }) : null;
+  const addressOf = (req) => String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? 'unknown').split(',')[0].trim();
 
   const send = (res, status, body, type = 'application/json; charset=utf-8', headers = {}) => {
     res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', ...headers });
@@ -88,7 +92,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
     return `<h1>Connections</h1>${note ? `<p class="note">${esc(note)}</p>` : ''}
       <p class="sub">Mode: <b>${esc(settings.mode)}</b>. ${settings.mode === 'live' ? 'Books can write.' : 'Books only reads. Nothing is paid, posted or sent.'}</p>
       <div class="card">${xeroRows}</div><div class="card">${mailRows}</div>
-      <p><a href="./">Back to the dashboard</a></p>`;
+      <p><a href="payees">Payees</a> · <a href="./">Back to the dashboard</a></p>`;
   }
 
   return createServer(async (req, res) => {
@@ -103,7 +107,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         if (get) return page(res, 200, 'Sign in', loginForm());
         if (req.method === 'POST') {
           if (!sameSite(req)) return page(res, 403, 'Sign in', loginForm('That did not come from this page. Try again.'));
-          const address = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? 'unknown').split(',')[0].trim();
+          const address = addressOf(req);
           let cookie = null;
           try { cookie = access.signIn((await form(req)).get('password') ?? '', address); }
           catch (error) { return page(res, error.status ?? 400, 'Sign in', loginForm(error.message)); }
@@ -124,6 +128,28 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         return send(res, 200, { paused: settings.paused });
       }
 
+      if (path === '/payees' || path === '/payees/remove') {
+        if (!payees) return page(res, 503, 'Payees', '<h1>Payees</h1><p class="sub">The payee list needs the owner sign-in and key to be set up on the server.</p><p><a href="./">Back to the dashboard</a></p>');
+        if (get && path === '/payees') return page(res, 200, 'Payees', payeesPage(payees.list(), url.searchParams.get('note') ?? ''));
+        if (req.method === 'POST') {
+          if (!sameSite(req)) return send(res, 403, { error: 'Not allowed.' });
+          const body = await form(req);
+          const done = (note) => redirect(res, `${path === '/payees' ? '' : '../'}payees?note=${encodeURIComponent(note)}`);
+          let ok = false;
+          try { ok = access.confirm(body.get('password') ?? '', addressOf(req)); } catch (error) { return done(error.message); }
+          if (!ok) { audit.record({ action: 'payee-change-refused', mode: settings.mode, actor: 'owner' }); return done('That password is not right. Nothing was changed.'); }
+          try {
+            if (path === '/payees/remove') {
+              const gone = payees.remove(body.get('supplierId') ?? '');
+              if (gone) audit.record({ action: 'payee-removed', mode: settings.mode, actor: 'owner', detail: { supplier: gone.name, was: gone.was } });
+              return done(gone ? `${gone.name} was removed. Books will not pay them.` : 'That supplier was not on the list.');
+            }
+            const saved = payees.confirm({ supplierId: body.get('supplierId'), name: body.get('name'), bsb: body.get('bsb'), accountNumber: body.get('accountNumber'), accountName: body.get('accountName') }, new Date(now()).toISOString());
+            audit.record({ action: saved.added ? 'payee-added' : saved.changed ? 'payee-bank-changed' : 'payee-confirmed', mode: settings.mode, actor: 'owner', detail: { supplier: saved.name, was: saved.was, now: saved.now } });
+            return done(`${saved.name} is confirmed, paying to ${saved.now}.`);
+          } catch (error) { return done(error.message); }
+        }
+      }
       if (get && path === '/connections') return page(res, 200, 'Connections', connectionsPage(url.searchParams.get('note') ?? ''));
       const back = (note) => redirect(res, `../connections?note=${encodeURIComponent(note)}`);
 
@@ -171,6 +197,20 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   });
 }
 
+const payeesPage = (list, note) => `<h1>Payees</h1>${note ? `<p class="note">${esc(note)}</p>` : ''}
+  <p class="sub">Books pays a supplier only from this list. Nothing on an invoice or in an email can add to it or change it.</p>
+  <div class="card">${list.map((p) => `<div class="row"><div class="main"><b>${esc(p.name)}</b><span>${esc(p.accountName)} · ${esc(p.bsb)} ${esc(p.accountEnding)}${p.changes ? ` · changed ${p.changes} time${p.changes === 1 ? '' : 's'}` : ''}</span></div>
+    <form method="post" action="payees/remove" class="inline"><input type="hidden" name="supplierId" value="${esc(p.supplierId)}"><input name="password" type="password" placeholder="Password" autocomplete="current-password" required aria-label="Owner password"><button class="btn" type="submit">Remove</button></form></div>`).join('') || '<div class="row"><div class="main"><span>No suppliers confirmed yet.</span></div></div>'}</div>
+  <form method="post" action="payees" class="card"><b>Add or change a supplier</b>
+    <label for="sid">Supplier code (as in Workforce)</label><input id="sid" name="supplierId" required maxlength="80" autocapitalize="off">
+    <label for="sn">Supplier name</label><input id="sn" name="name" required maxlength="120">
+    <label for="an">Account name</label><input id="an" name="accountName" required maxlength="32">
+    <label for="bsb">BSB</label><input id="bsb" name="bsb" required inputmode="numeric" maxlength="7" placeholder="000-000">
+    <label for="acc">Account number</label><input id="acc" name="accountNumber" required inputmode="numeric" maxlength="11">
+    <label for="pw">Your password again</label><input id="pw" name="password" type="password" autocomplete="current-password" required>
+    <button class="btn primary" type="submit">Confirm payee</button></form>
+  <p><a href="connections">Connections</a> · <a href="./">Back to the dashboard</a></p>`;
+
 const loginForm = (problem = '') => `<h1>Stax Books</h1>${problem ? `<p class="note">${esc(problem)}</p>` : ''}
   <form method="post" action="login" class="card"><label for="p">Owner password</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus><button class="btn primary" type="submit">Sign in</button></form>`;
 
@@ -186,6 +226,7 @@ const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta char
   .btn { display: inline-block; min-height: 44px; line-height: 44px; padding: 0 16px; border-radius: 12px; border: 1px solid #3a3a3a; background: #1e1e1e; color: #f2f2f2; text-decoration: none; font: inherit; font-weight: 600; cursor: pointer; }
   .btn.primary { background: #f0c330; color: #111; border-color: #f0c330; }
   input { min-height: 44px; border-radius: 12px; border: 1px solid #3a3a3a; background: #101010; color: inherit; padding: 0 12px; font: inherit; }
+  form.inline { display: flex; gap: 8px; flex: none; } form.inline input { width: 110px; } label { color: #a9a9a9; font-size: 14px; }
   .note { background: #1d1a10; border: 1px solid #5a4a12; border-radius: 12px; padding: 10px 12px; }
 </style></head><body><main>${inner}</main></body></html>`;
 

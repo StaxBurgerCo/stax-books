@@ -53,6 +53,15 @@ export function createOwnerAccess({ passwordHash = '', key = '', hosted, now = (
       const body = Buffer.from(JSON.stringify({ exp: now() + SESSION_HOURS * 3600_000 })).toString('base64url');
       return `${COOKIE}=${body}.${sign(body)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}${hosted ? '; Secure' : ''}`;
     },
+    /** Asked again before anything sensitive (bank details). Counts against the same five-tries lock. */
+    confirm(password, address = 'unknown') {
+      if (!ready) return false;
+      const recent = (attempts.get(address) ?? []).filter((t) => t > now() - 15 * 60_000);
+      if (recent.length >= 5) { const error = new Error('Too many tries. Wait 15 minutes.'); error.status = 429; throw error; }
+      if (passwordMatches(password, passwordHash)) return true;
+      attempts.set(address, [...recent, now()]);
+      return false;
+    },
     signOut: () => `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${hosted ? '; Secure' : ''}`,
   };
 }

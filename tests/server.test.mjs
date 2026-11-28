@@ -121,3 +121,21 @@ test('server: a password typed into the host settings works the same as a hash',
   });
   assert.throws(() => createBooksServer({ env: { ...env, BOOKS_OWNER_PASSWORD: 'short' } }), /12 or more/);
 });
+
+test('server: a payee is added or removed only by the signed-in owner giving the password again', async () => {
+  await running({ env: hostedEnv() }, async (base) => {
+    const post = (path, fields, headers = {}) => fetch(`${base}${path}`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base, ...headers }, body: new URLSearchParams(fields) });
+    const payee = { supplierId: 'sup-1', name: 'Made Up Foods', accountName: 'MADE UP FOODS', bsb: '012-345', accountNumber: '12345678' };
+    assert.equal((await post('/payees', { ...payee, password: PASSWORD })).status, 401); // not signed in
+    const cookie = cookieOf(await signIn(base));
+    const note = (r) => decodeURIComponent(new URL(r.headers.get('location'), base).searchParams.get('note'));
+    assert.match(note(await post('/payees', { ...payee, password: 'wrong' }, { cookie })), /Nothing was changed/);
+    assert.equal((await post('/payees', { ...payee, password: PASSWORD }, { cookie, origin: 'https://elsewhere.example' })).status, 403);
+    assert.match(note(await post('/payees', { ...payee, bsb: '12', password: PASSWORD }, { cookie })), /BSB/);
+    assert.match(note(await post('/payees', { ...payee, password: PASSWORD }, { cookie })), /Made Up Foods is confirmed, paying to 012-345 …678/);
+    const page = await (await fetch(`${base}/payees`, { headers: { cookie } })).text();
+    assert.ok(page.includes('Made Up Foods') && page.includes('…678'));
+    assert.ok(!page.includes('12345678'));
+    assert.match(note(await post('/payees/remove', { supplierId: 'sup-1', password: PASSWORD }, { cookie })), /was removed/);
+  });
+});
