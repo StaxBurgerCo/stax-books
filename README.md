@@ -22,3 +22,7 @@ tab, reports, and the scheduler. None of these can be finished without the acces
 ## Run the tests
 
     npm test
+
+## Dashboard
+
+`web/dashboard.html` is the first Books dashboard screen, drawn with sample numbers. Open the file in a browser.
