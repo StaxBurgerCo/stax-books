@@ -23,7 +23,7 @@
       radial-gradient(min(1100px, 95vw) min(800px, 50vh) at 100% 100%, #14a8ad2e, transparent 70%);
     background-attachment: fixed;
   }
-  main { max-width: 1180px; margin: 0 auto; padding: 16px 16px 48px; }
+  main { max-width: 880px; margin: 0 auto; padding: 16px 16px 48px; }
   header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 12px; }
   h1 { font-size: 20px; font-weight: 700; margin: 0; }
   .sample { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: hsl(var(--warn)); border: 1px solid hsl(var(--warn) / .5); border-radius: 999px; padding: 3px 10px; }
@@ -69,6 +69,17 @@
   .bar u { position: absolute; top: -3px; bottom: -3px; width: 2px; background: hsl(var(--foreground)); opacity: .7; }
   .score { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; margin-top: 10px; }
   .empty { color: hsl(var(--muted-foreground)); padding: 12px 0 0; }
+  .cash { display: grid; grid-template-columns: minmax(200px, 1fr) 2fr; gap: 16px; align-items: center; }
+  .cash .chart { min-width: 0; }
+  .card.fold { padding: 0; }
+  .fold summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 20px; }
+  .fold summary::-webkit-details-marker { display: none; }
+  .fold summary .label { flex: 1; }
+  .fold .headline { font-weight: 600; white-space: nowrap; }
+  .fold .chev { color: hsl(var(--muted-foreground)); font-size: 18px; transition: transform 160ms; }
+  .fold[open] .chev { transform: rotate(90deg); }
+  .fold > .rows { margin: 0 20px 16px; padding-top: 4px; }
+  .fold .score { margin-top: 12px; }
   @media (min-width: 900px) {
     .c8 { grid-column: span 8; } .c7 { grid-column: span 7; } .c6 { grid-column: span 6; } .c5 { grid-column: span 5; } .c4 { grid-column: span 4; }
   }
@@ -76,6 +87,9 @@
     main { padding: 12px 12px 40px; }
     .card { padding: 14px; }
     .tiles { grid-template-columns: 1fr 1fr; }
+    .cash { grid-template-columns: 1fr; gap: 8px; }
+    .fold summary { padding: 0 14px; }
+    .fold > .rows { margin: 0 14px 14px; }
     .seg { width: 100%; order: 3; }
     .strong { font-size: 28px; }
     .score { grid-template-columns: 1fr; }
@@ -145,6 +159,7 @@ const DATA = {
 
 let store = 'both';
 let paused = false;
+const opened = new Set(new URLSearchParams(location.search).getAll('open'));
 const $ = (id) => document.getElementById(id);
 const pick = (obj) => store === 'both' ? Object.keys(STORES).map((k) => obj[k]) : [obj[store]];
 const sum = (obj, key) => pick(obj).reduce((t, o) => t + o[key], 0);
@@ -160,7 +175,7 @@ const storeName = (key) => key === 'both' ? 'Both stores' : STORES[key].name;
 
 function cashChart() {
   const keys = store === 'both' ? Object.keys(STORES) : [store];
-  const W = 640, H = 170, L = 34, R = 8, T = 10, B = 22;
+  const W = 640, H = 130, L = 34, R = 8, T = 10, B = 22;
   const all = keys.flatMap((k) => DATA.cash[k].weeks);
   const max = Math.ceil(Math.max(...all) / 10) * 10;
   const x = (i) => L + (i * (W - L - R)) / 12;
@@ -205,56 +220,54 @@ function render() {
       <div class="context" style="margin-top:6px">Target ${target}% of sales, last 7 days</div></div>`;
   };
 
+  const fold = (id, label, headline, tone, body) => `
+    <details class="card fold" data-fold="${id}" ${opened.has(id) ? 'open' : ''}>
+      <summary><span class="label">${label}</span><span class="headline ${tone}">${headline}</span><span class="chev">›</span></summary>
+      <div class="rows">${body}</div>
+    </details>`;
+  const worst = scoreKeys.flatMap((k) => ['food', 'labour'].map((m) => ({ k, m, over: DATA.score[k][m] - DATA.score.target[m] }))).sort((x, y) => y.over - x.over)[0];
+  const today = DATA.activity.filter(inStore);
+  const plain = (cents) => money(cents).replace(/<\/?small>/g, '');
+
   $('grid').innerHTML = `
     <section class="card ${holds.length ? 'urgent' : ''}">
-      <div class="label"><span>Needs you</span><span>${storeName(store)}</span></div>
-      ${holds.length ? `<div class="strong">${holds.length} ${holds.length === 1 ? 'thing' : 'things'} held</div>
-        <div class="context">${money(heldTotal, { whole: true })} is waiting on you. Everything else is running on its own.</div>
-        <div class="rows">${holds.map((h) => `<div class="row">${storeTag(h.store)}<div class="main"><b style="white-space:normal">${h.who} · <span class="${h.level}" style="display:inline;font-size:14px">${h.kind}</span></b><span style="white-space:normal">${h.detail}</span></div><button class="btn small ${h.level === 'crit' ? 'primary' : ''}">${h.action}</button></div>`).join('')}</div>`
-      : `<div class="strong good">Nothing held</div><div class="context">Everything is running on its own.</div>`}
+      <div class="label"><span>Needs you</span><span>${holds.length ? money(heldTotal, { whole: true }) + ' waiting' : ''}</span></div>
+      ${holds.length ? `<div class="rows" style="margin-top:8px">${holds.map((h) => `<div class="row">${storeTag(h.store)}<div class="main"><b>${h.who}</b><span class="${h.level}">${h.kind}</span></div><button class="btn small ${h.level === 'crit' ? 'primary' : ''}">Open</button></div>`).join('')}</div>`
+      : `<div class="strong good">Nothing</div><div class="context">Everything is running on its own.</div>`}
     </section>
 
-    <section class="card feature c7">
-      <div class="label"><span>Cash in the bank, now</span><span>${storeName(store)}</span></div>
-      <div class="strong">${money(cashNow)}</div>
-      <div class="context">${tight ? `<span class="warn">${STORES[tight.k].name} is forecast to dip to $${tight.low}k in week ${tight.week}</span>, its lowest point. Floor is $${tight.floor}k.` : `<span class="good">Stays well above the cash floor</span> for the next 13 weeks.`}</div>
-      <div style="margin-top:12px">${cashChart()}</div>
-      <div class="legend">${scoreKeys.map((k) => `<span><i style="background:${STORES[k].colour}"></i>${STORES[k].name}</span>`).join('')}<span><i style="background:hsl(0 84% 55%)"></i>Cash floor</span><span>Forecast, built from sales forecast, roster, bills, super and tax dates</span></div>
-    </section>
-
-    <section class="card c5">
-      <div class="label"><span>This week</span><span>Runs on its own</span></div>
-      <div class="rows" style="margin-top:8px">${DATA.week.map((w) => `<div class="row"><div class="main"><b style="white-space:normal">${w.what}</b><span>${w.day}</span></div><span class="pill ${w.state === 'deadline' ? 'warn' : 'good'}">${w.state === 'deadline' ? 'Deadline' : 'Scheduled'}</span></div>`).join('')}</div>
+    <section class="card feature">
+      <div class="cash">
+        <div>
+          <div class="label"><span>Cash in the bank</span></div>
+          <div class="strong">${money(cashNow)}</div>
+          <div class="context">${tight ? `<span class="warn">${STORES[tight.k].name} dips to $${tight.low}k in week ${tight.week}</span>` : `<span class="good">Above the floor for 13 weeks</span>`}</div>
+        </div>
+        <div class="chart">${cashChart()}</div>
+      </div>
     </section>
 
     <div class="tiles">
-      <div class="tile"><div class="label">Bills due, next 7 days</div><div class="fig">${money(t.bills)}</div><div class="context">${t.billsN} bills, paid Thursday</div></div>
-      <div class="tile"><div class="label">Next pay run, Tue</div><div class="fig">${money(t.pay)}</div><div class="context">${t.staff} staff, net pay, estimate from the roster</div></div>
-      <div class="tile"><div class="label">Super, last pay run</div><div class="fig ${t.days <= 2 ? 'crit' : 'good'}">${t.days} days left</div><div class="context">${money(t.superC, { whole: true })} sent, waiting for the funds to confirm</div></div>
-      <div class="tile"><div class="label">Held up</div><div class="fig ${heldTotal ? 'warn' : 'good'}">${money(heldTotal)}</div><div class="context">${holds.length} held for you, ${inv.held} with suppliers</div></div>
+      <div class="tile"><div class="label">Bills this week</div><div class="fig">${money(t.bills, { whole: true })}</div><div class="context">${t.billsN} bills, Thursday</div></div>
+      <div class="tile"><div class="label">Pay run Tuesday</div><div class="fig">${money(t.pay, { whole: true })}</div><div class="context">${t.staff} staff</div></div>
+      <div class="tile"><div class="label">Super</div><div class="fig ${t.days <= 2 ? 'crit' : 'good'}">${t.days} days left</div><div class="context">On time</div></div>
+      <div class="tile"><div class="label">Supplier prices</div><div class="fig ${priceNet > 0 ? 'warn' : 'good'}">${priceNet > 0 ? '+' : '-'}${money(Math.abs(priceNet), { whole: true })}</div><div class="context">a week, ${prices.length} changes</div></div>
     </div>
 
-    <section class="card c6">
-      <div class="label"><span>Supplier prices, last 30 days</span><span class="${priceNet > 0 ? 'warn' : 'good'}">${priceNet > 0 ? 'Costing' : 'Saving'} ${money(Math.abs(priceNet), { whole: true })} a week</span></div>
-      <div class="rows" style="margin-top:8px">${prices.map((p) => `<div class="row"><div class="main"><b>${p.item}</b><span>${p.supplier} · ${p.permanent ? 'seen twice, likely permanent' : 'seen once'}</span></div><div class="fig ${p.pct > 0 ? 'crit' : 'good'}">${p.pct > 0 ? '▲' : '▼'} ${Math.abs(p.pct).toFixed(1)}%<span>${money(p.fromCents).replace(/<\/?small>/g, '')} to ${money(p.toCents).replace(/<\/?small>/g, '')}</span></div></div>`).join('')}</div>
-    </section>
-
-    <section class="card c6">
-      <div class="label"><span>Invoices, this week</span><span>${invTotal} received at accounts@</span></div>
-      <div class="share">
+    ${fold('prices', 'Supplier prices', `<span class="crit">${prices.filter((p) => p.pct > 0).length} up</span> · <span class="good">${prices.filter((p) => p.pct < 0).length} down</span>`, '', prices.map((p) => `<div class="row"><div class="main"><b>${p.item}</b><span>${p.supplier}${p.permanent ? ' · likely permanent' : ''}</span></div><div class="fig ${p.pct > 0 ? 'crit' : 'good'}">${p.pct > 0 ? '▲' : '▼'} ${Math.abs(p.pct).toFixed(1)}%<span>${plain(p.fromCents)} to ${plain(p.toCents)}</span></div></div>`).join(''))}
+    ${fold('score', 'Food and labour', worst.over > 0 ? `${STORES[worst.k].name} ${worst.m} ${worst.over.toFixed(1)} over` : 'On target', worst.over > 0 ? 'warn' : 'good', `<div class="score">${scoreKeys.map((k) => scoreBar(k, 'food')).join('')}${scoreKeys.map((k) => scoreBar(k, 'labour')).join('')}</div>`)}
+    ${fold('invoices', 'Invoices', `${invTotal} in · <span class="${inv.held ? 'warn' : 'good'}">${inv.held} held</span>`, '', `<div class="share">
         <i style="width:${(inv.paid / invTotal) * 100}%;background:hsl(var(--good))"></i>
         <i style="width:${(inv.queued / invTotal) * 100}%;background:var(--chart-grey)"></i>
         <i style="width:${(inv.held / invTotal) * 100}%;background:hsl(var(--warn))"></i>
-        <i style="width:${(inv.reading / invTotal) * 100}%;background:hsl(var(--muted))"></i>
       </div>
-      <div class="legend"><span><i style="background:hsl(var(--good))"></i>${inv.paid} paid</span><span><i style="background:var(--chart-grey)"></i>${inv.queued} queued for Thursday</span><span><i style="background:hsl(var(--warn))"></i>${inv.held} held with an issue</span><span><i style="background:hsl(var(--muted));border:1px solid var(--hair)"></i>${inv.reading} being read</span></div>
-      <div class="score">${scoreKeys.map((k) => scoreBar(k, 'food')).join('')}${scoreKeys.map((k) => scoreBar(k, 'labour')).join('')}</div>
-    </section>
+      <div class="legend"><span><i style="background:hsl(var(--good))"></i>${inv.paid} paid</span><span><i style="background:var(--chart-grey)"></i>${inv.queued} queued</span><span><i style="background:hsl(var(--warn))"></i>${inv.held} held</span></div>`)}
+    ${fold('week', 'This week', 'Pay run Tue · Bills Thu', '', DATA.week.map((w) => `<div class="row"><div class="main"><b style="white-space:normal;font-weight:500">${w.what}</b><span>${w.day}</span></div></div>`).join(''))}
+    ${fold('log', 'Today', `${today.length} done`, '', today.map((a) => `<div class="row">${storeTag(a.store)}<div class="main"><b style="white-space:normal;font-weight:500">${a.what}</b><span>${a.at} · ${a.result}</span></div></div>`).join(''))}`;
 
-    <section class="card">
-      <div class="label"><span>What it did today</span><span>Full log</span></div>
-      <div class="rows" style="margin-top:8px">${DATA.activity.filter(inStore).map((a) => `<div class="row">${storeTag(a.store)}<div class="main"><b style="white-space:normal;font-weight:500">${a.what}</b><span>${a.at} · ${storeName(a.store)}</span></div><div class="fig" style="font-weight:500;font-size:13px">${a.result}</div></div>`).join('')}</div>
-    </section>`;
+  for (const d of document.querySelectorAll('details.fold')) {
+    d.addEventListener('toggle', () => { if (d.open) opened.add(d.dataset.fold); else opened.delete(d.dataset.fold); });
+  }
 }
 
 $('stores').addEventListener('click', (e) => { const k = e.target.dataset.store; if (k) { store = k; render(); } });
