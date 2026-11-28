@@ -5,12 +5,26 @@
 
 import { createHash } from 'node:crypto';
 import { checkInvoice, canAutoApprove, TO_OWNER } from './invoice-checks.mjs';
-import { prepareInvoice, mentionsBankChange, matchSupplier } from './invoice-reader-match.mjs';
+import { prepareInvoice, mentionsBankChange, matchSupplier, changesSinceLastInvoice } from './invoice-reader-match.mjs';
 import { unreadable, ReaderError } from './invoice-reader.mjs';
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const brief = (m) => ({ id: m.internetMessageId ?? m.id, from: m.from, subject: m.subject, receivedAt: m.receivedAt, mailbox: m.mailbox ?? null, store: m.store ?? null });
 const NOT_INVOICES = { statement: 'A statement, not an invoice.', remittance: 'A remittance advice, not an invoice.', order_confirmation: 'An order confirmation, not an invoice.', other: 'Not a supplier invoice.' };
+
+/** Keep the newest invoiced price per supplier and product. `into` is { [supplierId]: { [sku]: { unitCents, basis, number, date } } }. */
+export function rememberPrices(into, result) {
+  const bill = result?.bill;
+  if (result?.kind !== 'invoice' || !bill?.supplierId) return into;
+  const mine = (into[bill.supplierId] ??= {});
+  for (const l of bill.lines ?? []) {
+    if (!l.sku || /^(UNLISTED|EXTRA):/.test(l.sku) || !(l.unitCents > 0)) continue;
+    const had = mine[l.sku];
+    if (had && had.date && bill.date && had.date > bill.date) continue;
+    mine[l.sku] = { unitCents: l.unitCents, basis: bill.pricesIncludeGst ? 'inc' : 'ex', number: bill.number ?? null, date: bill.date ?? null };
+  }
+  return into;
+}
 
 /**
  * One read document, checked. Pure apart from the reading it is given.
@@ -38,10 +52,11 @@ export function checkReading({ reading, message, file, books }) {
   }
   const check = checkInvoice(invoice, context);
   const name = (sku) => lines.find((l) => l.sku === sku)?.description ?? sku;
-  const priceChanges = [
+  // With a trusted price list, changes are against the list. Without one, against what this supplier last invoiced.
+  const priceChanges = prepared.catalogueTrusted ? [
     ...check.issues.filter((i) => i.code === 'price').map((i) => ({ sku: i.sku, name: name(i.sku), direction: 'up', fromCents: i.fromCents, toCents: i.toCents, percent: i.percent })),
     ...check.notes.filter((n) => n.code === 'price-drop').map((n) => ({ sku: n.sku, name: name(n.sku), direction: 'down', fromCents: n.fromCents, toCents: n.toCents, percent: n.percent })),
-  ];
+  ] : changesSinceLastInvoice({ lines, supplier, basis: prepared.basis, last: books.lastPrices?.[supplier?.id] ?? {}, toleranceCents: books.limits?.priceToleranceCents ?? 0 });
   const freezeSupplier = [...check.issues, ...flags].some((i) => i.freezeSupplier);
   const heldFor = [...check.issues, ...flags].map((i) => i.code);
   const ready = canAutoApprove(check) && flags.length === 0;
@@ -72,6 +87,7 @@ export async function processMessage({ message, files = [], reader, books }) {
     if (result.kind === 'invoice' && result.invoice.number) {
       // Later files in the same run see this invoice as known, so a copy attached twice is caught.
       books.knownInvoices = [...(books.knownInvoices ?? []), { supplierId: result.invoice.supplierId, number: result.invoice.number, date: result.invoice.date, totalCents: result.invoice.totalCents }];
+      rememberPrices(books.lastPrices ??= {}, result);
       if (result.order && result.bill?.status === 'ready') (books.usedOrderIds ??= new Set()).add(result.order.id);
     }
     results.push(result);

@@ -83,6 +83,27 @@ export function catalogueFor(supplier, basis) {
   return out;
 }
 
+/**
+ * Price movements against what the same supplier last invoiced for the same product, for when the price list cannot be
+ * trusted. These are for the owner's price watch only: a supplier putting a price up is not a mistake on the invoice.
+ * @param {Array} lines matched lines  @param {object} last { [sku]: { unitCents, basis, number, date } }
+ */
+export function changesSinceLastInvoice({ lines, supplier, basis, last = {}, toleranceCents = 0 }) {
+  const out = [];
+  for (const l of lines) {
+    const was = last[l.sku];
+    if (!l.listed || l.unitCents == null || !was || !(was.unitCents > 0)) continue;
+    const taxed = supplier?.products?.find((p) => p.id === l.sku)?.taxMethod !== 'gst-free';
+    let from = was.unitCents;
+    if (taxed && was.basis === 'inc' && basis === 'ex') from = Math.round(from / 1.1);
+    if (taxed && was.basis === 'ex' && basis === 'inc') from = Math.round(from * 1.1);
+    if (Math.abs(l.unitCents - from) <= toleranceCents) continue;
+    out.push({ sku: l.sku, name: l.description, direction: l.unitCents > from ? 'up' : 'down', fromCents: from, toCents: l.unitCents,
+      percent: Math.round(((l.unitCents - from) / from) * 1000) / 10, against: 'last-invoice', lastInvoice: was.number ?? null });
+  }
+  return out;
+}
+
 /** Give every invoice line the catalogue product it is, by the supplier's code first and the name second. */
 export function matchLines(reading, supplier) {
   const products = (supplier?.products ?? []);
@@ -153,12 +174,15 @@ export function prepareInvoice({ reading, sender, emailText = '', mailboxStore =
     if (!store) flags.push(flag('store-unknown', 'Could not tell which store this invoice is for.'));
   }
   const basis = lineBasis(reading);
+  const catalogueTrusted = books.catalogueTrusted === true;
   const invoice = { supplierId: supplier?.id ?? null, number: reading.number, date: reading.date, dueDate: reading.dueDate, store,
     totalCents: reading.totalCents, gstCents: reading.gstCents ?? 0, readable: reading.readable,
     lines: lines.map(({ sku, description, qty, unitCents, lineCents, sumChecked, extra }) => ({ sku, description, qty, unitCents, lineCents, ...(sumChecked ? { sumChecked: true } : {}), ...(extra ? { extra: true } : {}) })),
     bank: reading.bank?.bsb && reading.bank?.accountNumber ? { bsb: reading.bank.bsb, accountNumber: reading.bank.accountNumber } : null };
   const context = { supplier: supplier ? { id: supplier.id, name: supplier.name, confirmed: supplier.confirmed === true, bank: supplier.bank ?? null } : null,
     order: order ? { store: order.store, lines: order.lines.map((l) => ({ sku: l.sku, qty: l.qty, ...(l.received != null ? { received: l.received } : {}) })) } : null,
-    catalogue: catalogueFor(supplier, basis), knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {} };
-  return { invoice, context, supplier, how, store, order, lines, basis, flags };
+    // The Workforce price list is only an agreed price once Zaynn says it is right (books.catalogueTrusted). Until then
+    // nothing is compared with it, so a wrong list price can never hold a bill or send a supplier an email about price.
+    catalogue: catalogueTrusted ? catalogueFor(supplier, basis) : {}, knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {} };
+  return { invoice, context, supplier, how, store, order, lines, basis, flags, catalogueTrusted };
 }

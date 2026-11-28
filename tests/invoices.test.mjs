@@ -5,7 +5,7 @@ import { createMailbox, memoryTokens, checkScopes, attachmentKind, storeMailboxe
 import { cleanRead, createInvoiceReader } from '../src/invoice-reader.mjs';
 import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, prepareInvoice, catalogueFor } from '../src/invoice-reader-match.mjs';
 import { fromWorkforce } from '../src/invoice-reader-workforce.mjs';
-import { checkReading, processMessage, readInbox, memorySeen } from '../src/mailbox-invoices.mjs';
+import { checkReading, processMessage, readInbox, memorySeen, rememberPrices } from '../src/mailbox-invoices.mjs';
 import { openAudit } from '../src/audit.mjs';
 import { fetchWorkforceFeed, feedToBooks, workforceBooksLoader } from '../src/workforce-feed.mjs';
 import { openInvoiceStore, createInvoiceRun } from '../src/mailbox-run.mjs';
@@ -35,7 +35,8 @@ const workforce = () => ({
   ],
 });
 const payees = { greens: { confirmed: true, bank: { bsb: '062-000', accountNumber: '12345678' } }, packs: { confirmed: true, bank: { bsb: '033-000', accountNumber: '87654321' } } };
-const books = () => ({ ...fromWorkforce(workforce(), payees), knownInvoices: [], usedOrderIds: new Set(), limits: { priceToleranceCents: 0 } });
+// catalogueTrusted: true is the state once Zaynn says the Workforce price list is right. The default is not trusted.
+const books = (more = {}) => ({ ...fromWorkforce(workforce(), payees), knownInvoices: [], usedOrderIds: new Set(), limits: { priceToleranceCents: 0 }, catalogueTrusted: true, ...more });
 
 // What the reader returns for a clean Sample Greens invoice to Prospect (the model's JSON, before cleaning).
 const greensRaw = (over = {}) => ({ document_type: 'invoice', confidence: 'clear', supplier_name: 'Sample Greens Pty Ltd', supplier_abn: '11 222 333 444',
@@ -177,6 +178,45 @@ test('invoice: a price rise is flagged with the dollars in question, a price dro
     { code: 'TOM10', description: 'TOMATOES 10KG', quantity: '4', unit: 'CTN', unit_price: '26.00', line_total: '104.00' }], subtotal: '284.00', total: '284.00' }));
   assert.equal(down.priceChanges[0].direction, 'down');
   assert.equal(down.bill.status, 'ready');
+});
+
+test('price list not trusted: a price over the list does not hold the bill or go to the supplier', () => {
+  const r = run(greensRaw({ lines: [
+    { code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '6', unit: 'CTN', unit_price: '35.00', line_total: '210.00' },
+    { code: 'TOM10', description: 'TOMATOES 10KG', quantity: '4', unit: 'CTN', unit_price: '26.00', line_total: '104.00' }], subtotal: '314.00', total: '314.00' }),
+  email(), books({ catalogueTrusted: false }));
+  assert.deepEqual(r.check.issues, []);
+  assert.equal(r.check.heldCents, 0);
+  assert.equal(r.bill.status, 'ready');
+  assert.deepEqual(r.priceChanges, []);
+  assert.equal(supplierQuery(r, books().suppliers.greens).email, null);
+  // Not saying it is trusted is the same as not trusted.
+  const b = books(); delete b.catalogueTrusted;
+  assert.equal(run(greensRaw({ lines: [
+    { code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '6', unit: 'CTN', unit_price: '35.00', line_total: '210.00' },
+    { code: 'TOM10', description: 'TOMATOES 10KG', quantity: '4', unit: 'CTN', unit_price: '26.00', line_total: '104.00' }], subtotal: '314.00', total: '314.00' }), email(), b).bill.status, 'ready');
+});
+
+test('price list not trusted: price changes are told against the last invoice from the same supplier', () => {
+  const b = books({ catalogueTrusted: false });
+  const first = run(greensRaw(), email(), b);
+  assert.deepEqual(first.priceChanges, []);
+  rememberPrices(b.lastPrices ??= {}, first);
+  assert.equal(b.lastPrices.greens['g-lett'].unitCents, 3200);
+  b.orders.push({ ...b.orders.find((o) => o.id === 'ord-1'), id: 'ord-9' }); b.usedOrderIds.add('ord-1');
+  const next = run(greensRaw({ invoice_number: 'SG-2001', lines: [
+    { code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '6', unit: 'CTN', unit_price: '35.00', line_total: '210.00' },
+    { code: 'TOM10', description: 'TOMATOES 10KG', quantity: '4', unit: 'CTN', unit_price: '24.00', line_total: '96.00' }], subtotal: '306.00', total: '306.00' }), email(), b);
+  assert.deepEqual(next.priceChanges.map((c) => [c.sku, c.direction, c.fromCents, c.toCents, c.percent, c.against]),
+    [['g-lett', 'up', 3200, 3500, 9.4, 'last-invoice'], ['g-tom', 'down', 2600, 2400, -7.7, 'last-invoice']]);
+  assert.equal(next.bill.status, 'ready');
+  assert.equal(next.check.heldCents, 0);
+});
+
+test('price list not trusted: the kept results give the last invoiced prices back after a restart', () => {
+  const store = openInvoiceStore();
+  store.save(run(greensRaw(), email(), books({ catalogueTrusted: false })));
+  assert.deepEqual(store.known().lastPrices.greens['g-tom'], { unitCents: 2600, basis: 'ex', number: store.known().knownInvoices[0].number, date: store.known().knownInvoices[0].date });
 });
 
 test('invoice: billed more than was received is caught from the Workforce delivery check', () => {
