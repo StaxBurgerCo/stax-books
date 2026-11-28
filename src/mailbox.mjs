@@ -1,4 +1,5 @@
-// Reads the accounts mailbox (accounts@staxburger.co) through Microsoft Graph. Read-only by construction:
+// Reads a store's accounts mailbox through Microsoft Graph. There is one mailbox per store (Prospect and Golden
+// Grove), so the mailbox an invoice arrived in says which store it is for. Read-only by construction:
 // - the only Graph request this file can make is a GET (there is no code path for another method);
 // - it asks Microsoft for Mail.Read only, and refuses a sign-in that came back able to send or change mail;
 // - it never marks a message read, moves it or deletes it. What has been handled is remembered on our side.
@@ -8,7 +9,6 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 
-export const MAILBOX = 'accounts@staxburger.co';
 export const MAILBOX_SCOPES = ['offline_access', 'https://graph.microsoft.com/User.Read', 'https://graph.microsoft.com/Mail.Read'];
 /** When accounts@ is a shared mailbox opened by another sign-in (for example admin@). */
 export const SHARED_MAILBOX_SCOPES = [...MAILBOX_SCOPES, 'https://graph.microsoft.com/Mail.Read.Shared'];
@@ -49,11 +49,12 @@ export function attachmentKind(attachment) {
  *   config   { tenantId, clientId, clientSecret?, redirectUri? }   the Microsoft app registration "Stax Books"
  *   tokens   { load(): object|null, save(o) }  where the sign-in is kept (encrypted at rest by the caller)
  *   fetcher  fetch-compatible, injected in tests
- *   mailbox  the address to read; defaults to accounts@staxburger.co
+ *   mailbox  the address to read
+ *   store    the store this mailbox belongs to: 'prospect' or 'grove'
  *   shared   true when the mailbox is a shared one opened through another sign-in
  */
-export function createMailbox({ config, tokens, fetcher = fetch, mailbox = MAILBOX, shared = false, now = () => Date.now() }) {
-  if (!config?.tenantId || !config?.clientId) throw new MailboxError('not-set-up', 'The accounts mailbox is not connected yet.');
+export function createMailbox({ config, tokens, fetcher = fetch, mailbox, store = null, shared = false, now = () => Date.now() }) {
+  if (!config?.tenantId || !config?.clientId || !mailbox) throw new MailboxError('not-set-up', 'The accounts mailbox is not connected yet.');
   const scopes = (shared ? SHARED_MAILBOX_SCOPES : MAILBOX_SCOPES).join(' ');
   const root = shared ? `${GRAPH}/users/${encodeURIComponent(mailbox)}` : `${GRAPH}/me`;
 
@@ -119,6 +120,7 @@ export function createMailbox({ config, tokens, fetcher = fetch, mailbox = MAILB
 
   return {
     mailbox,
+    store,
     status() {
       const saved = tokens.load();
       return { connected: Boolean(saved?.refreshToken), account: saved?.account ?? null, connectedAt: saved?.connectedAt ?? null, readOnly: true };
@@ -202,4 +204,13 @@ export function createMailbox({ config, tokens, fetcher = fetch, mailbox = MAILB
 export function memoryTokens(initial = null) {
   let value = initial;
   return { load: () => value, save: (next) => { value = next; } };
+}
+
+/**
+ * The two store mailboxes from the settings: BOOKS_MAIL_PROSPECT and BOOKS_MAIL_GROVE hold the addresses.
+ * @returns {Array<{ store: string, mailbox: string }>}
+ */
+export function storeMailboxes(env = process.env) {
+  return [['prospect', env.BOOKS_MAIL_PROSPECT], ['grove', env.BOOKS_MAIL_GROVE]]
+    .filter(([, address]) => address).map(([store, address]) => ({ store, mailbox: String(address).trim().toLowerCase() }));
 }

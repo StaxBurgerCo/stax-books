@@ -1,7 +1,7 @@
 // Supplier invoices from the accounts mailbox. Everything here is made up: names, ABNs, bank numbers, prices.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMailbox, memoryTokens, checkScopes, attachmentKind, MailboxError } from '../src/mailbox.mjs';
+import { createMailbox, memoryTokens, checkScopes, attachmentKind, storeMailboxes, MailboxError } from '../src/mailbox.mjs';
 import { cleanRead, createInvoiceReader } from '../src/invoice-reader.mjs';
 import { matchSupplier, matchStore, matchOrder, matchLines, mentionsBankChange, prepareInvoice, catalogueFor } from '../src/invoice-reader-match.mjs';
 import { fromWorkforce } from '../src/invoice-reader-workforce.mjs';
@@ -240,7 +240,7 @@ test('other documents: statements are not entered, credit notes and unknown send
 });
 
 // ---- the mailbox ----
-function fakeGraph({ scope = 'offline_access User.Read Mail.Read', me = 'accounts@staxburger.co', pages = [], attachments = {} } = {}) {
+function fakeGraph({ scope = 'offline_access User.Read Mail.Read', me = 'prospect.accounts@stax.example', pages = [], attachments = {} } = {}) {
   const calls = [];
   const fetcher = async (url, init) => {
     calls.push({ url, method: init.method });
@@ -272,11 +272,11 @@ test('mailbox: connects with a code, refuses the wrong account, and every mailbo
   const graph = fakeGraph({ pages: [{ value: [graphMessage('a')], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?page=2' }, { value: [graphMessage('b', { hasAttachments: false })] }],
     attachments: { a: [pdf(), { ...pdf('logo.png'), contentType: 'image/png', isInline: true }, { ...pdf('prices.xlsx'), contentType: 'application/vnd.ms-excel' }] } });
   const tokens = memoryTokens();
-  const mailbox = createMailbox({ config: { tenantId: 't', clientId: 'c' }, tokens, fetcher: graph.fetcher });
+  const mailbox = createMailbox({ mailbox: 'prospect.accounts@stax.example', store: 'prospect', config: { tenantId: 't', clientId: 'c' }, tokens, fetcher: graph.fetcher });
   assert.equal(mailbox.status().connected, false);
   const start = await mailbox.startSignIn();
   assert.equal(start.userCode, 'ABCD-1234');
-  assert.deepEqual(await mailbox.finishSignIn(start.deviceCode), { connected: true, account: 'accounts@staxburger.co' });
+  assert.deepEqual(await mailbox.finishSignIn(start.deviceCode), { connected: true, account: 'prospect.accounts@stax.example' });
   const messages = await mailbox.listMessages({ since: '2026-11-20T00:00:00Z' });
   assert.deepEqual(messages.map((m) => [m.id, m.from]), [['a', 'accounts@samplegreens.example'], ['b', 'accounts@samplegreens.example']]);
   const got = await mailbox.attachments('a');
@@ -287,9 +287,9 @@ test('mailbox: connects with a code, refuses the wrong account, and every mailbo
   assert.ok(graphCalls.every((c) => c.method === 'GET'));
   assert.ok(graph.calls.filter((c) => c.method !== 'GET').every((c) => c.url.startsWith('https://login.microsoftonline.com/')));
 
-  const wrong = createMailbox({ config: { tenantId: 't', clientId: 'c' }, tokens: memoryTokens(), fetcher: fakeGraph({ me: 'admin@staxburger.co' }).fetcher });
-  await assert.rejects(wrong.finishSignIn('dev'), /Sign in as accounts@staxburger.co/);
-  const tooMuch = createMailbox({ config: { tenantId: 't', clientId: 'c' }, tokens: memoryTokens(), fetcher: fakeGraph({ scope: 'Mail.Read Mail.Send' }).fetcher });
+  const wrong = createMailbox({ mailbox: 'prospect.accounts@stax.example', store: 'prospect', config: { tenantId: 't', clientId: 'c' }, tokens: memoryTokens(), fetcher: fakeGraph({ me: 'admin@stax.example' }).fetcher });
+  await assert.rejects(wrong.finishSignIn('dev'), /Sign in as prospect.accounts@stax.example/);
+  const tooMuch = createMailbox({ mailbox: 'prospect.accounts@stax.example', store: 'prospect', config: { tenantId: 't', clientId: 'c' }, tokens: memoryTokens(), fetcher: fakeGraph({ scope: 'Mail.Read Mail.Send' }).fetcher });
   await assert.rejects(tooMuch.finishSignIn('dev'), /read-only/);
   assert.equal(attachmentKind({ name: 'scan.JPG', contentType: 'application/octet-stream' }).kind, 'image');
 });
@@ -298,13 +298,13 @@ test('mailbox: the web sign-in asks Microsoft for read access only and uses the 
   const graph = fakeGraph();
   const bodies = [];
   const fetcher = async (url, init) => { if (init.body) bodies.push(String(init.body)); return graph.fetcher(url, init); };
-  const mailbox = createMailbox({ config: { tenantId: 't', clientId: 'c', clientSecret: 'made-up-secret', redirectUri: 'https://books.example/mail/callback' }, tokens: memoryTokens(), fetcher });
+  const mailbox = createMailbox({ mailbox: 'prospect.accounts@stax.example', store: 'prospect', config: { tenantId: 't', clientId: 'c', clientSecret: 'made-up-secret', redirectUri: 'https://books.example/mail/callback' }, tokens: memoryTokens(), fetcher });
   const start = mailbox.signInUrl();
   const asked = new URL(start.url).searchParams;
   assert.equal(asked.get('scope'), 'offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.Read');
   assert.equal(asked.get('redirect_uri'), 'https://books.example/mail/callback');
   assert.equal(asked.get('code_challenge_method'), 'S256');
-  assert.deepEqual(await mailbox.completeSignIn({ code: 'code', verifier: start.verifier }), { connected: true, account: 'accounts@staxburger.co' });
+  assert.deepEqual(await mailbox.completeSignIn({ code: 'code', verifier: start.verifier }), { connected: true, account: 'prospect.accounts@stax.example' });
   assert.match(bodies[0], /grant_type=authorization_code/);
   assert.match(bodies[0], /client_secret=made-up-secret/);
   assert.equal(start.url.includes('made-up-secret'), false);
@@ -312,7 +312,7 @@ test('mailbox: the web sign-in asks Microsoft for read access only and uses the 
 
 test('inbox: new emails are read once, results are logged with bank details hidden, an outage leaves the email for next time', async () => {
   const graph = fakeGraph({ pages: [{ value: [graphMessage('a'), graphMessage('b', { hasAttachments: false, subject: 'Lunch?' , body: { content: 'See you Friday' } })] }], attachments: { a: [pdf('SG-1001.pdf')] } });
-  const mailbox = createMailbox({ config: { tenantId: 't', clientId: 'c' }, tokens: memoryTokens({ refreshToken: 'r', accessToken: 'a', expires: Date.now() + 3600000, scope: 'Mail.Read' }), fetcher: graph.fetcher });
+  const mailbox = createMailbox({ mailbox: 'prospect.accounts@stax.example', store: 'prospect', config: { tenantId: 't', clientId: 'c' }, tokens: memoryTokens({ refreshToken: 'r', accessToken: 'a', expires: Date.now() + 3600000, scope: 'Mail.Read' }), fetcher: graph.fetcher });
   let reads = 0;
   const reader = { read: async () => { reads += 1; return cleanRead(greensRaw()); } };
   const seen = memorySeen(), audit = openAudit(), b = books();
@@ -332,6 +332,29 @@ test('inbox: new emails are read once, results are logged with bank details hidd
   const stopped = await readInbox({ mailbox, reader: down, books: books(), seen: freshSeen });
   assert.match(stopped.stopped, /busy/);
   assert.deepEqual(freshSeen.all(), []);
+});
+
+test('two mailboxes: the mailbox decides the store, and an invoice made out to the other store goes to the owner', async () => {
+  assert.deepEqual(storeMailboxes({ BOOKS_MAIL_PROSPECT: 'Prospect.Accounts@stax.example', BOOKS_MAIL_GROVE: 'gg.accounts@stax.example' }),
+    [{ store: 'prospect', mailbox: 'prospect.accounts@stax.example' }, { store: 'grove', mailbox: 'gg.accounts@stax.example' }]);
+  // No account reference or address on the invoice: the Prospect mailbox alone settles the store.
+  const bare = run(greensRaw({ customer_account: null, deliver_to: null }), email({ store: 'prospect', mailbox: 'prospect.accounts@stax.example' }));
+  assert.equal(bare.store, 'prospect');
+  assert.equal(bare.bill.status, 'ready');
+  // The same Prospect invoice landing in the Golden Grove mailbox is held.
+  const crossed = run(greensRaw(), email({ store: 'grove', mailbox: 'gg.accounts@stax.example' }));
+  assert.ok(crossed.flags.some((f) => f.code === 'store-mismatch'));
+  assert.equal(crossed.bill.status, 'held');
+  assert.equal(crossed.forOwner, true);
+
+  const box = (store, address, id) => createMailbox({ mailbox: address, store, config: { tenantId: 't', clientId: 'c' },
+    tokens: memoryTokens({ refreshToken: 'r', accessToken: 'a', expires: Date.now() + 3600000, scope: 'Mail.Read' }),
+    fetcher: fakeGraph({ pages: [{ value: [graphMessage(id)] }], attachments: { [id]: [pdf()] } }).fetcher });
+  const reader = { read: async ({ email: e }) => cleanRead(e.subject === 'Invoice' ? greensRaw({ customer_account: null, deliver_to: null, invoice_number: `SG-${reads += 1}`,
+    lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '2', unit: 'CTN', unit_price: '32.00', line_total: '64.00' }], subtotal: '64.00', total: '64.00' }) : {}) };
+  let reads = 0;
+  const out = await readInbox({ mailboxes: [box('prospect', 'prospect.accounts@stax.example', 'p1'), box('grove', 'gg.accounts@stax.example', 'g1')], reader, books: books() });
+  assert.deepEqual(out.results.map((r) => [r.message.store, r.store, r.order?.id ?? null]), [['prospect', 'prospect', 'ord-1'], ['grove', 'grove', 'ord-2']]);
 });
 
 test('inbox: the same invoice attached twice is caught as a copy', async () => {

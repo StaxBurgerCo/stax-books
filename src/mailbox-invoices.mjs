@@ -1,4 +1,4 @@
-// The accounts inbox, end to end: new emails -> their PDF and picture attachments -> a reading -> the supplier,
+// The two store accounts inboxes, end to end: new emails -> their PDF and picture attachments -> a reading -> the supplier,
 // store and Workforce order -> checkInvoice -> a bill that is ready, or held with the reason and who it goes to.
 // Reads only. It sends nothing, changes nothing in the mailbox and writes nothing to Xero: a ready bill is
 // handed to the rest of Books, which enters it through guardedWrite.
@@ -9,7 +9,7 @@ import { prepareInvoice, mentionsBankChange, matchSupplier } from './invoice-rea
 import { unreadable, ReaderError } from './invoice-reader.mjs';
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
-const brief = (m) => ({ id: m.internetMessageId ?? m.id, from: m.from, subject: m.subject, receivedAt: m.receivedAt });
+const brief = (m) => ({ id: m.internetMessageId ?? m.id, from: m.from, subject: m.subject, receivedAt: m.receivedAt, mailbox: m.mailbox ?? null, store: m.store ?? null });
 const NOT_INVOICES = { statement: 'A statement, not an invoice.', remittance: 'A remittance advice, not an invoice.', order_confirmation: 'An order confirmation, not an invoice.', other: 'Not a supplier invoice.' };
 
 /**
@@ -23,7 +23,7 @@ export function checkReading({ reading, message, file, books }) {
     const notice = reading.mentionsBankChange || mentionsBankChange(emailText);
     return { ...base, kind: 'not-an-invoice', documentType: reading.documentType, summary: NOT_INVOICES[reading.documentType], flags: [], forOwner: notice, freezeSupplier: false };
   }
-  const prepared = prepareInvoice({ reading, sender: message.from, emailText, books });
+  const prepared = prepareInvoice({ reading, sender: message.from, emailText, mailboxStore: message.store ?? null, books });
   const { invoice, context, supplier, store, order, lines, flags } = prepared;
   const supplierOut = supplier ? { id: supplier.id, name: supplier.name, matchedBy: prepared.how } : null;
   if (!reading.readable) {
@@ -97,28 +97,38 @@ export function memorySeen(initial = []) {
 }
 
 /**
- * Read everything new in the inbox once.
- * @param {object} input { mailbox, reader, books, seen, audit, settings, since }
+ * Read everything new in each store's inbox once.
+ * @param {object} input { mailboxes: [mailbox with .store], reader, books, seen, audit, settings, since }
  * @returns {Promise<{ results: Array, read: number, stopped: string|null }>}
  */
-export async function readInbox({ mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since }) {
-  const messages = await mailbox.listMessages({ since });
+export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since }) {
   const results = [];
   let read = 0, stopped = null;
-  for (const message of messages) {
-    const key = message.internetMessageId ?? message.id;
-    if (seen.has(key)) continue;
-    try {
-      const { files } = message.hasAttachments ? await mailbox.attachments(message.id) : { files: [] };
-      const found = await processMessage({ message, files, reader, books });
-      results.push(...found);
-      seen.add(key); read += 1;
-      audit?.record({ action: 'read:accounts-email', mode: settings.mode, detail: { message: brief(message), found: found.map((r) => ({ kind: r.kind, supplier: r.supplier?.name ?? null, number: r.invoice?.number ?? null, summary: r.summary, held: r.bill?.heldFor ?? [] })) } });
-    } catch (error) {
-      // An outage is not a verdict on the invoice: stop, leave the email unseen and pick it up on the next run.
-      stopped = String(error?.message ?? error);
-      audit?.record({ action: 'failed:read-accounts-email', mode: settings.mode, detail: { message: brief(message), error: stopped } });
-      break;
+  for (const box of mailboxes ?? [mailbox]) {
+    let messages;
+    try { messages = await box.listMessages({ since }); }
+    catch (error) {
+      // One mailbox being down does not stop the other store's invoices.
+      stopped = `${box.mailbox}: ${String(error?.message ?? error)}`;
+      audit?.record({ store: box.store ?? undefined, action: 'failed:read-accounts-mailbox', mode: settings.mode, detail: { mailbox: box.mailbox, error: stopped } });
+      continue;
+    }
+    for (const listed of messages) {
+      const message = { ...listed, mailbox: box.mailbox, store: box.store ?? null };
+      const key = `${box.mailbox}|${message.internetMessageId ?? message.id}`;
+      if (seen.has(key)) continue;
+      try {
+        const { files } = message.hasAttachments ? await box.attachments(message.id) : { files: [] };
+        const found = await processMessage({ message, files, reader, books });
+        results.push(...found);
+        seen.add(key); read += 1;
+        audit?.record({ store: box.store ?? undefined, action: 'read:accounts-email', mode: settings.mode, detail: { message: brief(message), found: found.map((r) => ({ kind: r.kind, supplier: r.supplier?.name ?? null, number: r.invoice?.number ?? null, summary: r.summary, held: r.bill?.heldFor ?? [] })) } });
+      } catch (error) {
+        // An outage is not a verdict on the invoice: stop this mailbox, leave the email unseen and pick it up on the next run.
+        stopped = String(error?.message ?? error);
+        audit?.record({ store: box.store ?? undefined, action: 'failed:read-accounts-email', mode: settings.mode, detail: { message: brief(message), error: stopped } });
+        break;
+      }
     }
   }
   return { results, read, stopped };

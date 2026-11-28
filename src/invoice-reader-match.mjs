@@ -11,6 +11,7 @@ const FREE_MAIL = new Set(['gmail.com', 'outlook.com', 'hotmail.com', 'live.com'
 const domainOf = (email) => String(email ?? '').toLowerCase().split('@')[1] ?? '';
 const flag = (code, message, extra = {}) => ({ code, to: TO_OWNER, message, ...extra });
 const EXTRA = /\b(freight|delivery (fee|charge)|cartage|fuel (levy|surcharge)|surcharge|levy|pallet (fee|hire)|minimum order fee|handling)\b/i;
+const STORE_NAMES = { prospect: 'Prospect', grove: 'Golden Grove' };
 const STORES = { prospect: /\bprospect\b/i, grove: /\bgolden\s*grove\b|\bgrove\b/i };
 
 /** Words in an email that say a supplier's bank details are new or changed. Works without the reader. */
@@ -128,17 +129,22 @@ export function matchOrder({ reading, supplier, store, lines, orders = [], usedO
 
 /**
  * Everything checkInvoice needs for one reading.
- * @param {object} input { reading, sender, emailText, books: { suppliers, orders, knownInvoices, usedOrderIds, limits } }
+ * @param {object} input { reading, sender, emailText, mailboxStore, books: { suppliers, orders, knownInvoices, usedOrderIds, limits } }
+ *   mailboxStore is the store whose mailbox the email arrived in. It decides the store; the invoice is cross-checked against it.
  * @returns {{ invoice, context, supplier, how, store, order, lines, flags }}
  */
-export function prepareInvoice({ reading, sender, emailText = '', books }) {
+export function prepareInvoice({ reading, sender, emailText = '', mailboxStore = null, books }) {
   const { supplier, how, flags } = matchSupplier(reading, sender, books.suppliers);
   if (reading.mentionsBankChange || mentionsBankChange(emailText)) {
     flags.push(flag('bank-change-notice', `${supplier?.name ?? 'The sender'} says their bank details have changed. Nothing is changed and payments to them are frozen until you confirm by phone.`, { freezeSupplier: true }));
   }
   if (reading.confidence === 'unsure' && reading.readable) flags.push(flag('check-reading', 'Parts of this invoice were hard to read. Check it against the original before it is paid.'));
   const lines = supplier ? matchLines(reading, supplier) : reading.lines.map((l, i) => ({ sku: `UNLISTED:${i + 1}`, description: l.description, qty: l.qty, unitCents: l.unitCents, lineCents: l.lineCents, listed: false, extra: false, sumChecked: false }));
-  let store = supplier ? matchStore(reading, supplier) : null;
+  const printedStore = supplier ? matchStore(reading, supplier) : null;
+  let store = mailboxStore ?? printedStore;
+  if (mailboxStore && printedStore && printedStore !== mailboxStore) {
+    flags.push(flag('store-mismatch', `This invoice arrived in the ${STORE_NAMES[mailboxStore]} mailbox but is made out to ${STORE_NAMES[printedStore]}.`));
+  }
   let order = null;
   if (supplier) {
     const found = matchOrder({ reading, supplier, store, lines, orders: books.orders, usedOrderIds: books.usedOrderIds });
