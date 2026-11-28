@@ -19,13 +19,13 @@ function issue(code, to, message, extra = {}) {
 
 /**
  * @param {object} invoice { supplierId, number, date, store, totalCents, gstCents,
- *                           lines: [{ sku, description, qty, unitCents, lineCents, sumChecked?, extra?, byWeight? }],
+ *                           lines: [{ sku, description, qty, unitCents, lineCents, sumChecked?, extra?, byWeight?, billedKg?, orderedKg? }],
  *                           bank: { bsb, accountNumber } | null, readable: true }
  * @param {object} context { supplier: { id, name, confirmed, bank: { bsb, accountNumber } } | null,
  *                           order: { store, lines: [{ sku, qty, received? }] } | null,
  *                           catalogue: { [sku]: { unitCents } },
  *                           knownInvoices: [{ supplierId, number, date, totalCents }],
- *                           limits: { perBillCents, priceToleranceCents } }
+ *                           limits: { perBillCents, priceToleranceCents, extraChargeCents, weightOverKg } }
  * @returns {{ issues: Array, notes: Array, heldCents: number }}
  */
 // A unit price can carry part cents (a carton price divided by its count). Whole cents print as money, the rest in full.
@@ -119,9 +119,20 @@ export function checkInvoice(invoice, context) {
       }
       const expectedQty = want.received ?? want.qty;
       if (line.byWeight === true) {
-        // Meat and chicken are billed by the kilo against an order placed in cartons, so the two quantities
-        // cannot be compared. It is noted, never held on quantity; the line still has to add up and be on the order.
-        notes.push({ code: 'by-weight', sku: line.sku, cents: line.lineCents, message: `${line.description ?? line.sku} is billed by weight (${line.qty}), so the quantity is not checked against the order.` });
+        // Meat and chicken are billed by the kilo against an order placed in cartons. By weight is normal
+        // (Zaynn, 29 Nov 2026), but more than 5 kg over what was ordered is queried with the supplier.
+        const name = line.description ?? line.sku;
+        const allowedKg = limits.weightOverKg ?? 5;
+        const overKg = line.orderedKg != null && line.billedKg != null ? Math.round((line.billedKg - line.orderedKg) * 1000) / 1000 : null;
+        if (overKg != null && overKg > allowedKg) {
+          const over = Math.round(overKg * (line.unitCents ?? 0));
+          issues.push(issue('weight-over', TO_SUPPLIER, `"${name}": billed ${line.billedKg} kg, ${want.received != null ? 'received' : 'ordered'} ${line.orderedKg} kg. That is ${overKg} kg over.`, { sku: line.sku, cents: over, billedKg: line.billedKg, orderedKg: line.orderedKg }));
+          heldCents += over;
+        } else {
+          notes.push({ code: 'by-weight', sku: line.sku, cents: line.lineCents, message: overKg == null
+            ? `${name} is billed by weight (${line.billedKg ?? line.qty} kg) and the carton weight is not known, so the quantity is not checked against the order.`
+            : `${name} is billed by weight: ${line.billedKg} kg against ${line.orderedKg} kg ordered.` });
+        }
       } else if (line.qty > expectedQty) {
         const over = Math.round((line.qty - expectedQty) * (line.unitCents ?? 0));
         issues.push(issue('quantity', TO_SUPPLIER,

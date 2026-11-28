@@ -305,3 +305,20 @@ test('guard: a Xero write is refused when either organisation has a blank ABN or
     assert.equal(mayWrite({ settings, store: 'prospect', kind: 'xero', tenant: { expected: { ...org, ...blank }, actual: { ...org, ...blank } } }).allowed, false, JSON.stringify(blank));
   }
 });
+
+test('invoice checks: by weight, more than 5 kg over the order is queried with the supplier; 5 kg or less is not', async () => {
+  const { checkInvoice } = await import('../src/invoice-checks.mjs');
+  const context = { supplier: { id: 'm', name: 'Made Up Meats', confirmed: true, bank: null }, order: { store: 'prospect', lines: [{ sku: 'thigh', qty: 4 }] }, catalogue: {}, knownInvoices: [], limits: {} };
+  const bill = (billedKg, extra = {}) => checkInvoice({ supplierId: 'm', number: `K${billedKg}`, date: '2026-11-20', store: 'prospect', totalCents: 1000,
+    lines: [{ sku: 'thigh', description: 'Chicken thigh', qty: billedKg, unitCents: 920, lineCents: 1000, sumChecked: true, byWeight: true, billedKg, orderedKg: 60, ...extra }] }, context);
+  assert.deepEqual(bill(65).issues, []);
+  const over = bill(66.5);
+  assert.equal(over.issues.length, 1);
+  assert.equal(over.issues[0].code, 'weight-over');
+  assert.equal(over.issues[0].to, 'supplier');
+  assert.equal(over.issues[0].cents, 5980);
+  assert.equal(over.heldCents, 5980);
+  const unknown = bill(90, { orderedKg: null });
+  assert.deepEqual(unknown.issues, []);
+  assert.match(unknown.notes.find((n) => n.code === 'by-weight').message, /carton weight is not known/);
+});
