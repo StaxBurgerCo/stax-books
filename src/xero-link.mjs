@@ -32,6 +32,11 @@ export const XERO_READ_SCOPES = [
   'accounting.manualjournals.read',
   'accounting.reports.profitandloss.read',
   'accounting.reports.trialbalance.read',
+  // Look-only payroll, for the pay run check, super due and leave owed (docs/payroll.md).
+  'payroll.payruns.read',
+  'payroll.payslip.read',
+  'payroll.employees.read',
+  'payroll.settings.read',
 ];
 
 export function xeroSettings(env = process.env) {
@@ -120,7 +125,7 @@ export function createXeroLink({ settings, tokens, expected = {}, demoOnly = tru
 
   async function tokenRequest(params) {
     const response = await fetcher(TOKEN_URL, {
-      method: 'POST',
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
       headers: { authorization: `Basic ${Buffer.from(`${settings.clientId}:${settings.clientSecret}`).toString('base64')}`, 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(params).toString(),
     });
@@ -133,7 +138,7 @@ export function createXeroLink({ settings, tokens, expected = {}, demoOnly = tru
     return { accessToken: body.access_token, refreshToken: body.refresh_token, expiresAt: now() + (Number(body.expires_in) || 1800) * 1000, scope: typeof body.scope === 'string' ? body.scope : '' };
   }
   const apiGet = async (url, accessToken, tenantId) => {
-    const response = await fetcher(url, { method: 'GET', headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json', ...(tenantId ? { 'xero-tenant-id': tenantId } : {}) } });
+    const response = await fetcher(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(30000), headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json', ...(tenantId ? { 'xero-tenant-id': tenantId } : {}) } });
     if (!response.ok) throw new Error(`Xero answered ${response.status} for ${new URL(url).pathname}.`);
     return response.json();
   };

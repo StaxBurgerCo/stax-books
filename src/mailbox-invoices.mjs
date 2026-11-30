@@ -4,9 +4,12 @@
 // handed to the rest of Books, which enters it through guardedWrite.
 
 import { createHash } from 'node:crypto';
-import { checkInvoice, canAutoApprove, TO_OWNER } from './invoice-checks.mjs';
+import { checkInvoice, canAutoApprove, TO_OWNER, TO_SUPPLIER } from './invoice-checks.mjs';
 import { prepareInvoice, mentionsBankChange, matchSupplier, changesSinceLastInvoice } from './invoice-reader-match.mjs';
 import { unreadable, ReaderError } from './invoice-reader.mjs';
+import { decide } from './invoice-reader-decide.mjs';
+import { readStatement, reconcileStatement } from './invoice-reader-statement.mjs';
+import { formatCents } from './money.mjs';
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const brief = (m) => ({ id: m.internetMessageId ?? m.id, from: m.from, subject: m.subject, receivedAt: m.receivedAt, mailbox: m.mailbox ?? null, store: m.store ?? null });
@@ -31,7 +34,8 @@ export function rememberPrices(into, result) {
  * @returns {object} { kind, message, file, supplier, store, order, invoice, check, flags, priceChanges, bill, forOwner, freezeSupplier, summary }
  */
 export function checkReading({ reading, message, file, books }) {
-  const base = { message: brief(message), file: file ? { name: file.name, sha256: file.sha256 } : null };
+  const base = { message: brief(message), file: file ? { name: file.name, sha256: file.sha256 } : null, ...(reading.usage ? { usage: reading.usage } : {}),
+    issuer: { name: reading.supplierName ?? null, abn: reading.supplierAbn ?? null } };
   const emailText = `${message.subject ?? ''}\n${message.text ?? ''}`;
   if (reading.readable && NOT_INVOICES[reading.documentType]) {
     const notice = reading.mentionsBankChange || mentionsBankChange(emailText);
@@ -47,7 +51,7 @@ export function checkReading({ reading, message, file, books }) {
       forOwner: true, freezeSupplier: flags.some((f) => f.freezeSupplier), summary: why };
   }
   if (reading.documentType === 'credit_note') {
-    return { ...base, kind: 'credit-note', supplier: supplierOut, store, order: order ? { id: order.id } : null, invoice, check: { issues: [], notes: [], heldCents: 0 }, flags,
+    return { ...base, creditFor: reading.orderReference ?? null, kind: 'credit-note', supplier: supplierOut, store, order: order ? { id: order.id } : null, invoice, check: { issues: [], notes: [], heldCents: 0 }, flags,
       priceChanges: [], bill: null, forOwner: true, freezeSupplier: flags.some((f) => f.freezeSupplier), summary: `Credit note ${invoice.number} from ${supplier?.name ?? 'an unknown sender'}.` };
   }
   const check = checkInvoice(invoice, context);
@@ -71,6 +75,50 @@ export function checkReading({ reading, message, file, books }) {
 }
 
 /**
+ * One read statement, compared with the invoices Books holds for that supplier. Pure. A statement is never a bill.
+ * What only the supplier can fix (an invoice Books never received, an amount that differs) is raised with them;
+ * an invoice Books has as paid that they still list goes to the owner.
+ * @returns {object} { kind: 'statement', supplier, store, statement, reconcile, check, flags, forOwner, freezeSupplier, summary }
+ */
+export function checkStatement({ statement, message, file, books }) {
+  const base = { message: brief(message), file: file ? { name: file.name, sha256: file.sha256 } : null, ...(statement.usage ? { usage: statement.usage } : {}),
+    issuer: { name: statement.supplierName ?? null, abn: statement.supplierAbn ?? null } };
+  const match = matchSupplier({ supplierAbn: statement.supplierAbn, supplierName: statement.supplierName }, message.from, books.suppliers);
+  const supplier = match.supplier;
+  const supplierOut = supplier ? { id: supplier.id, name: supplier.name, matchedBy: match.how } : null;
+  // Statements often come through a billing service. With the ABN matched, an unfamiliar sending address is not a worry here: nothing is paid from a statement.
+  const flags = match.flags.filter((f) => !(f.code === 'new-sender' && match.how === 'abn'));
+  // Words about new bank details on a statement go to the owner. Nothing is frozen: payments only ever use the confirmed payee list, and the invoice check compares the printed details.
+  if (statement.mentionsBankChange) flags.push({ code: 'bank-change-notice', to: TO_OWNER, freezeSupplier: false, message: `${supplier?.name ?? statement.supplierName ?? message.from}'s statement talks about new or changed bank details. Nothing is changed until you confirm by phone.` });
+  if (!statement.readable) {
+    const why = statement.problems || (statement.unclear.length ? `Could not read: ${statement.unclear.slice(0, 6).join(', ')}.` : 'Could not read this statement.');
+    return { ...base, kind: 'unreadable', documentType: 'statement', supplier: supplierOut, store: message.store ?? null, order: null, invoice: null, check: { issues: [], notes: [], heldCents: 0 }, flags, priceChanges: [], bill: null, forOwner: true, freezeSupplier: false, summary: why };
+  }
+  const held = supplier ? (books.knownInvoices ?? []).filter((k) => k.supplierId === supplier.id) : [];
+  const reconcile = reconcileStatement(statement, held);
+  const issue = (code, to, text, more = {}) => ({ code, to, message: text, ...more });
+  const issues = supplier ? [
+    ...reconcile.missing.map((m) => issue('statement-missing-invoice', TO_SUPPLIER, `Invoice ${m.reference} dated ${m.date} for ${formatCents(m.amountCents)} is on your statement but we have not received it.`, { reference: m.reference, cents: m.amountCents })),
+    ...reconcile.differs.map((m) => issue('statement-amount-differs', TO_SUPPLIER, `Invoice ${m.reference} is ${formatCents(m.statementCents)} on your statement but the invoice we hold is for ${formatCents(m.booksCents)}.`, { reference: m.reference })),
+    ...reconcile.paidButListed.map((m) => issue('statement-paid-listed', TO_OWNER, `${supplier.name} still lists invoice ${m.reference} (${formatCents(m.amountCents)}) as owing, and Books has it as paid.`, { reference: m.reference })),
+  ] : [];
+  const forOwner = !supplier || flags.length > 0 || issues.some((i) => i.to === TO_OWNER);
+  const summary = !supplier ? `A statement from ${statement.supplierName ?? message.from}, who is not a supplier Books knows.`
+    : !reconcile.comparedFrom ? `${supplier.name} statement: Books holds no invoices from them yet, so there is nothing to compare.`
+    : reconcile.agrees ? `${supplier.name} statement agrees with Books: ${reconcile.matched} invoice${reconcile.matched === 1 ? '' : 's'} matched.`
+    : `${supplier.name} statement does not agree with Books: ${[reconcile.missing.length && `${reconcile.missing.length} not received`, reconcile.differs.length && `${reconcile.differs.length} with a different amount`, reconcile.paidButListed.length && `${reconcile.paidButListed.length} paid but still listed`].filter(Boolean).join(', ')}.`;
+  return { ...base, kind: 'statement', supplier: supplierOut, store: message.store ?? null, statement: { date: statement.date, owingCents: statement.owingCents, rows: statement.entries.length },
+    reconcile, check: { issues, notes: [], heldCents: 0 }, flags, bill: null, forOwner, freezeSupplier: false, summary };
+}
+
+// Emails that say in their subject that they are not an invoice. Their attachments are not sent to the reader, which
+// saves about a third of the reading cost. A subject that also says "invoice" is always read: better to pay for a
+// read than to miss a bill. The email text is still checked for a bank-details notice either way.
+const NOT_INVOICE_SUBJECT = /\b(statements?|remittance|order confirmation|sales order|delivery notification|order reminder|account summary|outstanding accounts?|price ?list|newsletter|catalogue)\b/i;
+export const subjectSaysStatement = (subject) => /\b(statements?|account summary|outstanding accounts?)\b/i.test(String(subject ?? '')) && !/\binvoices?\b/i.test(String(subject ?? ''));
+export const subjectSaysNotAnInvoice = (subject) => NOT_INVOICE_SUBJECT.test(String(subject ?? '')) && !/\binvoices?\b/i.test(String(subject ?? ''));
+
+/**
  * One email. Each PDF or picture attachment is read on its own. An email with no invoice attached is still
  * checked for a change-of-bank-details notice, which always goes to the owner.
  * @returns {Promise<Array>} results from checkReading, or one 'bank-notice' / 'ignored' entry
@@ -78,11 +126,37 @@ export function checkReading({ reading, message, file, books }) {
 export async function processMessage({ message, files = [], reader, books }) {
   const results = [];
   const emailText = `${message.subject ?? ''}\n${message.text ?? ''}`;
-  for (const f of files) {
+  const saysStatement = subjectSaysStatement(message.subject);
+  // An attachment whose own name says invoice is read whatever the subject says ("Order confirmation" with INV-1234.pdf attached).
+  const namedInvoice = files.some((f) => /inv(oice)?[\s_-]*\d|invoice/i.test(String(f.name ?? '')));
+  const skip = files.length > 0 && !saysStatement && !namedInvoice && subjectSaysNotAnInvoice(message.subject);
+  if (skip) results.push({ kind: 'not-an-invoice', documentType: 'other', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, notRead: true,
+    summary: 'The subject says this is not an invoice, so the attachment was not read.' });
+  const cover = { from: message.from, subject: message.subject, text: message.text };
+  const ask = async (how) => { try { return await how(); } catch (error) { if (error instanceof ReaderError && error.code === 'refused') return null; throw error; } };
+  for (const f of skip ? [] : files) {
     const file = { name: f.name, sha256: sha(f.data) };
-    let reading;
-    try { reading = await reader.read({ files: [f], email: { from: message.from, subject: message.subject, text: message.text } }); }
-    catch (error) { if (error instanceof ReaderError && error.code === 'refused') reading = unreadable('The file could not be read.'); else throw error; }
+    // The very same file again (sent to both stores, or re-sent) is not paid for twice: it points at the first read.
+    const first = (books.readFiles ??= new Map()).get(file.sha256);
+    if (first) {
+      results.push({ kind: 'copy', message: brief(message), file, copyOf: first, flags: [], forOwner: false, freezeSupplier: false, notRead: true,
+        summary: `The same file was already read${first.at ? ` on ${String(first.at).slice(0, 10)}` : ''}${first.number ? ` (${first.number})` : ''}${first.mailbox && first.mailbox !== (message.mailbox ?? null) ? ` in ${first.mailbox}` : ''}. Not read again.` });
+      continue;
+    }
+    const remember = (r) => { books.readFiles.set(file.sha256, { kind: r.kind, number: r.invoice?.number ?? null, at: message.receivedAt ?? null, mailbox: message.mailbox ?? null }); return r; };
+    // A statement gets the short statement reading. Whichever reading goes first, a document that turns out to be
+    // the other kind is read again the right way: that costs a second read, and it is rare.
+    let statement = saysStatement ? await ask(() => readStatement(reader, { files: [f], email: cover })) : undefined;
+    const isInvoiceAfterAll = statement?.readable && ['invoice', 'credit_note'].includes(statement.documentType);
+    let reading = saysStatement && !isInvoiceAfterAll ? null : (await ask(() => reader.read({ files: [f], email: cover })) ?? unreadable('The file could not be read.'));
+    if (reading?.readable && reading.documentType === 'statement') { statement = await ask(() => readStatement(reader, { files: [f], email: cover })); reading = null; }
+    if (!reading) {
+      if (statement === null) statement = { readable: false, unclear: [], problems: 'The file could not be read.', mentionsBankChange: false, entries: [] };
+      results.push(remember(statement.readable && statement.documentType !== 'statement'
+        ? { kind: 'not-an-invoice', documentType: statement.documentType, message: brief(message), file, ...(statement.usage ? { usage: statement.usage } : {}), issuer: { name: statement.supplierName, abn: statement.supplierAbn }, flags: [], forOwner: false, freezeSupplier: false, summary: NOT_INVOICES[statement.documentType] ?? NOT_INVOICES.other }
+        : checkStatement({ statement, message, file, books })));
+      continue;
+    }
     const result = checkReading({ reading, message, file, books });
     if (result.kind === 'invoice' && result.invoice.number) {
       // Later files in the same run see this invoice as known, so a copy attached twice is caught.
@@ -90,7 +164,7 @@ export async function processMessage({ message, files = [], reader, books }) {
       rememberPrices(books.lastPrices ??= {}, result);
       if (result.order && result.bill?.status === 'ready') (books.usedOrderIds ??= new Set()).add(result.order.id);
     }
-    results.push(result);
+    results.push(remember(result));
   }
   const noticed = results.some((r) => r.flags?.some((f) => f.code === 'bank-change-notice'));
   if (!noticed && mentionsBankChange(emailText)) {
@@ -100,6 +174,8 @@ export async function processMessage({ message, files = [], reader, books }) {
       forOwner: true, freezeSupplier: Boolean(supplier), summary: 'An email about changed bank details. Goes to Zaynn.' });
   }
   if (!results.length) results.push({ kind: 'ignored', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, summary: 'No invoice attached.' });
+  // Every result leaves with one decision: what Books does next, and why.
+  for (const r of results) r.decision = decide(r, { register: books.register ?? [], knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {} });
   return results;
 }
 
@@ -109,17 +185,37 @@ export function memorySeen(initial = []) {
   return { has: (id) => set.has(id), add: (id) => { set.add(id); }, all: () => [...set] };
 }
 
+/** How many times an email has failed to be read, and when. The service swaps in a kept store. */
+export function memoryStrikes() {
+  const map = new Map();
+  return { get: (key) => map.get(key) ?? null, clear: (key) => { map.delete(key); },
+    add: (key, at) => { const had = map.get(key); map.set(key, { count: (had?.count ?? 0) + 1, firstAt: had?.firstAt ?? at, lastAt: at }); return map.get(key); } };
+}
+const STRIKES = 3, GIVE_UP_AFTER_MS = 24 * 3600000, WAIT_MS = 15 * 60000, MAX_WAIT_MS = 6 * 3600000;
+// A fault in how Books is set up (no key, a request the reader rejects) is never held against an email.
+const setUpFault = (error) => error instanceof ReaderError && ['key', 'request', 'off'].includes(error.code);
+
 /**
  * Read everything new in each store's inbox once.
- * @param {object} input { mailboxes: [mailbox with .store], reader, books, seen, audit, settings, since }
- * @returns {Promise<{ results: Array, read: number, stopped: string|null }>}
+ * @param {object} input { mailboxes: [mailbox with .store], reader, books, seen, audit, settings, since, keep, limit }
+ *   keep   async ({ key, found, message }) => void. Called once per handled email, in place of seen.add: the caller
+ *          stores the results and marks the email seen together, so a stop between the two can never lose an invoice.
+ *   limit  the most emails listed from one mailbox in one go. When a mailbox has more, `more` says where the next
+ *          run must start from, so the rest are not skipped.
+ * @returns {Promise<{ results: Array, read: number, stopped: string|null, more: string|null }>}
  */
-export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since }) {
+export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since, keep = null, limit = 1000, strikes = memoryStrikes(), now = () => Date.now() }) {
   const results = [];
-  let read = 0, stopped = null;
+  let read = 0, stopped = null, more = null, readerWorked = false, waiting = 0;
+  const suspects = [];
   for (const box of mailboxes ?? [mailbox]) {
     let messages;
-    try { messages = await box.listMessages({ since }); }
+    try {
+      messages = await box.listMessages({ since, limit });
+      // A full list means there may be more behind it: the next run starts at the last email this one listed.
+      const last = messages.length >= limit ? messages.at(-1)?.receivedAt : null;
+      if (last && (!more || last < more)) more = last;
+    }
     catch (error) {
       // One mailbox being down does not stop the other store's invoices.
       stopped = `${box.mailbox}: ${String(error?.message ?? error)}`;
@@ -130,19 +226,42 @@ export async function readInbox({ mailboxes, mailbox, reader, books, seen = memo
       const message = { ...listed, mailbox: box.mailbox, store: box.store ?? null };
       const key = `${box.mailbox}|${message.internetMessageId ?? message.id}`;
       if (seen.has(key)) continue;
+      // An email that keeps failing waits longer each time (15 minutes, 30, an hour, up to 6 hours), and does not hold up the emails behind it.
+      const struck = strikes.get(key);
+      if (struck && now() - Date.parse(struck.lastAt) < Math.min(MAX_WAIT_MS, WAIT_MS * 2 ** (struck.count - 1)) - 60000) { waiting += 1; if (struck.count >= STRIKES) suspects.push({ key, message, box, struck }); continue; }
       try {
         const { files } = message.hasAttachments ? await box.attachments(message.id) : { files: [] };
         const found = await processMessage({ message, files, reader, books });
-        results.push(...found);
-        seen.add(key); read += 1;
+        if (keep) await keep({ key, found, message }); else seen.add(key);
+        strikes.clear(key);
+        if (found.some((r) => r.file && !r.notRead)) readerWorked = true;
+        results.push(...found); read += 1;
         audit?.record({ store: box.store ?? undefined, action: 'read:accounts-email', mode: settings.mode, detail: { message: brief(message), found: found.map((r) => ({ kind: r.kind, supplier: r.supplier?.name ?? null, number: r.invoice?.number ?? null, summary: r.summary, held: r.bill?.heldFor ?? [] })) } });
       } catch (error) {
-        // An outage is not a verdict on the invoice: stop this mailbox, leave the email unseen and pick it up on the next run.
+        // An outage is not a verdict on the invoice: leave the email unseen and pick it up on a later run.
         stopped = String(error?.message ?? error);
         audit?.record({ store: box.store ?? undefined, action: 'failed:read-accounts-email', mode: settings.mode, detail: { message: brief(message), error: stopped } });
-        break;
+        if (setUpFault(error)) break;
+        const strike = strikes.add(key, new Date(now()).toISOString());
+        // The first failures stop this mailbox, as an outage would. An email that has failed three times is stepped over instead.
+        if (strike.count < STRIKES) break;
+        suspects.push({ key, message, box, struck: strike, error: stopped });
       }
     }
   }
-  return { results, read, stopped };
+  // Giving up on an email is a verdict, so it needs proof the trouble is that email and not an outage: the reader
+  // worked on another file in this same run, or the email has been failing for a whole day. It then goes to the owner.
+  for (const { key, message, box, struck, error } of suspects) {
+    if (!(readerWorked || now() - Date.parse(struck.firstAt) >= GIVE_UP_AFTER_MS)) continue;
+    const gaveUp = { kind: 'unreadable', message: brief(message), file: null, flags: [], forOwner: true, freezeSupplier: false, gaveUp: true,
+      summary: `This email could not be read after ${struck.count} tries${error ? ` (${error})` : ''}. Open the original email.` };
+    gaveUp.decision = decide(gaveUp, { register: books.register ?? [], knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {} });
+    try {
+      if (keep) await keep({ key, found: [gaveUp], message }); else seen.add(key);
+      strikes.clear(key); results.push(gaveUp); read += 1; if (!error) waiting -= 1;
+      audit?.record({ store: box.store ?? undefined, action: 'gave-up:accounts-email', mode: settings.mode, detail: { message: brief(message), tries: struck.count } });
+    } catch { /* kept for the next run */ }
+  }
+  // `waiting` is how many emails are sitting out a wait: the caller must keep looking back far enough to meet them again.
+  return { results, read, stopped, more, waiting };
 }

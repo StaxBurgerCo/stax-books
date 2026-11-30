@@ -8,7 +8,7 @@
 
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { buildSnapshot } from './snapshot.mjs';
 import { loadSettings } from './guard.mjs';
@@ -55,6 +55,15 @@ export function createConnections({ env = process.env, fetcher = fetch, now = ()
 export function createBooksServer({ env = process.env, loadBooks = () => sampleBooks(env.BOOKS_TODAY), audit = null, connections = null, runs = null, startRuns = false, fetcher = fetch, now = () => Date.now() } = {}) {
   const settings = loadSettings(env);
   const hosted = Boolean(env.BOOKS_PUBLIC_URL || env.RENDER);
+  // The off switch is kept on disk when hosted, so a restart or a new release never switches Books back on by itself.
+  const pauseFile = hosted ? `${env.BOOKS_DATA_DIR ?? './private'}/paused.json` : null;
+  if (pauseFile) { try { if (JSON.parse(readFileSync(pauseFile, 'utf8')).paused === true) settings.paused = true; } catch { /* never switched off */ } }
+  const keepPause = () => {
+    if (!pauseFile) return;
+    mkdirSync(env.BOOKS_DATA_DIR ?? './private', { recursive: true });
+    writeFileSync(`${pauseFile}.tmp`, JSON.stringify({ paused: settings.paused, at: new Date(now()).toISOString() }));
+    renameSync(`${pauseFile}.tmp`, pauseFile);
+  };
   // The password can be given as a hash, or typed as it is into the host's secret settings (hashed here, never logged).
   const passwordHash = env.BOOKS_OWNER_PASSWORD_HASH || (env.BOOKS_OWNER_PASSWORD ? hashPassword(env.BOOKS_OWNER_PASSWORD) : '');
   const access = createOwnerAccess({ passwordHash, key: env.BOOKS_KEY, hosted, now });
@@ -71,12 +80,17 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   const stopRuns = startRuns && runs ? runs.start() : null;
   const addressOf = (req) => String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? 'unknown').split(',')[0].trim();
 
+  // Books pages load nothing from anywhere else: their own inline style and script, and their own address for data.
+  // So nothing injected into a page can call out, and nothing else can frame Books or take its forms. Hosted, the
+  // browser is also told to use https only.
+  const SAFE = { 'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    ...(hosted ? { 'strict-transport-security': 'max-age=31536000' } : {}) };
   const send = (res, status, body, type = 'application/json; charset=utf-8', headers = {}) => {
-    res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin', ...headers });
+    res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin', ...SAFE, ...headers });
     res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
   };
   const page = (res, status, title, inner, headers) => send(res, status, shell(title, inner), 'text/html; charset=utf-8', headers);
-  const redirect = (res, to, headers = {}) => { res.writeHead(303, { location: to, 'cache-control': 'no-store', ...headers }); res.end(); };
+  const redirect = (res, to, headers = {}) => { res.writeHead(303, { location: to, 'cache-control': 'no-store', ...SAFE, ...headers }); res.end(); };
   const form = async (req) => {
     let text = '';
     for await (const chunk of req) { text += chunk; if (text.length > 4096) throw Object.assign(new Error('Too large'), { status: 413 }); }
@@ -137,6 +151,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         // Without a sign-in (a laptop, sample numbers) the switch only works in test mode.
         if (!sameSite(req) || (access.state !== 'ready' && settings.mode !== 'test')) return send(res, 403, { error: 'Not allowed.' });
         settings.paused = !settings.paused;
+        // If the switch cannot be kept, it still holds until the next restart, and the owner is told.
+        try { keepPause(); } catch { audit.record({ action: 'failed:keep-pause', mode: settings.mode, actor: 'owner' }); }
         audit.record({ action: settings.paused ? 'paused' : 'resumed', mode: settings.mode, actor: 'owner' });
         return send(res, 200, { paused: settings.paused });
       }
@@ -163,6 +179,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
           } catch (error) { return done(error.message); }
         }
       }
+      if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null));
       if (get && path === '/connections') return page(res, 200, 'Connections', connectionsPage(url.searchParams.get('note') ?? '', url.searchParams.get('ok') === '1'));
       const back = (note, ok = false) => redirect(res, `../connections?note=${encodeURIComponent(note)}${ok ? '&ok=1' : ''}`);
 
@@ -212,7 +229,42 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   return server;
 }
 
-const nav = (here) => `<nav><a href="./">‹ Books</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
+const nav = (here) => `<nav><a href="./">‹ Books</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
+const KIND_WORD = { invoice: 'Invoice', 'credit-note': 'Credit note', unreadable: 'Could not be read', 'not-an-invoice': 'Not an invoice', 'bank-notice': 'Bank details notice', ignored: 'No invoice attached', statement: 'Statement' };
+const ACTION_WORD = { 'enter-bill': 'Enter the bill', 'enter-service-bill': 'Enter as a service bill', 'query-supplier': 'Ask the supplier', 'apply-credit': 'Apply the credit', 'reconcile-statement': 'Check the statement', 'ask-owner': 'Needs you', file: 'File, nothing to do' };
+const dollars = (cents) => (Number.isInteger(cents) ? `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '');
+const codeOf = (x) => (typeof x === 'string' ? x : x?.code ?? '');
+const lineOf = (x) => (typeof x === 'string' ? x : [x?.code, x?.message].filter(Boolean).join(': '));
+/** What the invoice run has read from the store mailboxes. Shows reasons, never bank details. */
+const invoicesPage = (results, job) => {
+  const tally = (values) => { const m = new Map(); for (const v of values) if (v) m.set(v, (m.get(v) ?? 0) + 1); return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(' · '); };
+  const row = (r) => {
+    const state = r.kind === 'invoice' ? (r.bill?.status === 'ready' ? ['Ready', 'good'] : [r.bill?.status === 'held' ? 'Held' : String(r.bill?.status ?? 'Held'), 'bad']) : r.kind === 'unreadable' ? ['Unreadable', 'bad'] : [KIND_WORD[r.kind] ?? r.kind, ''];
+    const reasons = [...(r.bill?.heldFor ?? []).map(lineOf), ...(r.check?.issues ?? []).map(lineOf), ...(r.flags ?? []).map(lineOf), r.summary]
+      .filter(Boolean).map(String).filter((v, i, all) => all.indexOf(v) === i).slice(0, 8);
+    const who = r.supplier?.name ?? r.decision?.supplier?.name ?? r.issuer?.name ?? 'No supplier matched';
+    const d = r.decision ?? null;
+    const next = d ? `${d.urgent ? 'Urgent. ' : ''}Next: ${ACTION_WORD[d.action] ?? d.action}${d.action === 'file' || d.action === 'ask-owner' ? '' : d.ready ? ' (ready)' : ' (not ready yet)'}${d.waitingOn ? `, waiting on ${d.waitingOn}` : ''}. ${d.why ?? ''}`.trim() : null;
+    const owing = r.kind === 'statement' && Number.isInteger(r.statement?.owingCents) ? r.statement.owingCents : d?.amountCents;
+    const weighed = (r.invoice?.lines ?? []).filter((l) => l.byWeight === true).length;
+    const facts = [STORE_NAME[r.store] ?? null, String(r.invoice?.date ?? r.at ?? '').slice(0, 10), r.supplier?.matchedBy ? `matched by ${r.supplier.matchedBy}` : null, r.order?.id ? `order ${r.order.id}` : r.kind === 'invoice' ? 'no order' : null, weighed ? `${weighed} line${weighed === 1 ? '' : 's'} by weight` : null];
+    const mail = [r.message?.from ?? r.message?.sender ?? null, r.message?.subject ? `"${String(r.message.subject).slice(0, 80)}"` : null, r.file?.name ?? (typeof r.file === 'string' ? r.file : null)];
+    return `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b>${esc(who)}${r.invoice?.number ? ` · ${esc(r.invoice.number)}` : ''} <span class="pill ${state[1]}" style="margin-left:6px;vertical-align:1px">${esc(state[0])}</span></b>
+      <span style="display:block">${esc(facts.filter(Boolean).join(' · '))}</span><span style="display:block">${esc(mail.filter(Boolean).join(' · '))}</span>
+      ${next ? `<span style="display:block;color:hsl(var(--foreground));font-weight:500">${esc(next.slice(0, 320))}</span>` : ''}
+      ${reasons.filter((x) => x !== d?.why).map((x) => `<span style="display:block;color:hsl(var(--foreground))">${esc(x.slice(0, 240))}</span>`).join('')}</div><b style="white-space:nowrap">${dollars(r.invoice?.totalCents ?? owing)}</b></div>`;
+  };
+  const ordered = [...results.filter((r) => r.decision?.urgent), ...results.filter((r) => !r.decision?.urgent)];
+  const actions = tally(results.map((r) => (r.decision ? ACTION_WORD[r.decision.action] ?? r.decision.action : null)));
+  const kinds = tally(results.map((r) => (r.kind === 'invoice' ? `invoice ${r.bill?.status ?? 'held'}` : KIND_WORD[r.kind]?.toLowerCase() ?? r.kind)));
+  const held = tally(results.flatMap((r) => [...(r.bill?.heldFor ?? []).map(codeOf), ...(r.bill?.heldFor?.length ? [] : (r.check?.issues ?? []).map(codeOf))]));
+  return `${nav('invoices')}<h1>Invoices read</h1><p class="sub">What Books has read from the two accounts mailboxes, newest first. Test mode: nothing is entered, paid or sent.</p>
+    ${job ? `<p class="sub">${esc(job.detail)}</p>` : ''}
+    ${results.length ? `<div class="card"><div class="label">Totals</div><div class="row"><div class="main"><b style="font-weight:500">${results.length} read: ${esc(kinds)}</b><span>${held ? `Held for: ${esc(held)}` : 'Nothing held.'}</span>${actions ? `<span>Next steps: ${esc(actions)}</span>` : ''}</div></div></div>` : ''}
+    <div class="card"><div class="label">${results.length ? 'Each one' : 'Nothing read yet'}</div>
+    ${ordered.map(row).join('') || '<div class="row"><div class="main"><span>The first read happens within 15 minutes of a mailbox being connected.</span></div></div>'}</div>`;
+};
+
 const noteLine = (note, ok) => (note ? `<p class="note ${ok ? 'ok' : ''}" role="${ok ? 'status' : 'alert'}">${esc(note)}</p>` : '');
 
 const payeesPage = (list, note, ok) => `${nav('payees')}<h1>Payees</h1>

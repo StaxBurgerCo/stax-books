@@ -133,3 +133,57 @@ supplier. Lines billed by weight carry `billedKg` and `orderedKg` (the order or 
 in one order unit, read from the Workforce unit or product name by `kilosPerUnit`). `orderedKg` is null when Workforce
 does not say how heavy the order unit is; nothing is assumed then, and the product needs its weight in Workforce.
 The allowance is `limits.weightOverKg`, 5 unless set; the comparison itself is in `invoice-checks.mjs`.
+
+## The decision (Zaynn, 29 Nov 2026: "need the brain and deciding power")
+
+Every email that lands in a store's accounts inbox now ends in exactly one decision, kept on the result as
+`decision: { action, ready, why, supplier?, amountCents?, ... }` (`src/invoice-reader-decide.mjs`).
+
+| Action | When | Books' next step |
+|---|---|---|
+| `enter-bill` | matches its order and adds up | enter it and pay on the next run |
+| `enter-service-bill` | a known supplier that is never ordered from Workforce (pest control, linen, gas, Coca-Cola's portal) | enter it; not `ready` until they are on the confirmed payee list |
+| `query-supplier` | only the supplier can fix it (price, quantity, over 5 kg on a weighed line, not ordered) | write to them, hold the amount in question |
+| `apply-credit` | a credit note | take it off the invoice it names; `refund: true` when that invoice is already paid |
+| `reconcile-statement` | a statement that agrees with the invoices Books holds | nothing more; `ready: false` when Books holds no invoices from them yet |
+| `ask-owner` | changed bank details (`urgent`), unknown sender, unreadable, no order, over a cap | Zaynn settles it |
+| `file` | marketing, delivery notices, order confirmations | nothing |
+
+Deciding is pure: it never sends, pays or changes anything. Bank detail trouble outranks every other reading.
+
+The supplier register (`src/invoice-reader-register.mjs`) is how Books knows who a document is from when the
+sender is a billing service (Xero, MYOB, Fresho, Ordermentum): the ABN printed on the invoice decides, and a name
+only counts when no ABN says otherwise. It says whether a business is stock (expect an order) or a service (never
+an order). It holds no bank details. `books.register` adds or overrides entries without a code change;
+`limits.serviceBillCents` caps a bill with no order.
+
+Still to come: the account for each line (`placeBillLine` from the shared account list, once that is on main).
+
+## Statements
+
+A statement is read with its own short reading (`src/invoice-reader-statement.mjs`: supplier, date, each row's
+kind, date, number and amount, and the total owing; no lines, no bank details), then compared with the invoices
+Books holds for that supplier. It is never entered as a bill.
+
+- An invoice on the statement that Books never received, or one with a different amount: `query-supplier`, and
+  the draft email asks for a copy or the right figure. The same findings are asked once, not every month.
+- An invoice Books has as paid that the supplier still lists as owing: `ask-owner`.
+- Rows dated before Books' first invoice from that supplier are not judged: Books only knows what it has read.
+- Words about new bank details on a statement go to the owner. Nothing is frozen from a statement, because
+  payments only ever use the confirmed payee list and the invoice check compares the printed details.
+- An email whose subject says statement gets the statement reading first. If either reading finds the other
+  kind of document, it is read again the right way (a second read, rare).
+- Statements skipped before this existed are forgotten once by the scheduled run and read again.
+
+"Paid" comes from the core thread (`paid` on a known invoice). Until payments run through Books, nothing is
+marked paid, so a statement can only show invoices that are missing or differ.
+
+## Not paying twice (audit, 29 Nov 2026)
+
+- The very same file (same fingerprint) arriving again, re-sent or in the other store's mailbox, is not read again.
+  It is kept as a `copy` that points at the first read.
+- An email whose read keeps failing no longer blocks its mailbox or gets retried every 15 minutes for ever. The
+  first two failures stop the mailbox, as an outage would. From the third it is stepped over and waits longer each
+  time (up to 6 hours). It is given up on, as unreadable for the owner, only with proof the trouble is that email:
+  the reader worked on another file in the same run, or it has failed for a whole day. A set-up fault (the key, a
+  rejected request) is never held against an email.

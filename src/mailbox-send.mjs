@@ -22,6 +22,7 @@ const validEmail = (e) => typeof e === 'string' && e.length <= 254 && /^[^\s@<>,
  * @returns {{ email: { to, subject, body, key } | null, reason: string | null }}
  */
 export function supplierQuery(result, supplier) {
+  if (result?.kind === 'statement') return statementQuery(result, supplier);
   if (result?.kind !== 'invoice') return { email: null, reason: 'not an invoice' };
   const all = [...(result.check?.issues ?? []), ...(result.flags ?? [])];
   if (result.freezeSupplier || all.some((i) => i.freezeSupplier || OWNER_ONLY.has(i.code))) return { email: null, reason: 'goes to the owner, not the sender' };
@@ -47,6 +48,33 @@ export function supplierQuery(result, supplier) {
   // One email per invoice and set of findings: the same findings are never raised twice.
   const key = createHash('sha256').update(JSON.stringify([result.supplier?.id, number, issues.map((i) => [i.code, i.sku ?? null, i.cents ?? null])])).digest('hex').slice(0, 32);
   return { email: { to, subject: `Query on invoice ${number} (Stax Burger Co ${store})`, body, key }, reason: null };
+}
+
+/** The email about a statement that lists invoices Books never received, or amounts that differ. Pure. */
+function statementQuery(result, supplier) {
+  const all = [...(result.check?.issues ?? []), ...(result.flags ?? [])];
+  if (all.some((i) => i.freezeSupplier || OWNER_ONLY.has(i.code))) return { email: null, reason: 'goes to the owner, not the sender' };
+  const issues = (result.check?.issues ?? []).filter((i) => i.to === TO_SUPPLIER);
+  if (!issues.length) return { email: null, reason: 'nothing to raise with the supplier' };
+  const to = [...new Set((supplier?.emails ?? []).map((e) => String(e).trim().toLowerCase()).filter(validEmail))].slice(0, 10);
+  if (!to.length) return { email: null, reason: 'no email address held for this supplier' };
+  const store = STORE_NAMES[result.store] ?? result.store ?? '';
+  const missing = issues.some((i) => i.code === 'statement-missing-invoice');
+  const body = [
+    `Hi ${supplier.name},`,
+    '',
+    `We have compared your statement${result.statement?.date ? ` dated ${result.statement.date}` : ''} for Stax Burger Co ${store} with the invoices we hold and found the following:`,
+    '',
+    ...issues.map((i) => `- ${i.message}`),
+    '',
+    missing ? 'Please send a copy of each invoice we have not received to this address, so it can be checked and paid.' : 'Please let us know which figure is right.',
+    '',
+    'Thanks,',
+    `Stax Burger Co ${store} accounts`,
+  ].join('\n');
+  // One email per set of findings: next month's statement listing the same invoices does not ask again.
+  const key = createHash('sha256').update(JSON.stringify([result.supplier?.id, 'statement', issues.map((i) => [i.code, i.reference ?? null]).sort()])).digest('hex').slice(0, 32);
+  return { email: { to, subject: `Query on your statement (Stax Burger Co ${store})`, body, key }, reason: null };
 }
 
 /** Remembers which supplier queries have gone, so none is sent twice. The service swaps in a kept store. */

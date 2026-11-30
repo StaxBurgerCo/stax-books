@@ -11,7 +11,7 @@ export async function fetchCloseFeed({ baseUrl, token, site, date, fetcher = fet
   if (!['prospect', 'grove'].includes(site)) throw new Error('site must be prospect or grove');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('date must be YYYY-MM-DD');
   const url = new URL(`/api/lightspeed/books-feed?site=${site}&date=${date}`, base);
-  const response = await fetcher(url.href, { method: 'GET', headers: { authorization: `Bearer ${token}`, accept: 'application/json' } });
+  const response = await fetcher(url.href, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(30000), headers: { authorization: `Bearer ${token}`, accept: 'application/json' } });
   if (!response.ok) { const error = new Error(`Kitchen answered ${response.status} for the till close.`); error.status = response.status; throw error; }
   const feed = await response.json();
   if (feed.site !== site || feed.date !== date) throw new Error('Kitchen answered for a different store or day.');

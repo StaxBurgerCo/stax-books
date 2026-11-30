@@ -16,7 +16,7 @@ const CONNECTIONS_URL = 'https://api.xero.com/connections';
 export async function refreshAccessToken({ clientId, clientSecret, refreshToken, fetcher = fetch, now = Date.now() }) {
   if (!clientId || !clientSecret || !refreshToken) throw new Error('Xero sign-in details are missing.');
   const response = await fetcher(TOKEN_URL, {
-    method: 'POST',
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
     headers: { authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`, 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken }).toString(),
   });
@@ -47,7 +47,7 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
       if (tenant) headers['xero-tenant-id'] = tenantId;
       if (modifiedSince) headers['if-modified-since'] = new Date(modifiedSince).toUTCString();
       if (body !== undefined) headers['content-type'] = 'application/json';
-      const response = await fetcher(url, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+      const response = await fetcher(url, { method, headers, redirect: 'error', signal: AbortSignal.timeout(60000), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
       if (response.status === 429 && attempt < 4) { await sleep(Math.min(Number(response.headers.get('retry-after')) || 5, 60) * 1000); continue; }
       if (response.status === 304) return null;
       if (!response.ok) {

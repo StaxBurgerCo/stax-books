@@ -4,7 +4,7 @@
 // It reads the mailboxes with GET only. The one thing it can send is a supplier query, and only when Books is live.
 
 import { DatabaseSync } from 'node:sqlite';
-import { readInbox, rememberPrices } from './mailbox-invoices.mjs';
+import { readInbox, rememberPrices, subjectSaysStatement } from './mailbox-invoices.mjs';
 import { supplierQuery, sendSupplierQuery } from './mailbox-send.mjs';
 
 const FIRST_LOOK_BACK_DAYS = 14;
@@ -24,6 +24,7 @@ export function openInvoiceStore(path = ':memory:') {
     CREATE TABLE IF NOT EXISTS invoice_results (
       id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, store TEXT, kind TEXT NOT NULL, supplier_id TEXT, number TEXT,
       status TEXT, for_owner INTEGER NOT NULL, body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS mail_strikes (key TEXT PRIMARY KEY, count INTEGER NOT NULL, first_at TEXT NOT NULL, last_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS mail_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, summary TEXT NOT NULL);
   `);
   const set = (table) => {
@@ -36,21 +37,69 @@ export function openInvoiceStore(path = ':memory:') {
   const addRun = db.prepare('INSERT INTO mail_runs (at, summary) VALUES (?, ?)'), lastRun = db.prepare('SELECT * FROM mail_runs ORDER BY id DESC LIMIT 1');
   return {
     db, seen: set('mail_seen'), sent: set('mail_sent'),
+    /** Emails that failed to be read: how often and since when, so one bad email is not paid for every 15 minutes for ever. */
+    strikes: {
+      get: (key) => { const r = db.prepare('SELECT count, first_at, last_at FROM mail_strikes WHERE key = ?').get(key); return r ? { count: r.count, firstAt: r.first_at, lastAt: r.last_at } : null; },
+      add(key, at) { db.prepare('INSERT INTO mail_strikes (key, count, first_at, last_at) VALUES (?, 1, ?, ?) ON CONFLICT(key) DO UPDATE SET count = count + 1, last_at = excluded.last_at').run(key, at, at); return this.get(key); },
+      clear: (key) => { db.prepare('DELETE FROM mail_strikes WHERE key = ?').run(key); },
+    },
     save(result, at = new Date().toISOString()) {
       insert.run(at, result.store ?? result.message?.store ?? null, result.kind, result.supplier?.id ?? null, result.invoice?.number ?? null, result.bill?.status ?? null, result.forOwner ? 1 : 0, JSON.stringify(forKeeping(result)));
+    },
+    /**
+     * One handled email: its results are stored and the email is marked seen together, or neither is. So a restart
+     * in the middle of a run can never leave an email marked seen with its invoice thrown away.
+     */
+    keep(key, results, at = new Date().toISOString()) {
+      db.exec('BEGIN');
+      try { for (const result of results) this.save(result, at); this.seen.add(key); db.exec('COMMIT'); }
+      catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     /** Newest first. */
     list(limit = 200) { return rows.all(limit).map((r) => ({ id: r.id, at: r.at, ...JSON.parse(r.body) })); },
     /** Invoices already entered, for catching copies, and the orders already taken by a ready bill. */
     known() {
       const knownInvoices = [], usedOrderIds = new Set(), lastPrices = {};
+      // Every file already read, by its fingerprint, so the same file arriving again is not read and paid for twice.
+      const readFiles = new Map();
+      for (const { body } of db.prepare("SELECT body FROM invoice_results WHERE body LIKE '%\"sha256\"%' ORDER BY id").all()) {
+        const r = JSON.parse(body);
+        if (r.file?.sha256 && !r.notRead && !readFiles.has(r.file.sha256)) readFiles.set(r.file.sha256, { kind: r.kind, number: r.invoice?.number ?? null, at: r.message?.receivedAt ?? null, mailbox: r.message?.mailbox ?? null });
+      }
       for (const { body } of invoices.all()) {
         const r = JSON.parse(body);
         if (r.invoice?.number) knownInvoices.push({ supplierId: r.invoice.supplierId, number: r.invoice.number, date: r.invoice.date, totalCents: r.invoice.totalCents });
         if (r.order?.id && r.bill?.status === 'ready') usedOrderIds.add(r.order.id);
         rememberPrices(lastPrices, r);
       }
-      return { knownInvoices, usedOrderIds, lastPrices };
+      return { knownInvoices, usedOrderIds, lastPrices, readFiles };
+    },
+    /**
+     * The first real run (29 Nov 2026) wrote a whole inbox off as unreadable because the reader's request was rejected.
+     * Forget those verdicts, and that their emails were seen, so they are read again. Returns how many were forgotten.
+     */
+    forgetRejectedReads() {
+      const rows = db.prepare("SELECT id, body FROM invoice_results WHERE kind = 'unreadable'").all();
+      const drop = db.prepare('DELETE FROM invoice_results WHERE id = ?'), unsee = db.prepare('DELETE FROM mail_seen WHERE key = ?');
+      let n = 0;
+      for (const row of rows) {
+        const r = JSON.parse(row.body);
+        if (r.summary !== 'The file could not be opened by the reader.') continue;
+        drop.run(row.id); if (r.message?.mailbox && r.message?.id) unsee.run(`${r.message.mailbox}|${r.message.id}`); n += 1;
+      }
+      return n;
+    },
+    /** Statements were skipped unread until Books could read them (29 Nov 2026). Forget those, so they are read and compared. */
+    forgetSkippedStatements() {
+      const rows = db.prepare("SELECT id, body FROM invoice_results WHERE kind = 'not-an-invoice'").all();
+      const drop = db.prepare('DELETE FROM invoice_results WHERE id = ?'), unsee = db.prepare('DELETE FROM mail_seen WHERE key = ?');
+      let n = 0;
+      for (const row of rows) {
+        const r = JSON.parse(row.body);
+        if (!r.notRead || !subjectSaysStatement(r.message?.subject)) continue;
+        drop.run(row.id); if (r.message?.mailbox && r.message?.id) unsee.run(`${r.message.mailbox}|${r.message.id}`); n += 1;
+      }
+      return n;
     },
     recordRun(summary, at = new Date().toISOString()) { addRun.run(at, JSON.stringify(summary)); },
     lastRun() { const r = lastRun.get(); return r ? { at: r.at, ...JSON.parse(r.summary) } : null; },
@@ -81,25 +130,35 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
         store.recordRun(summary, new Date(now()).toISOString());
         return summary;
       }
-      const { knownInvoices, usedOrderIds, lastPrices } = store.known();
-      const since = new Date(Date.parse(store.lastRun()?.readFrom ?? '') || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
+      const forgotten = (store.forgetRejectedReads?.() ?? 0) + (store.forgetSkippedStatements?.() ?? 0);
+      const { knownInvoices, usedOrderIds, lastPrices, readFiles } = store.known();
+      const since = new Date((forgotten ? 0 : Date.parse(store.lastRun()?.readFrom ?? '')) || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
       const started = new Date(now()).toISOString();
+      // Each email's results are kept the moment it is handled (store.keep), not at the end of the run: a run can take
+      // many minutes, and a new release restarts the service in the middle of one.
       const out = await readInbox({ mailboxes: connected, reader, audit, settings, seen: store.seen, since,
-        books: { ...books, lastPrices, knownInvoices: [...(books.knownInvoices ?? []), ...knownInvoices], usedOrderIds: new Set([...(books.usedOrderIds ?? []), ...usedOrderIds]) } });
+        keep: ({ key, found }) => store.keep(key, found, started), strikes: store.strikes, now,
+        books: { ...books, lastPrices, readFiles, knownInvoices: [...(books.knownInvoices ?? []), ...knownInvoices], usedOrderIds: new Set([...(books.usedOrderIds ?? []), ...usedOrderIds]) } });
       let queries = 0, sent = 0;
       for (const result of out.results) {
-        store.save(result, started);
-        const { email } = supplierQuery(result, books.suppliers?.[result.supplier?.id]);
-        const box = email && connected.find((m) => m.store === result.store);
-        if (!email || !box) continue;
-        queries += 1;
-        const outcome = await sendSupplierQuery({ mailbox: box, email, store: result.store, settings, audit, sent: store.sent, fetcher });
-        if (outcome.done) sent += 1;
+        // One query that cannot be written or sent never stops the others.
+        try {
+          const { email } = supplierQuery(result, books.suppliers?.[result.supplier?.id]);
+          const box = email && connected.find((m) => m.store === result.store);
+          if (!email || !box) continue;
+          queries += 1;
+          const outcome = await sendSupplierQuery({ mailbox: box, email, store: result.store, settings, audit, sent: store.sent, fetcher });
+          if (outcome.done) sent += 1;
+        } catch (error) {
+          audit?.record({ store: result.store ?? undefined, action: 'failed:supplier-query', mode: settings.mode, detail: { supplier: result.supplier?.name ?? null, number: result.invoice?.number ?? null, error: String(error?.message ?? error) } });
+        }
       }
       // The next run looks again from a day before this one started: emails can land late, and "seen" stops repeats.
       const summary = { read: out.read, found: out.results.length, ready: out.results.filter((r) => r.bill?.status === 'ready').length,
         held: out.results.filter((r) => r.bill?.status === 'held' || r.kind === 'unreadable').length, forOwner: out.results.filter((r) => r.forOwner).length,
-        supplierQueries: queries, sent, stopped: out.stopped, readFrom: out.stopped ? since : new Date(now() - 86400000).toISOString() };
+        supplierQueries: queries, sent, stopped: out.stopped,
+        // A mailbox with more emails than one run lists: start the next run at the last one listed, so none is skipped.
+        readFrom: out.stopped || out.waiting ? since : new Date(Math.min(now() - 86400000, Date.parse(out.more ?? '') || Infinity)).toISOString() };
       store.recordRun(summary, started);
       return summary;
     } finally { running = false; }

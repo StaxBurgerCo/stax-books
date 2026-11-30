@@ -146,3 +146,60 @@ test('server: a payee is added or removed only by the signed-in owner giving the
     assert.match(note(await post('/payees/remove', { supplierId: 'sup-1', password: PASSWORD }, { cookie })), /was removed/);
   });
 });
+
+// ---- found in the audit of 29 Nov 2026 ----
+import { createOwnerAccess as ownerAccess, hashPassword as hashOwner } from '../src/owner-access.mjs';
+import { mkdtempSync as tempDir, readFileSync as readText } from 'node:fs';
+import { tmpdir as osTemp } from 'node:os';
+import { redact as hide } from '../src/audit.mjs';
+
+test('sign-in: a guesser who gives a new address each try is still locked out, and the lock lifts after 15 minutes', () => {
+  let clock = 1_000_000;
+  const access = ownerAccess({ passwordHash: hashOwner('correct horse battery'), key: 'k'.repeat(64), hosted: true, now: () => clock });
+  for (let i = 0; i < 30; i += 1) assert.equal(access.signIn('wrong password here', `10.0.0.${i}`), null);
+  // The 31st try, from an address never seen, is refused before the password is even looked at: the right one too.
+  assert.throws(() => access.signIn('wrong password here', '10.9.9.9'), /Too many tries/);
+  assert.throws(() => access.signIn('correct horse battery', '10.9.9.8'), /Too many tries/);
+  assert.throws(() => access.confirm('correct horse battery', '10.9.9.7'), /Too many tries/);
+  clock += 15 * 60_000 + 1;
+  assert.match(access.signIn('correct horse battery', '10.9.9.8'), /^books_session=/);
+});
+
+test('sign-in: five wrong tries still lock one address, and a right password clears its count', () => {
+  let clock = 5_000_000;
+  const access = ownerAccess({ passwordHash: hashOwner('correct horse battery'), key: 'k'.repeat(64), hosted: true, now: () => clock });
+  for (let i = 0; i < 5; i += 1) assert.equal(access.signIn('nope nope nope nope', 'a'), null);
+  assert.throws(() => access.signIn('correct horse battery', 'a'), /Too many tries/);
+  assert.match(access.signIn('correct horse battery', 'b'), /^books_session=/);
+});
+
+test('hosted: the off switch survives a restart, and every page carries the safety headers', async () => {
+  const dir = tempDir(`${osTemp()}/books-pause-`);
+  const env = { BOOKS_PUBLIC_URL: 'https://books.example', BOOKS_DATA_DIR: dir, BOOKS_KEY: 'ab'.repeat(32), BOOKS_OWNER_PASSWORD: 'correct horse battery', BOOKS_MODE: 'test' };
+  const boot = async () => { const server = createBooksServer({ env }); await new Promise((r) => server.listen(0, '127.0.0.1', r)); return { server, base: `http://127.0.0.1:${server.address().port}` }; };
+  const signIn = async (base) => (await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { origin: base, 'content-type': 'application/x-www-form-urlencoded' }, body: 'password=correct+horse+battery' })).headers.get('set-cookie').split(';')[0];
+  let { server, base } = await boot();
+  try {
+    const page = await fetch(`${base}/login`);
+    assert.match(page.headers.get('content-security-policy'), /default-src 'none'.*frame-ancestors 'none'/);
+    assert.match(page.headers.get('strict-transport-security'), /max-age=\d+/);
+    const cookie = await signIn(base);
+    assert.equal((await (await fetch(`${base}/api/pause`, { method: 'POST', headers: { cookie, origin: base } })).json()).paused, true);
+    assert.equal(JSON.parse(readText(`${dir}/paused.json`, 'utf8')).paused, true);
+  } finally { await new Promise((r) => server.close(r)); }
+  // A new release starts the service again: it must come back switched off, not on.
+  ({ server, base } = await boot());
+  try {
+    const cookie = await signIn(base);
+    assert.equal((await (await fetch(`${base}/api/dashboard`, { headers: { cookie } })).json()).paused, true);
+    assert.equal((await (await fetch(`${base}/api/pause`, { method: 'POST', headers: { cookie, origin: base } })).json()).paused, false);
+  } finally { await new Promise((r) => server.close(r)); }
+  ({ server, base } = await boot());
+  try { assert.equal((await (await fetch(`${base}/api/dashboard`, { headers: { cookie: await signIn(base) } })).json()).paused, false); }
+  finally { await new Promise((r) => server.close(r)); }
+});
+
+test('log: keys, cookies and sign-in codes are hidden by name', () => {
+  assert.deepEqual(hide({ apiKey: 'x', 'x-api-key': 'x', cookie: 'x', code_verifier: 'x', device_code: 'x', supplier: 'Sample Greens' }),
+    { apiKey: '[hidden]', 'x-api-key': '[hidden]', cookie: '[hidden]', code_verifier: '[hidden]', device_code: '[hidden]', supplier: 'Sample Greens' });
+});
