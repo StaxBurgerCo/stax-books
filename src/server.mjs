@@ -25,7 +25,6 @@ import { createRuns } from './runs.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { samplePayroll } from '../fixtures/payroll-sample.mjs';
-import { createXero } from './xero.mjs';
 import { costsPage, readCostReport } from './cost-report.mjs';
 
 const webDir = fileURLToPath(new URL('../web/', import.meta.url));
