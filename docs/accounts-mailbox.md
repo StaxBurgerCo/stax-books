@@ -157,7 +157,13 @@ only counts when no ABN says otherwise. It says whether a business is stock (exp
 an order). It holds no bank details. `books.register` adds or overrides entries without a code change;
 `limits.serviceBillCents` caps a bill with no order.
 
-Still to come: the account for each line (`placeBillLine` from the shared account list, once that is on main).
+## The account for each line
+
+Each bill line carries `account: { code, name, by, why, storeCodes }` from the shared account list
+(`placeBillLine` in `src/chart-of-accounts.mjs`): the item decides first, then the supplier. `storeCodes` are that
+store's own Xero codes for the shared line, for use until both Xero files carry the shared list. A charged line
+that no rule knows puts a `no-account` flag on the invoice: the bill is held and goes to the owner, never to the
+supplier. GST is never taken from the account; it comes from the invoice.
 
 ## Statements
 

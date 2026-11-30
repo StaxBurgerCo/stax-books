@@ -10,6 +10,7 @@ import { unreadable, ReaderError } from './invoice-reader.mjs';
 import { decide } from './invoice-reader-decide.mjs';
 import { readStatement, reconcileStatement } from './invoice-reader-statement.mjs';
 import { formatCents } from './money.mjs';
+import { placeBillLine, sharedLine, storeCodesFor } from './chart-of-accounts.mjs';
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const brief = (m) => ({ id: m.internetMessageId ?? m.id, from: m.from, subject: m.subject, receivedAt: m.receivedAt, mailbox: m.mailbox ?? null, store: m.store ?? null });
@@ -61,13 +62,22 @@ export function checkReading({ reading, message, file, books }) {
     ...check.issues.filter((i) => i.code === 'price').map((i) => ({ sku: i.sku, name: name(i.sku), direction: 'up', fromCents: i.fromCents, toCents: i.toCents, percent: i.percent })),
     ...check.notes.filter((n) => n.code === 'price-drop').map((n) => ({ sku: n.sku, name: name(n.sku), direction: 'down', fromCents: n.fromCents, toCents: n.toCents, percent: n.percent })),
   ] : changesSinceLastInvoice({ lines, supplier, basis: prepared.basis, last: books.lastPrices?.[supplier?.id] ?? {}, toleranceCents: books.limits?.priceToleranceCents ?? 0 });
+  // The account for each line, from the shared account list: the item first, then the supplier, otherwise the bill is
+  // held until a rule exists. GST is never taken from the account: it comes from the invoice.
+  const coded = lines.map((l) => {
+    const placed = placeBillLine({ supplier: supplier?.name ?? reading.supplierName ?? '', description: l.description, invoiceNumber: invoice.number ?? '' });
+    return placed.code ? { code: placed.code, name: sharedLine(placed.code)?.name ?? null, by: placed.by, why: placed.why, storeCodes: store ? storeCodesFor(store, placed.code) : [] } : { code: null, name: null, by: null, why: placed.why, storeCodes: [] };
+  });
+  const uncoded = lines.filter((l, i) => !coded[i].code && l.lineCents);
+  if (supplier && store && uncoded.length) flags.push({ code: 'no-account', to: TO_OWNER, freezeSupplier: false,
+    message: `Books has no account rule for ${uncoded.length === 1 ? 'this line' : `${uncoded.length} lines`}: ${uncoded.slice(0, 3).map((l) => `"${l.description}"`).join(', ')}${uncoded.length > 3 ? ' and more' : ''}. Say which cost line they belong to and it will know next time.` });
   const freezeSupplier = [...check.issues, ...flags].some((i) => i.freezeSupplier);
   const heldFor = [...check.issues, ...flags].map((i) => i.code);
   const ready = canAutoApprove(check) && flags.length === 0;
   // The bill never carries bank details from the invoice. Payment always uses the confirmed payee list.
   const bill = supplier && store ? { supplierId: supplier.id, supplierName: supplier.name, store, number: invoice.number, date: invoice.date, dueDate: invoice.dueDate ?? null,
     amountCents: invoice.totalCents, gstCents: invoice.gstCents, pricesIncludeGst: prepared.basis === 'inc', orderId: order?.id ?? null,
-    lines: lines.map((l) => ({ sku: l.sku, code: l.code ?? null, description: l.description, qty: l.qty, unitCents: l.unitCents, lineCents: l.lineCents })),
+    lines: lines.map((l, i) => ({ sku: l.sku, code: l.code ?? null, description: l.description, qty: l.qty, unitCents: l.unitCents, lineCents: l.lineCents, account: coded[i] })),
     source: { ...base.message, file: base.file }, status: ready ? 'ready' : 'held', heldFor } : null;
   return { ...base, kind: 'invoice', supplier: supplierOut, store, order: order ? { id: order.id } : null, invoice, check, flags, priceChanges, bill,
     forOwner: freezeSupplier || [...check.issues, ...flags].some((i) => i.to === TO_OWNER), freezeSupplier,

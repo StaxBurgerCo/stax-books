@@ -275,8 +275,24 @@ test('invoice: GST-inclusive lines are compared with GST-inclusive catalogue pri
       { code: 'CUP16', description: 'Drink Cup 16oz', quantity: '2', unit: 'CTN', unit_price: '66.00', line_total: '132.00' }],
     subtotal: '525.00', gst: '52.50', total: '577.50' }, email({ from: 'sales@samplepacks.example' }));
   assert.deepEqual(r.check.issues, []);
-  assert.equal(r.bill.status, 'ready');
   assert.equal(r.bill.pricesIncludeGst, true);
+  // Nothing wrong with the invoice itself. It waits only because no account rule knows these items from this supplier.
+  assert.deepEqual([r.bill.status, r.bill.heldFor], ['held', ['no-account']]);
+});
+
+test('account coding: every bill line gets its cost line from the shared account list, and a line no rule knows holds the bill for the owner', () => {
+  const ok = run(greensRaw({ lines: [...greensRaw().lines, { code: '', description: 'Delivery fee', quantity: '1', unit: 'EA', unit_price: '0.00', line_total: '0.00' }] }));
+  assert.deepEqual(ok.bill.lines.map((l) => [l.account.code, l.account.by, l.account.storeCodes]), [['3050', 'item', ['315']], ['3050', 'item', ['315']], ['4490', 'item', ['425']]]);
+  assert.equal(ok.bill.status, 'ready');
+  const r = run({ ...greensRaw(), supplier_name: 'Sample Packaging Co', supplier_abn: '55666777888', invoice_number: 'SP-78', invoice_date: '2026-11-25', customer_account: null, deliver_to: 'Stax Burger Co Prospect', bank: null,
+    lines: [{ code: 'BOX-L', description: 'Burger Box Large', quantity: '10', unit: 'CTN', unit_price: '40.50', line_total: '405.00' }], subtotal: '405.00', gst: '40.50', total: '445.50' }, email({ from: 'sales@samplepacks.example' }));
+  assert.equal(r.bill.lines[0].account.code, null);
+  const flag = r.flags.find((f) => f.code === 'no-account');
+  assert.match(flag.message, /no account rule.*Burger Box Large/);
+  assert.deepEqual([r.bill.status, r.forOwner, r.freezeSupplier], ['held', true, false]);
+  assert.equal(choose(r).action, 'ask-owner');
+  // Not a matter for the supplier: no email is written about it.
+  assert.equal(supplierQuery(r, books().suppliers.packs).email, null);
 });
 
 test('invoice: a unit price printed to a fraction of a cent is checked with the exact figure', () => {
