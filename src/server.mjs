@@ -207,8 +207,9 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
                 try { const saved = payees.confirm(entry, at); added.push(saved.name); audit.record({ action: 'payee-added', mode: settings.mode, actor: 'owner', detail: { supplier: saved.name, now: saved.now, from: 'xero' } }); }
                 catch (error) { plan.skipped.push({ name: entry.name, why: String(error.message).replace(/\.$/, '').toLowerCase() }); }
               }
+              const again = added.length ? runs?.payeesChanged?.() ?? 0 : 0;
               const left = plan.skipped.slice(0, 12).map((x) => `${x.name} (${x.why})`).join('; ');
-              return done(`${added.length} supplier${added.length === 1 ? '' : 's'} added from Xero${added.length ? `: ${added.slice(0, 20).join(', ')}` : ''}. ${plan.same.length} already on the list. ${plan.skipped.length ? `Not added: ${left}${plan.skipped.length > 12 ? ` and ${plan.skipped.length - 12} more` : ''}.` : ''}`.trim(), added.length > 0);
+              return done(`${added.length} supplier${added.length === 1 ? '' : 's'} added from Xero${added.length ? `: ${added.slice(0, 20).join(', ')}` : ''}. ${plan.same.length} already on the list. ${again ? `${again} held invoice${again === 1 ? '' : 's'} will be read again. ` : ''}${plan.skipped.length ? `Not added: ${left}${plan.skipped.length > 12 ? ` and ${plan.skipped.length - 12} more` : ''}.` : ''}`.trim(), added.length > 0);
             }
             if (path === '/payees/remove') {
               const gone = payees.remove(body.get('supplierId') ?? '');
@@ -217,6 +218,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
             }
             const saved = payees.confirm({ supplierId: body.get('supplierId'), name: body.get('name'), bsb: body.get('bsb'), accountNumber: body.get('accountNumber'), accountName: body.get('accountName') }, new Date(now()).toISOString());
             audit.record({ action: saved.added ? 'payee-added' : saved.changed ? 'payee-bank-changed' : 'payee-confirmed', mode: settings.mode, actor: 'owner', detail: { supplier: saved.name, was: saved.was, now: saved.now } });
+            runs?.payeesChanged?.();
             return done(`${saved.name} is confirmed, paying to ${saved.now}.`, true);
           } catch (error) { return done(error.message); }
         }

@@ -65,10 +65,13 @@ test('payees from Xero: Workforce suppliers matched by ABN or name, nothing gues
       { Name: 'Sample Paper', BankAccountDetails: '' }] },
     { store: 'grove', contacts: [
       { Name: 'Made Up Foods', BankAccountDetails: '012345 12345678' },
-      { Name: 'Made Up Meats', BankAccountDetails: '033000 4444556' }] },
+      { Name: 'Made Up Meats', BankAccountDetails: '033000 4444556' },
+      { Name: 'Sample Power', TaxNumber: '99 888 777 666', IsSupplier: true, BankAccountDetails: '082-001 5556667' },
+      { Name: 'A Customer', TaxNumber: '12345678901', IsSupplier: false, BankAccountDetails: '082-001 1112223' }] },
   ];
   const plan = planPayeesFromXero({ xero, suppliers, existing: [{ supplierId: 'greens', bsb: '065-000', accountEnding: '…222' }] });
-  assert.deepEqual(plan.add, [{ supplierId: 'foods', name: 'Made Up Foods Pty Ltd', bsb: '012-345', accountNumber: '12345678', accountName: 'MADE UP FOODS' }]);
+  assert.deepEqual(plan.add, [{ supplierId: 'foods', name: 'Made Up Foods Pty Ltd', bsb: '012-345', accountNumber: '12345678', accountName: 'MADE UP FOODS' },
+    { supplierId: 'abn:99888777666', name: 'Sample Power', bsb: '082-001', accountNumber: '5556667', accountName: 'Sample Power' }]);
   assert.deepEqual(plan.same, ['Sample Greens']);
   assert.deepEqual(plan.skipped.map((x) => x.name), ['Made Up Meats', 'Sample Old', 'Sample Paper']);
   assert.match(plan.skipped[0].why, /different bank details/);

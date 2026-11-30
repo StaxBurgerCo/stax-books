@@ -27,38 +27,52 @@ export function bankOfContact(contact) {
  */
 export function planPayeesFromXero({ xero = [], suppliers = {}, existing = [] }) {
   const found = new Map(); // supplierId -> Map("bsb account" -> bank)
+  const others = new Map(); // abn -> { name, banks } for Xero suppliers Workforce does not hold
   for (const { contacts } of xero) {
     for (const contact of contacts ?? []) {
       if (contact?.ContactStatus && contact.ContactStatus !== 'ACTIVE') continue;
       const bank = bankOfContact(contact);
       if (!bank) continue;
       const abn = digits(contact.TaxNumber), name = key(contact.Name);
+      let matched = false;
       for (const [id, s] of Object.entries(suppliers)) {
         const byAbn = abn.length === 11 && digits(s.abn) === abn;
         if (!byAbn && !(name && key(s.name) === name)) continue;
+        matched = true;
         if (!found.has(id)) found.set(id, new Map());
         const k = `${bank.bsb} ${bank.accountNumber}`;
         // The account name set for batch payments is the one the bank knows; keep it over a contact name.
         if (!found.get(id).has(k) || contact?.BatchPayments?.BankAccountName) found.get(id).set(k, bank);
       }
+      // A supplier Books pays without a Workforce order (rent, power, repairs) goes on under its ABN.
+      if (!matched && contact.IsSupplier === true && abn.length === 11) {
+        if (!others.has(abn)) others.set(abn, { name: String(contact.Name ?? '').trim().slice(0, 120), banks: new Map() });
+        const k = `${bank.bsb} ${bank.accountNumber}`;
+        if (!others.get(abn).banks.has(k) || contact?.BatchPayments?.BankAccountName) others.get(abn).banks.set(k, bank);
+      }
     }
   }
   const have = new Map(existing.map((p) => [p.supplierId, p]));
   const add = [], same = [], skipped = [];
+  const place = (id, name, banks) => {
+    const on = have.get(id);
+    if (banks.size > 1) { skipped.push({ name, why: 'Xero holds different bank details for them in different places' }); return; }
+    const bank = [...banks.values()][0];
+    if (on) {
+      if (on.bsb === bank.bsb && String(on.accountEnding).replace('…', '') === bank.accountNumber.slice(-3)) same.push(name);
+      else skipped.push({ name, why: 'already on the list with different details; change it by hand if Xero is right' });
+      return;
+    }
+    if (!bank.accountName || !name) { skipped.push({ name, why: 'the account name in Xero cannot be used' }); return; }
+    add.push({ supplierId: id, name, ...bank });
+  };
   for (const [id, s] of Object.entries(suppliers).sort((a, b) => String(a[1].name).localeCompare(String(b[1].name)))) {
     if (s.active === false) continue;
     const banks = found.get(id);
     const on = have.get(id);
     if (!banks) { if (!on) skipped.push({ name: s.name, why: 'no bank details in Xero under this name or ABN' }); continue; }
-    if (banks.size > 1) { skipped.push({ name: s.name, why: 'Xero holds different bank details for them in different places' }); continue; }
-    const bank = [...banks.values()][0];
-    if (on) {
-      if (on.bsb === bank.bsb && String(on.accountEnding).replace('…', '') === bank.accountNumber.slice(-3)) same.push(s.name);
-      else skipped.push({ name: s.name, why: 'already on the list with different details; change it by hand if Xero is right' });
-      continue;
-    }
-    if (!bank.accountName) { skipped.push({ name: s.name, why: 'the account name in Xero cannot be used' }); continue; }
-    add.push({ supplierId: id, name: s.name, ...bank });
+    place(id, s.name, banks);
   }
+  for (const [abn, o] of [...others].sort((a, b) => a[1].name.localeCompare(b[1].name))) place(`abn:${abn}`, o.name, o.banks);
   return { add, same, skipped };
 }
