@@ -407,6 +407,8 @@ const FIRST_RULES = [
   [/clean\s*(&|and)\s*filter|filter\s*(&|and)\s*clean/i, '4346'],
   [/delivery fees?|\bfreight\b|fuel levy|\bcourier\b/i, '4490'],
   [/\bdext subscription|^dext$/i, '4460'],
+  // Pest control is a service, so it must be read before the work words send it to the supplier.
+  [/\bpest\b|termite|rodent|cockroach/i, '4355'],
 ];
 // A line that describes work done or something hired or rented ("repair and service chicken fridge",
 // "investigate oil in power points", "water supply and usage") is not a product. Product words in it
@@ -415,6 +417,8 @@ const WORK_WORDS = /repair|servic(e|ed|ing)\b|attended|investigat|install|call[-
 const ITEM_RULES = [
   [CLEANING_WORDS, '4340'],
   [/squeeze bottle|sauce bottles?|\bcontainers?\b|gastronorm|\bpan\b|tongs|timers?\b|\bscale\b|slicer|thermometer|\bmats?\b|\bshelf\b|brush/i, '4370'],
+  // Takeaway packaging from any supplier. Above the food words, so "chip cup" is a cup, not chips.
+  [PACKAGING_WORDS, '3100'],
   // Seasonings that carry a meat or vegetable word.
   [/chicken (salt|flour)|salt\s*-?\s*chicken|onion powder|garlic powder/i, '3064'],
   [/crispy fried onion|onions?\s*-\s*crispy|fried onions/i, '3060'],
