@@ -250,6 +250,16 @@ test('by weight: the kilos ordered are worked out from Workforce so an overweigh
   assert.deepEqual([unknown.invoice.lines[0].billedKg, unknown.invoice.lines[0].orderedKg], [60.28, null]);
 });
 
+test('invoice: a product code printed in brackets at the end of the description matches the order line', () => {
+  const lines = matchLines(cleanRead(greensRaw({ lines: [
+    { code: '', description: 'BURGER BOX LGE KRAFT 200/CTN (BOX-L)', quantity: '10', unit: '', weight: '', unit_price: '40.50', line_total: '405.00' },
+    { code: '', description: 'Drink Cup 16oz (CTN 1000)', quantity: '2', unit: '', weight: '', unit_price: '66.00', line_total: '132.00' },
+    { code: '', description: 'SOMETHING ELSE (ZZZ99)', quantity: '1', unit: '', weight: '', unit_price: '1.00', line_total: '1.00' }] })), books().suppliers.packs);
+  assert.equal(lines[0].sku, 'p-box');
+  // "(CTN 1000)" is not a code, and a code Stax does not hold stays unlisted.
+  assert.deepEqual([lines[1].listed, lines[2].listed], [false, false]);
+});
+
 test('invoice: billed more than was received is caught from the Workforce delivery check', () => {
   const r = run(greensRaw({ invoice_number: 'SG-1002', customer_account: 'STAXG', deliver_to: 'Golden Grove',
     lines: [{ code: 'LET01', description: 'LETTUCE ICEBERG', quantity: '3', unit: 'CTN', unit_price: '32.00', line_total: '96.00' }], subtotal: '96.00', total: '96.00' }));

@@ -129,7 +129,10 @@ export function matchLines(reading, supplier) {
     const n = words(p.name); if (n) byName.set(n, byName.has(n) ? null : p); // a name shared by two products matches neither
   }
   return reading.lines.map((l, i) => {
-    const product = (l.code && byCode.get(norm(l.code))) || byName.get(words(l.description)) || null;
+    // Some suppliers print their code in brackets at the end of the description: "KRAFT NAPKIN 6000/CTN (NAPXPRESSN)".
+    const tail = /\(([A-Za-z0-9][A-Za-z0-9-]{2,})\)\s*$/.exec(String(l.description ?? ''));
+    const bare = tail ? String(l.description).slice(0, tail.index) : null;
+    const product = (l.code && byCode.get(norm(l.code))) || (tail && byCode.get(norm(tail[1]))) || byName.get(words(l.description)) || (bare && byName.get(words(bare))) || null;
     const extra = !product && EXTRA.test(l.description);
     const sku = product ? product.id : extra ? `EXTRA:${words(l.description).replace(/ /g, '-')}` : `UNLISTED:${norm(l.code) || norm(l.description) || i + 1}`;
     // Unit prices printed to a fraction of a cent (per kilo, per each): the line is checked here with the exact figure.
