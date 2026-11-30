@@ -24,7 +24,8 @@ const d = (action, why, more = {}) => ({ action, ready: true, why, ...more });
  * @param {object} context  { register: extra register entries, knownInvoices: [{ supplierId, number, totalCents, paid? }], limits: { serviceBillCents } }
  * @returns {{ action, ready, why, supplier?, amountCents?, against? }}
  */
-export function decide(result, { register = [], knownInvoices = [], limits = {} } = {}) {
+export function decide(result, { register = [], knownInvoices = [], limits = {}, payeesByAbn = {} } = {}) {
+  const digits = (v) => String(v ?? '').replace(/\D/g, '');
   const known = lookUp(result.issuer ?? { name: result.supplier?.name }, register);
   const who = result.supplier?.name ?? known?.entry.name ?? result.issuer?.name ?? result.message?.from ?? 'the sender';
   const flags = result.flags ?? [], issues = result.check?.issues ?? [];
@@ -80,7 +81,13 @@ export function decide(result, { register = [], knownInvoices = [], limits = {} 
   if (noOrderNeeded && !rest.length) {
     const cap = limits.serviceBillCents;
     if (cap != null && total > cap) return d('ask-owner', `${who} (${known.entry.what}) invoice ${result.invoice.number} for ${formatCents(total)} is over what a bill with no order may be without asking.`, { ...tag, amountCents: total });
-    const payee = result.supplier ? null : 'They are not on the confirmed payee list yet.';
+    // No Workforce supplier: the confirmed payee list may still hold them under the ABN printed on the invoice.
+    const held = result.supplier ? null : payeesByAbn[digits(result.issuer?.abn)];
+    const printed = result.invoice?.bank;
+    if (held?.confirmed && held.bank && printed?.bsb && printed?.accountNumber && (digits(printed.bsb) !== digits(held.bank.bsb) || digits(printed.accountNumber) !== digits(held.bank.accountNumber))) {
+      return d('ask-owner', `${who} invoice ${result.invoice.number} prints bank details that are not the ones you confirmed for them. Nothing is changed. Confirm by phone before anything is paid.`, { ...tag, amountCents: total, urgent: true });
+    }
+    const payee = result.supplier || held?.confirmed ? null : 'They are not on the confirmed payee list yet.';
     return { ...d('enter-service-bill', `${who} (${known.entry.what}) invoice ${result.invoice.number} for ${formatCents(total)}. No order is expected for this supplier.`, { ...tag, amountCents: total }), ...(payee ? { ready: false, waitingOn: payee } : {}) };
   }
   if (toSupplier.length && !toOwner.length) {

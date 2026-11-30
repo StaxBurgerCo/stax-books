@@ -193,3 +193,13 @@ marked paid, so a statement can only show invoices that are missing or differ.
   time (up to 6 hours). It is given up on, as unreadable for the owner, only with proof the trouble is that email:
   the reader worked on another file in the same run, or it has failed for a whole day. A set-up fault (the key, a
   rejected request) is never held against an email.
+
+## Payees that are not in Workforce, and checking again when the payee list changes
+
+- A payee Stax never orders from in Workforce is kept on the confirmed payee list under `abn:<11 digits>`. The
+  loader passes these as `books.payeesByAbn`. A service bill from one is `ready`; its standing "new bank details"
+  wording is ignored while the printed details equal the confirmed ones; printed details that differ go to the
+  owner as urgent.
+- `store.forgetWaitingOnPayees()` is for the moment the payee list changes: invoices held only because a payee was
+  not confirmed, or on a bank notice that had nothing to be compared with, are forgotten so the next run reads and
+  checks them again (one read each). Invoices with any other fault stay as they are.

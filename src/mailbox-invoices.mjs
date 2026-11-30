@@ -185,7 +185,7 @@ export async function processMessage({ message, files = [], reader, books }) {
   }
   if (!results.length) results.push({ kind: 'ignored', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, summary: 'No invoice attached.' });
   // Every result leaves with one decision: what Books does next, and why.
-  for (const r of results) r.decision = decide(r, { register: books.register ?? [], knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {} });
+  for (const r of results) r.decision = decide(r, { register: books.register ?? [], knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {}, payeesByAbn: books.payeesByAbn ?? {} });
   return results;
 }
 
@@ -265,7 +265,7 @@ export async function readInbox({ mailboxes, mailbox, reader, books, seen = memo
     if (!(readerWorked || now() - Date.parse(struck.firstAt) >= GIVE_UP_AFTER_MS)) continue;
     const gaveUp = { kind: 'unreadable', message: brief(message), file: null, flags: [], forOwner: true, freezeSupplier: false, gaveUp: true,
       summary: `This email could not be read after ${struck.count} tries${error ? ` (${error})` : ''}. Open the original email.` };
-    gaveUp.decision = decide(gaveUp, { register: books.register ?? [], knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {} });
+    gaveUp.decision = decide(gaveUp, { register: books.register ?? [], knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {}, payeesByAbn: books.payeesByAbn ?? {} });
     try {
       if (keep) await keep({ key, found: [gaveUp], message }); else seen.add(key);
       strikes.clear(key); results.push(gaveUp); read += 1; if (!error) waiting -= 1;

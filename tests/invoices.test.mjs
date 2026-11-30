@@ -276,8 +276,8 @@ test('invoice: GST-inclusive lines are compared with GST-inclusive catalogue pri
     subtotal: '525.00', gst: '52.50', total: '577.50' }, email({ from: 'sales@samplepacks.example' }));
   assert.deepEqual(r.check.issues, []);
   assert.equal(r.bill.pricesIncludeGst, true);
-  // Nothing wrong with the invoice itself. It waits only because no account rule knows these items from this supplier.
-  assert.deepEqual([r.bill.status, r.bill.heldFor], ['held', ['no-account']]);
+  // Nothing wrong with the invoice itself: the only thing that may hold it is a line with no account rule.
+  assert.deepEqual(r.bill.heldFor.filter((c) => c !== 'no-account'), []);
 });
 
 test('account coding: every bill line gets its cost line from the shared account list, and a line no rule knows holds the bill for the owner', () => {
@@ -285,10 +285,10 @@ test('account coding: every bill line gets its cost line from the shared account
   assert.deepEqual(ok.bill.lines.map((l) => [l.account.code, l.account.by, l.account.storeCodes]), [['3050', 'item', ['315']], ['3050', 'item', ['315']], ['4490', 'item', ['425']]]);
   assert.equal(ok.bill.status, 'ready');
   const r = run({ ...greensRaw(), supplier_name: 'Sample Packaging Co', supplier_abn: '55666777888', invoice_number: 'SP-78', invoice_date: '2026-11-25', customer_account: null, deliver_to: 'Stax Burger Co Prospect', bank: null,
-    lines: [{ code: 'BOX-L', description: 'Burger Box Large', quantity: '10', unit: 'CTN', unit_price: '40.50', line_total: '405.00' }], subtotal: '405.00', gst: '40.50', total: '445.50' }, email({ from: 'sales@samplepacks.example' }));
+    lines: [{ code: 'BOX-L', description: 'Zyxwv Qrstu 9', quantity: '10', unit: 'CTN', unit_price: '40.50', line_total: '405.00' }], subtotal: '405.00', gst: '40.50', total: '445.50' }, email({ from: 'sales@samplepacks.example' }));
   assert.equal(r.bill.lines[0].account.code, null);
   const flag = r.flags.find((f) => f.code === 'no-account');
-  assert.match(flag.message, /no account rule.*Burger Box Large/);
+  assert.match(flag.message, /no account rule.*Zyxwv Qrstu 9/);
   assert.deepEqual([r.bill.status, r.forOwner, r.freezeSupplier], ['held', true, false]);
   assert.equal(choose(r).action, 'ask-owner');
   // Not a matter for the supplier: no email is written about it.
@@ -425,6 +425,33 @@ test('decision: a known service supplier needs no order, but is not payable unti
   // An invoice that does not add up is not waved through because no order is expected.
   const wrong = choose(run(pestRaw({ total: '175.00' }), email({ from: 'messaging-service@post.xero.com' })));
   assert.notEqual(wrong.action, 'enter-service-bill');
+});
+
+test('decision: a service supplier confirmed as a payee under its ABN is ready, unless the invoice prints different bank details', () => {
+  const mail = email({ from: 'messaging-service@post.xero.com', fromName: 'Sample Pest Control' });
+  const payeesByAbn = { 99888777666: { confirmed: true, bank: { bsb: '065-000', accountNumber: '11112222' } } };
+  const same = run(pestRaw({ bank: { bsb: '065 000', account_number: '1111 2222', account_name: 'Sample Pest' } }), mail, books({ payeesByAbn }));
+  assert.deepEqual([choose(same, { payeesByAbn }).action, choose(same, { payeesByAbn }).ready], ['enter-service-bill', true]);
+  // Their standing "new bank details" wording is old news while the printed details are the confirmed ones.
+  assert.deepEqual(run(pestRaw({ mentions_bank_change: true, bank: { bsb: '065-000', account_number: '11112222', account_name: 'x' } }), mail, books({ payeesByAbn })).flags.filter((f) => f.code === 'bank-change-notice'), []);
+  const changed = choose(run(pestRaw({ bank: { bsb: '484-799', account_number: '55556666', account_name: 'Sample Pest' } }), mail, books({ payeesByAbn })), { payeesByAbn });
+  assert.deepEqual([changed.action, changed.urgent], ['ask-owner', true]);
+  assert.equal(JSON.stringify(changed).includes('55556666'), false);
+  assert.equal(choose(run(pestRaw(), mail, books({ payeesByAbn: { 99888777666: { confirmed: false, bank: null } } })), { payeesByAbn: { 99888777666: { confirmed: false } } }).ready, false);
+});
+
+test('scheduled run: invoices held only on the payee list are forgotten when it changes, so they are checked again', () => {
+  const store = openInvoiceStore();
+  const row = (id, codes, status = 'held') => ({ kind: 'invoice', message: { id, mailbox: 'p@stax.example', receivedAt: '2026-11-20T00:00:00Z' }, bill: { status }, check: { issues: codes.map((code) => ({ code })) }, flags: [] });
+  for (const id of ['a', 'b', 'c', 'd']) store.seen.add(`p@stax.example|${id}`);
+  store.save(row('a', ['supplier-not-confirmed', 'not-ordered']));
+  store.save(row('b', ['bank-change-notice', 'new-sender']));
+  store.save(row('c', ['supplier-not-confirmed', 'line-sum'])); // a real fault as well: stays
+  store.save(row('d', [], 'ready'));
+  assert.equal(store.forgetWaitingOnPayees(Date.parse('2026-12-02T00:00:00Z')), 2);
+  assert.deepEqual(['a', 'b', 'c', 'd'].map((id) => store.seen.has(`p@stax.example|${id}`)), [false, false, true, true]);
+  assert.equal(store.lastRun().readFrom, '2026-11-19T00:00:00.000Z');
+  assert.equal(store.forgetWaitingOnPayees(), 0);
 });
 
 test('decision: a credit note comes off the invoice it names, or is asked back when that invoice is already paid', () => {

@@ -185,7 +185,9 @@ export function prepareInvoice({ reading, sender, emailText = '', mailboxStore =
   // this invoice are exactly the ones on the confirmed payee list, that notice is old news: nothing has changed since
   // Zaynn confirmed them, and payment only ever goes to the confirmed list. Anything else still freezes the supplier.
   const digits = (v) => String(v ?? '').replace(/\D/g, '');
-  const printed = reading.bank, onFile = supplier?.confirmed === true ? supplier.bank : null;
+  // A business that is not in Workforce can still be a confirmed payee, held under its ABN.
+  const byAbn = !supplier && reading.supplierAbn ? books.payeesByAbn?.[reading.supplierAbn] : null;
+  const printed = reading.bank, onFile = supplier?.confirmed === true ? supplier.bank : byAbn?.confirmed === true ? byAbn.bank : null;
   const standingNotice = Boolean(printed?.bsb && printed?.accountNumber && onFile?.bsb && onFile?.accountNumber
     && digits(printed.bsb) === digits(onFile.bsb) && digits(printed.accountNumber) === digits(onFile.accountNumber));
   if ((reading.mentionsBankChange || mentionsBankChange(emailText)) && !standingNotice) {
