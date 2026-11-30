@@ -18,6 +18,9 @@ import { sealedFile } from './sealed-file.mjs';
 import { createXeroLink, openTokenStore, xeroSettings, STORES } from './xero-link.mjs';
 import { createMailbox, storeMailboxes } from './mailbox.mjs';
 import { openPayees } from './payees.mjs';
+import { planPayeesFromXero } from './payees-from-xero.mjs';
+import { createXero } from './xero.mjs';
+import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
@@ -157,17 +160,36 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         return send(res, 200, { paused: settings.paused });
       }
 
-      if (path === '/payees' || path === '/payees/remove') {
+      if (path === '/payees' || path === '/payees/remove' || path === '/payees/from-xero') {
         if (!payees) return page(res, 503, 'Payees', `${nav('payees')}<h1>Payees</h1><p class="sub">The payee list needs the owner sign-in and key to be set up on the server.</p>`);
         if (get && path === '/payees') return page(res, 200, 'Payees', payeesPage(payees.list(), url.searchParams.get('note') ?? '', url.searchParams.get('ok') === '1'));
         if (req.method === 'POST') {
           if (!sameSite(req)) return send(res, 403, { error: 'Not allowed.' });
           const body = await form(req);
-          const done = (note, ok = false) => redirect(res, `${path === '/payees' ? '' : '../'}payees?note=${encodeURIComponent(note)}${ok ? '&ok=1' : ''}`);
+          const done = (note, ok = false) => redirect(res, `${path === '/payees' ? '' : '../'}payees?note=${encodeURIComponent(String(note).slice(0, 1500))}${ok ? '&ok=1' : ''}`);
           let ok = false;
           try { ok = access.confirm(body.get('password') ?? '', addressOf(req)); } catch (error) { return done(error.message); }
           if (!ok) { audit.record({ action: 'payee-change-refused', mode: settings.mode, actor: 'owner' }); return done('That password is not right. Nothing was changed.'); }
           try {
+            if (path === '/payees/from-xero') {
+              // Look-only reads of both stores' Xero contacts and the Workforce supplier list. Only Workforce suppliers are added.
+              if (!xero || !env.BOOKS_WORKFORCE_URL || !env.BOOKS_WORKFORCE_FEED_TOKEN) return done('Xero and the Workforce supplier link both need to be set up first.');
+              const read = [];
+              for (const store of STORES) {
+                let link; try { link = xero.linkFor(store); } catch { continue; }
+                read.push({ store, contacts: await createXero({ ...link, settings, audit, readOnly: true, fetcher }).contacts() });
+              }
+              if (!read.length) return done('No Xero organisation is connected.');
+              const { suppliers } = feedToBooks(await fetchWorkforceFeed({ baseUrl: env.BOOKS_WORKFORCE_URL, token: env.BOOKS_WORKFORCE_FEED_TOKEN, fetcher }));
+              const plan = planPayeesFromXero({ xero: read, suppliers, existing: payees.list() });
+              const at = new Date(now()).toISOString(), added = [];
+              for (const entry of plan.add) {
+                try { const saved = payees.confirm(entry, at); added.push(saved.name); audit.record({ action: 'payee-added', mode: settings.mode, actor: 'owner', detail: { supplier: saved.name, now: saved.now, from: 'xero' } }); }
+                catch (error) { plan.skipped.push({ name: entry.name, why: String(error.message).replace(/\.$/, '').toLowerCase() }); }
+              }
+              const left = plan.skipped.slice(0, 12).map((x) => `${x.name} (${x.why})`).join('; ');
+              return done(`${added.length} supplier${added.length === 1 ? '' : 's'} added from Xero${added.length ? `: ${added.slice(0, 20).join(', ')}` : ''}. ${plan.same.length} already on the list. ${plan.skipped.length ? `Not added: ${left}${plan.skipped.length > 12 ? ` and ${plan.skipped.length - 12} more` : ''}.` : ''}`.trim(), added.length > 0);
+            }
             if (path === '/payees/remove') {
               const gone = payees.remove(body.get('supplierId') ?? '');
               if (gone) audit.record({ action: 'payee-removed', mode: settings.mode, actor: 'owner', detail: { supplier: gone.name, was: gone.was } });
@@ -271,6 +293,10 @@ const payeesPage = (list, note, ok) => `${nav('payees')}<h1>Payees</h1>
   <p class="sub">Books pays a supplier only from this list. Nothing on an invoice or in an email can add to it or change it.</p>${noteLine(note, ok)}
   <div class="card"><div class="label">Confirmed suppliers</div>${list.map((p) => `<div class="row"><div class="main"><b>${esc(p.name)}</b><span>${esc(p.accountName)} · BSB ${esc(p.bsb)} · account ${esc(p.accountEnding)}${p.changes ? ` · changed ${p.changes} time${p.changes === 1 ? '' : 's'}` : ''}</span></div><span class="pill good">Confirmed</span>
     <details class="remove"><summary>Remove</summary><form method="post" action="payees/remove"><p>Books stops paying ${esc(p.name)} until you confirm them again.</p><input type="hidden" name="supplierId" value="${esc(p.supplierId)}"><input name="password" type="password" placeholder="Your password" autocomplete="current-password" required aria-label="Your password"><button class="btn" type="submit">Remove ${esc(p.name)}</button></form></details></div>`).join('') || '<div class="row"><div class="main"><span>No suppliers confirmed yet. Add the first one below.</span></div></div>'}</div>
+  <form method="post" action="payees/from-xero" class="card"><div class="label">Fill from Xero</div>
+    <p class="sub" style="margin:0 0 4px">Adds each Workforce supplier whose bank details Xero already holds. It never changes a supplier already on this list.</p>
+    <label for="fpw">Your password again</label><input id="fpw" name="password" type="password" autocomplete="current-password" required>
+    <button class="btn primary" type="submit">Add suppliers from Xero</button></form>
   <form method="post" action="payees" class="card"><div class="label">Add or change a supplier</div>
     <label for="sid" style="margin-top:0">Supplier code <small>as in Workforce</small></label><input id="sid" name="supplierId" required maxlength="80" autocapitalize="off" autocomplete="off">
     <label for="sn">Supplier name</label><input id="sn" name="name" required maxlength="120" autocomplete="off">

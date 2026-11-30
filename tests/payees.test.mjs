@@ -46,3 +46,66 @@ test('payees: bad details are refused, and a supplier not on the list is never p
   assert.deepEqual(plan.payments.map((p) => p.supplierId), ['sup-1']);
   assert.deepEqual(plan.skipped.map((s) => s.reason), ['supplier is not on the confirmed payee list']);
 });
+
+test('payees from Xero: Workforce suppliers matched by ABN or name, nothing guessed, nothing overwritten', async () => {
+  const { planPayeesFromXero, bankOfContact } = await import('../src/payees-from-xero.mjs');
+  assert.deepEqual(bankOfContact({ Name: 'Made Up Foods', BankAccountDetails: '012-345 1234 5678' }), { bsb: '012-345', accountNumber: '12345678', accountName: 'Made Up Foods' });
+  assert.equal(bankOfContact({ Name: 'Short', BankAccountDetails: '1234' }), null);
+  assert.equal(bankOfContact({ Name: 'None' }), null);
+  const suppliers = {
+    foods: { name: 'Made Up Foods Pty Ltd', abn: '11 222 333 444' }, greens: { name: 'Sample Greens', abn: null }, meats: { name: 'Made Up Meats', abn: '55666777888' },
+    paper: { name: 'Sample Paper', abn: null }, old: { name: 'Sample Old', abn: null }, gone: { name: 'Sample Gone', abn: null, active: false },
+  };
+  const xero = [
+    { store: 'prospect', contacts: [
+      { Name: 'MUF Trading', TaxNumber: '11222333444', BankAccountDetails: '01234512345678', BatchPayments: { BankAccountNumber: '01234512345678', BankAccountName: 'MADE UP FOODS' } },
+      { Name: 'Sample Greens Pty Ltd', BankAccountDetails: '065-000 111222' },
+      { Name: 'Made Up Meats', TaxNumber: '55666777888', BankAccountDetails: '033000 4444555' },
+      { Name: 'Sample Old', BankAccountDetails: '033000 999888', ContactStatus: 'ARCHIVED' },
+      { Name: 'Sample Paper', BankAccountDetails: '' }] },
+    { store: 'grove', contacts: [
+      { Name: 'Made Up Foods', BankAccountDetails: '012345 12345678' },
+      { Name: 'Made Up Meats', BankAccountDetails: '033000 4444556' }] },
+  ];
+  const plan = planPayeesFromXero({ xero, suppliers, existing: [{ supplierId: 'greens', bsb: '065-000', accountEnding: '…222' }] });
+  assert.deepEqual(plan.add, [{ supplierId: 'foods', name: 'Made Up Foods Pty Ltd', bsb: '012-345', accountNumber: '12345678', accountName: 'MADE UP FOODS' }]);
+  assert.deepEqual(plan.same, ['Sample Greens']);
+  assert.deepEqual(plan.skipped.map((x) => x.name), ['Made Up Meats', 'Sample Old', 'Sample Paper']);
+  assert.match(plan.skipped[0].why, /different bank details/);
+  const changed = planPayeesFromXero({ xero, suppliers, existing: [{ supplierId: 'greens', bsb: '065-000', accountEnding: '…999' }] });
+  assert.ok(changed.skipped.some((x) => x.name === 'Sample Greens' && /already on the list/.test(x.why)));
+});
+
+test('server: Fill from Xero adds matched suppliers after the password, with look-only reads and no full account on the page', async () => {
+  const { createBooksServer } = await import('../src/server.mjs');
+  const { hashPassword } = await import('../src/owner-access.mjs');
+  const PASSWORD = 'a made up owner password';
+  const env = { BOOKS_PUBLIC_URL: 'https://books.example.com', BOOKS_OWNER_PASSWORD_HASH: hashPassword(PASSWORD), BOOKS_KEY: KEY, BOOKS_DATA_DIR: mkdtempSync(join(tmpdir(), 'books-')),
+    BOOKS_WORKFORCE_URL: 'https://workforce.example', BOOKS_WORKFORCE_FEED_TOKEN: 'x'.repeat(40) };
+  const calls = [];
+  const fetcher = async (url, init = {}) => {
+    calls.push(`${init.method ?? 'GET'} ${url}`);
+    if (String(url).startsWith('https://workforce.example/')) return Response.json({ schema: 'stax-books-suppliers-orders', version: 1, suppliers: [{ id: 'foods', name: 'Made Up Foods', abn: '11222333444', active: true, products: [] }, { id: 'paper', name: 'Sample Paper', abn: '', active: true, products: [] }], orders: [] });
+    const page = new URL(url).searchParams.get('page');
+    return Response.json({ Contacts: page === '1' || page == null ? [{ Name: 'MUF Trading', TaxNumber: '11 222 333 444', ContactStatus: 'ACTIVE', BankAccountDetails: '012345 12345678' }] : [] });
+  };
+  const xero = { status: () => ({ configured: true, readOnly: true, stores: [] }), linkFor: (store) => { if (store !== 'prospect') throw new Error('not connected'); return { store, tenantId: 't-1', expected: { legalName: 'Made Up Pty Ltd', abn: '11111111111' }, getAccessToken: async () => 'token' }; } };
+  const server = createBooksServer({ env, fetcher, runs: { status: () => [], invoiceResults: () => [] }, connections: { xero, mail: null } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const post = (path, fields, cookie) => fetch(`${base}${path}`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base, ...(cookie ? { cookie } : {}) }, body: new URLSearchParams(fields) });
+    const cookie = (await post('/login', { password: PASSWORD })).headers.get('set-cookie').split(';')[0];
+    const wrong = await post('/payees/from-xero', { password: 'not the password at all' }, cookie);
+    assert.match(decodeURIComponent(wrong.headers.get('location')), /not right/);
+    assert.equal(calls.length, 0);
+    const done = await post('/payees/from-xero', { password: PASSWORD }, cookie);
+    const note = decodeURIComponent(done.headers.get('location'));
+    assert.match(note, /1 supplier added from Xero: Made Up Foods/);
+    assert.match(note, /Sample Paper \(no bank details in Xero/);
+    assert.ok(calls.every((c) => c.startsWith('GET ')));
+    const html = await (await fetch(`${base}/payees`, { headers: { cookie } })).text();
+    assert.ok(html.includes('Made Up Foods') && html.includes('012-345') && html.includes('Fill from Xero'));
+    assert.ok(!html.includes('12345678') && !note.includes('12345678'));
+  } finally { server.close(); }
+});
