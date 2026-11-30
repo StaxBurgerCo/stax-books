@@ -22,6 +22,8 @@ import { createRuns } from './runs.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { samplePayroll } from '../fixtures/payroll-sample.mjs';
+import { createXero } from './xero.mjs';
+import { costsPage, readCostReport } from './cost-report.mjs';
 
 const webDir = fileURLToPath(new URL('../web/', import.meta.url));
 const STORE_NAME = { prospect: 'Prospect', grove: 'Golden Grove' };
@@ -78,6 +80,25 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   // The jobs Books runs by itself. They exist only on the hosted service with a sign-in, and start only when asked to.
   if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, xero, payees, audit, settings, fetcher, now });
   const stopRuns = startRuns && runs ? runs.start() : null;
+  // What each cost is, month by month (src/cost-report.mjs). Read from Xero only when the owner asks, kept on the data disk.
+  const costsFile = `${env.BOOKS_DATA_DIR ?? './private'}/cost-report.json`;
+  let costsSaved = null;
+  try { costsSaved = JSON.parse(readFileSync(costsFile, 'utf8')); } catch { /* nothing read yet */ }
+  const costsReading = {};
+  const connectedStores = () => (xero ? xero.status().stores.filter((s) => s.connected).map((s) => s.store) : []);
+  const readCosts = async (store) => {
+    costsReading[store] = 'reading';
+    try {
+      const report = await readCostReport({ xero: createXero({ ...xero.linkFor(store), settings, audit, readOnly: true, fetcher }), store, today: adelaideDay(now()) });
+      costsSaved = { readAt: new Date(now()).toISOString(), reports: { ...(costsSaved?.reports ?? {}), [store]: report } };
+      if (hosted) { mkdirSync(env.BOOKS_DATA_DIR ?? './private', { recursive: true }); writeFileSync(`${costsFile}.tmp`, JSON.stringify(costsSaved)); renameSync(`${costsFile}.tmp`, costsFile); }
+      audit.record({ store, action: 'costs-read', mode: settings.mode, actor: 'owner', detail: { months: report.months.length, agree: report.months.filter((m) => m.agrees).length } });
+      delete costsReading[store];
+    } catch (error) {
+      costsReading[store] = `failed: ${String(error?.message ?? error).slice(0, 200)}`;
+      audit.record({ store, action: 'failed:costs-read', mode: settings.mode, actor: 'owner', detail: { error: String(error?.message ?? error) } });
+    }
+  };
   const addressOf = (req) => String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? 'unknown').split(',')[0].trim();
 
   // Books pages load nothing from anywhere else: their own inline style and script, and their own address for data.
@@ -180,6 +201,13 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         }
       }
       if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null));
+      if (get && path === '/costs') return page(res, 200, 'Costs', costsPage({ saved: costsSaved, view: url.searchParams.get('view') ?? 'both', month: url.searchParams.get('month'), reading: costsReading, canRead: connectedStores().length > 0, nav: nav('costs') }));
+      if (req.method === 'POST' && path === '/costs/read') {
+        if (!sameSite(req)) return send(res, 403, { error: 'Not allowed.' });
+        // One read at a time for each store; the page shows it under way.
+        for (const store of connectedStores()) if (costsReading[store] !== 'reading') readCosts(store);
+        return redirect(res, '../costs');
+      }
       if (get && path === '/connections') return page(res, 200, 'Connections', connectionsPage(url.searchParams.get('note') ?? '', url.searchParams.get('ok') === '1'));
       const back = (note, ok = false) => redirect(res, `../connections?note=${encodeURIComponent(note)}${ok ? '&ok=1' : ''}`);
 
@@ -229,7 +257,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   return server;
 }
 
-const nav = (here) => `<nav><a href="./">‹ Books</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
+const nav = (here) => `<nav><a href="./">‹ Books</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
 const KIND_WORD = { invoice: 'Invoice', 'credit-note': 'Credit note', unreadable: 'Could not be read', 'not-an-invoice': 'Not an invoice', 'bank-notice': 'Bank details notice', ignored: 'No invoice attached', statement: 'Statement' };
 const ACTION_WORD = { 'enter-bill': 'Enter the bill', 'enter-service-bill': 'Enter as a service bill', 'query-supplier': 'Ask the supplier', 'apply-credit': 'Apply the credit', 'reconcile-statement': 'Check the statement', 'ask-owner': 'Needs you', file: 'File, nothing to do' };
 const dollars = (cents) => (Number.isInteger(cents) ? `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '');
@@ -264,6 +292,9 @@ const invoicesPage = (results, job) => {
     <div class="card"><div class="label">${results.length ? 'Each one' : 'Nothing read yet'}</div>
     ${ordered.map(row).join('') || '<div class="row"><div class="main"><span>The first read happens within 15 minutes of a mailbox being connected.</span></div></div>'}</div>`;
 };
+
+// Today's date in Adelaide, 'YYYY-MM-DD'.
+const adelaideDay = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Adelaide', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
 
 const noteLine = (note, ok) => (note ? `<p class="note ${ok ? 'ok' : ''}" role="${ok ? 'status' : 'alert'}">${esc(note)}</p>` : '');
 
