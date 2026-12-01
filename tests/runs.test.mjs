@@ -69,3 +69,28 @@ test('server: the Invoices read page lists stored results with reasons and never
     assert.ok(!html.includes('printed on the invoice'));
   } finally { server.close(); }
 });
+
+test('live snapshot: built only from what was read, nothing estimated, urgent first, no weeks invented', async () => {
+  const { buildLiveSnapshot } = await import('../src/live-snapshot.mjs');
+  const { sampleBooks } = await import('../fixtures/sample.mjs');
+  const books = sampleBooks('2026-11-28');
+  const snap = buildLiveSnapshot({ today: '2026-11-28', closes: { prospect: books.stores.prospect.closes, grove: [] },
+    invoiceResults: [
+      { at: '2026-11-28T02:00:00Z', kind: 'invoice', store: 'prospect', supplier: { name: 'Made Up Meats' }, invoice: { number: 'INV-1', totalCents: 123456 }, bill: { status: 'held' }, decision: { action: 'ask-owner', ready: false, urgent: true, why: 'A made up reason.' } },
+      { at: '2026-11-28T01:00:00Z', kind: 'invoice', store: 'prospect', supplier: { name: 'Made Up Meats' }, invoice: { number: 'INV-1', totalCents: 123456 }, bill: { status: 'held' }, decision: { action: 'ask-owner', ready: false, why: 'An older read.' } },
+      { at: '2026-11-27T01:00:00Z', kind: 'invoice', store: 'grove', supplier: { name: 'Sample Greens' }, invoice: { number: 'G-2', totalCents: 5000 }, bill: { status: 'ready' }, decision: { action: 'enter-bill', ready: true, why: 'Matches its order.' } },
+      { at: '2026-11-27T01:00:00Z', kind: 'ignored', store: 'grove' },
+    ], payroll: null, settings: { mode: 'test', paused: false } });
+  assert.equal(snap.sample, false);
+  assert.equal(snap.live, true);
+  assert.deepEqual(snap.both.weeks, []);
+  assert.equal(snap.stores.prospect.takings, null);
+  assert.equal(snap.stores.prospect.nightly.totalNights, 7);
+  assert.deepEqual(snap.stores.prospect.invoices, { paid: 0, queued: 0, held: 1 });
+  assert.deepEqual(snap.stores.grove.invoices, { paid: 0, queued: 1, held: 0 });
+  assert.equal(snap.holds[0].level, 'crit');
+  assert.equal(snap.holds.filter((h) => h.who === 'Made Up Meats').length, 1);
+  assert.equal(snap.holds[0].detail, 'A made up reason.');
+  assert.equal(snap.activity.length, 2);
+  assert.equal(snap.payroll, null);
+});

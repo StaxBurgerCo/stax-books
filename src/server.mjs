@@ -22,6 +22,7 @@ import { planPayeesFromXero } from './payees-from-xero.mjs';
 import { createXero } from './xero.mjs';
 import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
+import { buildLiveSnapshot } from './live-snapshot.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { samplePayroll } from '../fixtures/payroll-sample.mjs';
@@ -166,7 +167,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
 
       if (get && path === '/') return send(res, 200, await readFile(`${webDir}dashboard.html`, 'utf8'), 'text/html; charset=utf-8');
       if (get && path === '/api/dashboard') {
-        // Payroll is drawn from the made-up sample too, until the dashboard moves to the real links.
+        // The hosted service shows what Books has really read. Sample numbers are only for a laptop, or BOOKS_DASHBOARD=sample.
+        if (runs?.liveData && env.BOOKS_DASHBOARD !== 'sample') return send(res, 200, { ...buildLiveSnapshot({ ...(await runs.liveData()), settings }), signedIn: access.state === 'ready' });
         const snapshot = buildSnapshot(await loadBooks(), settings);
         return send(res, 200, { ...snapshot, payroll: payrollSnapshot(samplePayroll(snapshot.asOf), { today: snapshot.asOf }), signedIn: access.state === 'ready' });
       }

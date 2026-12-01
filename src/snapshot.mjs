@@ -22,6 +22,20 @@ const KIND = {
   'extra-charge': ['Extra charge on the invoice', 'warn'],
 };
 
+/** The last seven nights' till count for one store, from the close feeds. Adds anything to look at to `holds`. */
+export function nightlySnapshot(key, feeds, today, toleranceCents, holds) {
+  const dates = Array.from({ length: 7 }, (_, i) => addDays(today, i - 7));
+  const report = nightlyReport({ feeds, dates, today, toleranceCents });
+  const nights = report.nights.map((n) => ({ date: n.date, status: n.status, varianceCents: n.varianceCents, flags: n.flags,
+    lines: n.lines.filter((l) => l.status === 'short' || l.status === 'over').map((l) => ({ tender: l.tender, tillCents: l.tillCents, countedCents: l.countedCents, varianceCents: l.varianceCents })) }));
+  for (const n of nights) {
+    if (n.status === 'variance') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: `${formatCents(Math.abs(n.varianceCents))} ${n.varianceCents < 0 ? 'short' : 'over'} at close`, level: 'warn', cents: 0, ref: n.date, area: 'close', detail: 'The cash counted at close did not match the till. Check the count with the store.' });
+    else if (n.status === 'not-closed') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: 'Till was not closed in Lightspeed', level: 'warn', cents: 0, ref: n.date, area: 'close', detail: 'Nobody closed the till in Lightspeed that night, so that day cannot be proven yet.' });
+    else if (n.status === 'check') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: n.flags[0] ?? 'Needs a look', level: 'warn', cents: 0, ref: n.date, area: 'close' });
+  }
+  return { nights, countedNights: nights.filter((n) => n.status === 'ok').length, totalNights: nights.length, varianceCents: report.varianceCents };
+}
+
 function storeSnapshot(key, store, books, log) {
   const today = books.today;
   const holds = [];
@@ -34,19 +48,7 @@ function storeSnapshot(key, store, books, log) {
   const takingsLines = takings.lines.filter((l) => l.status !== 'matched' && l.to >= recentDates[0]);
 
   // The nightly till close: what staff counted against what the till recorded.
-  let nightly = null;
-  if (store.closes) {
-    const dates = Array.from({ length: 7 }, (_, i) => addDays(today, i - 7));
-    const report = nightlyReport({ feeds: store.closes, dates, today, toleranceCents: store.closeTolerance ?? {} });
-    const nights = report.nights.map((n) => ({ date: n.date, status: n.status, varianceCents: n.varianceCents, flags: n.flags,
-      lines: n.lines.filter((l) => l.status === 'short' || l.status === 'over').map((l) => ({ tender: l.tender, tillCents: l.tillCents, countedCents: l.countedCents, varianceCents: l.varianceCents })) }));
-    nightly = { nights, countedNights: nights.filter((n) => n.status === 'ok').length, totalNights: nights.length, varianceCents: report.varianceCents };
-    for (const n of nights) {
-      if (n.status === 'variance') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: `${formatCents(Math.abs(n.varianceCents))} ${n.varianceCents < 0 ? 'short' : 'over'} at close`, level: 'warn', cents: 0, ref: n.date, area: 'close', detail: 'The cash counted at close did not match the till. Check the count with the store.' });
-      else if (n.status === 'not-closed') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: 'Till was not closed in Lightspeed', level: 'warn', cents: 0, ref: n.date, area: 'close', detail: 'Nobody closed the till in Lightspeed that night, so that day cannot be proven yet.' });
-      else if (n.status === 'check') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: n.flags[0] ?? 'Needs a look', level: 'warn', cents: 0, ref: n.date, area: 'close' });
-    }
-  }
+  const nightly = store.closes ? nightlySnapshot(key, store.closes, today, store.closeTolerance ?? {}, holds) : null;
 
   // Supplier invoices.
   const suppliers = structuredClone(store.suppliers);

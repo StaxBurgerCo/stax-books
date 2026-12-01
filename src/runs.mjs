@@ -11,6 +11,7 @@ import { fetchCloseFeed } from './kitchen-feed.mjs';
 import { createCloseStore } from './close-store.mjs';
 import { addDays, pullCloses } from './nightly-close.mjs';
 import { payrollJobFromEnv } from './payroll-run.mjs';
+import { readFile } from 'node:fs/promises';
 
 const SITES = ['prospect', 'grove'];
 const adelaideToday = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Adelaide' }).format(new Date(ms));
@@ -69,6 +70,15 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
 
   return {
     invoices, closes, payroll,
+    /** What Books has really read, for the dashboard (src/live-snapshot.mjs). No bank details are in any of it. */
+    async liveData() {
+      const today = env.BOOKS_TODAY ?? adelaideToday(now());
+      const closesBy = {};
+      for (const site of SITES) closesBy[site] = closeStore ? (await closeStore.all(site)).map((c) => c.feed) : [];
+      let pay = null;
+      try { pay = JSON.parse(await readFile(`${dataDir}/payroll.json`, 'utf8')); } catch { /* no pay run checked yet */ }
+      return { today, closes: closesBy, invoiceResults: invoiceStore?.list(300) ?? [], payroll: pay };
+    },
     /** After the confirmed payee list changes: invoices held only for that are read again on the next run. Returns how many. */
     payeesChanged: () => invoiceStore?.forgetWaitingOnPayees?.() ?? 0,
     /** What the invoice run has read so far, newest first. Bank details are never stored. */

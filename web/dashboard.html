@@ -170,7 +170,7 @@ const keys = () => (store === 'both' ? Object.keys(snap.stores) : [store]);
 const tag = (k) => `<i class="tag" style="background:${COLOUR[k] ?? 'var(--chart-grey)'}" title="${esc(snap.stores[k]?.name)}"></i>`;
 const tone = (v, target) => (v == null ? '' : v <= target ? 'good' : v - target <= 2 ? 'warn' : 'crit');
 const TENDER = { eftpos: 'Cards', tyro: 'Cards', cash: 'Cash', uber: 'Uber Eats', doordash: 'DoorDash', menulog: 'Menulog', online: 'Online orders', loke: 'Loke', 'app-payments': 'App payments' };
-const AREA = { close: ['Nightly till count', 'close'], invoices: ['Invoices', 'invoices'], out: ['Money going out', 'out'] };
+const AREA = { close: ['Nightly till count', 'close'], invoices: ['Invoices', 'invoices'], out: ['Money going out', 'out'], payroll: ['Payroll', 'payroll'] };
 
 function profitChart(finalIdx) {
   const ks = keys();
@@ -207,23 +207,24 @@ function render() {
   const finalIdx = weeks.map((w, i) => (w.final ? i : -1)).filter((i) => i >= 0).slice(-8);
   const last = weeks[finalIdx[finalIdx.length - 1]];
   const prev = weeks[finalIdx[finalIdx.length - 2]];
-  const now = weeks[weeks.length - 1].final ? null : weeks[weeks.length - 1];
+  const now = !weeks.length || weeks[weeks.length - 1].final ? null : weeks[weeks.length - 1];
   const holds = snap.holds.filter((h) => store === 'both' || h.store === store);
   const heldTotal = holds.reduce((t, h) => t + h.cents, 0);
   const sum = (path) => ks.reduce((t, k) => t + path(snap.stores[k]), 0);
   const closeNights = ks.flatMap((k) => (snap.stores[k].nightly?.nights ?? []).map((n) => ({ ...n, store: k })));
   const closeBad = closeNights.filter((n) => ['variance', 'not-closed', 'check'].includes(n.status));
   const closeOk = closeNights.filter((n) => n.status === 'ok').length;
-  const tillOut = sum((s) => s.takings.outCents);
-  const tillLines = ks.flatMap((k) => snap.stores[k].takings.lines.map((l) => ({ ...l, store: k })));
+  const hasTill = ks.every((k) => snap.stores[k].takings);
+  const tillOut = sum((s) => s.takings?.outCents ?? 0);
+  const tillLines = ks.flatMap((k) => (snap.stores[k].takings?.lines ?? []).map((l) => ({ ...l, store: k })));
   const tillBad = tillLines.filter((l) => l.status !== 'waiting');
   const tillWaiting = tillLines.filter((l) => l.status === 'waiting').reduce((t, l) => t + l.expectedCents, 0);
   const prices = snap.prices;
-  const out = { bills: sum((s) => s.out.billsCents), billsN: sum((s) => s.out.billsCount), pay: sum((s) => s.out.payRunCents), staff: sum((s) => s.out.payRunStaff), superC: sum((s) => s.out.superCents), days: Math.min(...ks.map((k) => snap.stores[k].out.superDaysLeft)), canPost: ks.every((k) => snap.stores[k].out.payRunCanPost), payDay: snap.stores[ks[0]].out.payDay, superDue: snap.stores[ks[0]].out.superDueOn, superStatus: ks.map((k) => snap.stores[k].out.superStatus) };
+  const out = !ks.every((k) => snap.stores[k].out) ? null : { bills: sum((s) => s.out.billsCents), billsN: sum((s) => s.out.billsCount), pay: sum((s) => s.out.payRunCents), staff: sum((s) => s.out.payRunStaff), superC: sum((s) => s.out.superCents), days: Math.min(...ks.map((k) => snap.stores[k].out.superDaysLeft)), canPost: ks.every((k) => snap.stores[k].out.payRunCanPost), payDay: snap.stores[ks[0]].out.payDay, superDue: snap.stores[ks[0]].out.superDueOn, superStatus: ks.map((k) => snap.stores[k].out.superStatus) };
   const inv = { paid: sum((s) => s.invoices.paid), queued: sum((s) => s.invoices.queued), held: sum((s) => s.invoices.held) };
   const invTotal = inv.paid + inv.queued + inv.held;
   const today = snap.activity.filter((a) => store === 'both' || a.store === store);
-  const superTone = out.superStatus.includes('late') ? 'crit' : out.superStatus.includes('urgent') ? 'warn' : 'good';
+  const superTone = !out ? '' : out.superStatus.includes('late') ? 'crit' : out.superStatus.includes('urgent') ? 'warn' : 'good';
 
   const fold = (id, label, headline, body) => `
     <details class="card fold" data-fold="${id}" ${opened.has(id) ? 'open' : ''}>
@@ -235,12 +236,9 @@ function render() {
       <div class="bar"><i style="width:${Math.min(100, (value ?? 0) * 2)}%;background:${colour}"></i><u style="left:${target * 2}%"></u></div>
       <div class="context" style="margin-top:6px">Target ${target}% of sales</div></div>`;
 
-  if (!last) {
-    $('grid').innerHTML = `<section class="card"><div class="label"><span>Performance</span></div><div class="strong">No closed week yet</div><div class="context">A week shows here once its takings are matched to the bank, the pay run is posted and stock is counted.</div></section>`;
-    return;
-  }
-  const up = prev ? last.profitCents - prev.profitCents : 0;
-  const salesPct = prev ? ((last.salesCents - prev.salesCents) / prev.salesCents) * 100 : 0;
+  const notYet = `<section class="card"><div class="label"><span>Performance</span></div><div class="strong">No closed week yet</div><div class="context">${snap.live ? (snap.notYet ?? []).map(esc).join('<br>') : 'A week shows here once its takings are matched to the bank, the pay run is posted and stock is counted.'}</div></section>`;
+  const up = last && prev ? last.profitCents - prev.profitCents : 0;
+  const salesPct = last && prev ? ((last.salesCents - prev.salesCents) / prev.salesCents) * 100 : 0;
 
   $('grid').innerHTML = `
     <section class="card ${holds.some((h) => h.level === 'crit') ? 'urgent' : holds.length ? 'attention' : ''}">
@@ -250,7 +248,7 @@ function render() {
       : `<div class="strong good">Nothing</div><div class="context">Everything is running on its own.</div>`}
     </section>
 
-    <section class="card feature">
+    ${!last ? notYet : `<section class="card feature">
       <div class="cash">
         <div>
           <div class="label"><span>Profit, week to ${day(last.weekEnding)}</span></div>
@@ -280,14 +278,15 @@ function render() {
       `<div class="row"><div class="main"><b>Sales so far</b><span>From the till, before GST. Not final until the money is matched.</span></div><div class="fig">${money(now.salesCents, { whole: true })}</div></div>
        ${now.open.map((o) => `<div class="row"><div class="main"><b style="font-weight:500;white-space:normal">${esc(o[0].toUpperCase() + o.slice(1))}</b></div><span class="pill warn">Open</span></div>`).join('')}
        <div class="row"><div class="main"><span style="white-space:normal">No profit figure is shown for a week until every one of these is closed.</span></div></div>`) : ''}
+    `}
     ${closeNights.length ? fold('close', 'Nightly till count', closeBad.length ? `<span class="warn">${closeBad.length} to look at</span>` : `<span class="good">${closeOk} of ${closeNights.length} counted</span>`,
       `${ks.filter((k) => snap.stores[k].nightly).map((k) => `<div class="row">${tag(k)}<div class="main"><b style="font-weight:500;white-space:normal">${snap.stores[k].nightly.countedNights} of ${snap.stores[k].nightly.totalNights} nights match the till</b><span>From the close staff do in Lightspeed</span></div><div class="nights">${snap.stores[k].nightly.nights.map((n) => `<i class="${n.status === 'ok' ? 'good' : n.status === 'not-read' ? '' : 'warn'}" title="${day(n.date)}"></i>`).join('')}</div></div>`).join('')}
        <div class="row"><div class="main"><span>Last 7 nights, oldest first. Green matched, orange needs a look, grey not read yet.</span></div></div>
        ${closeBad.map((n) => `<div class="row">${tag(n.store)}<div class="main"><b>${day(n.date)}</b><span style="white-space:normal">${n.status === 'variance' ? n.lines.map((l) => `${TENDER[l.tender] ?? esc(l.tender)}: till ${plain(l.tillCents)}, counted ${plain(l.countedCents)}`).join('. ') : n.status === 'not-closed' ? 'The till was not closed in Lightspeed.' : esc(n.flags[0] ?? 'Needs a look.')}</span></div><div class="fig warn">${n.status === 'variance' ? plain(n.varianceCents) : ''}</div></div>`).join('')}`) : ''}
-    ${fold('till', 'Till to bank', tillOut ? `<span class="crit">${plain(tillOut)} out</span>` : `<span class="good">Matched</span>`,
+    ${!hasTill ? '' : fold('till', 'Till to bank', tillOut ? `<span class="crit">${plain(tillOut)} out</span>` : `<span class="good">Matched</span>`,
       `${tillBad.map((l) => `<div class="row">${tag(l.store)}<div class="main"><b>${TENDER[l.tender] ?? esc(l.tender)} · ${day(l.from)}</b><span style="white-space:normal">${esc(l.note)} Till ${plain(l.expectedCents)}, bank ${plain(l.receivedCents)}.</span></div><div class="fig crit">${plain(l.differenceCents)}</div></div>`).join('') || `<div class="row"><div class="main"><b class="good">Every closed day matches</b></div></div>`}
        <div class="row"><div class="main"><b style="font-weight:500">Not due in the bank yet</b><span>Today's cards and cash, this week's delivery payout</span></div><div class="fig">${money(tillWaiting, { whole: true })}</div></div>`)}
-    ${fold('out', 'Money going out', `${money(out.bills + out.pay, { whole: true })} this week`, `
+    ${!out ? '' : fold('out', 'Money going out', `${money(out.bills + out.pay, { whole: true })} this week`, `
       <div class="row"><div class="main"><b>Supplier bills</b><span>${out.billsN} bills, checked and queued</span></div><div class="fig">${plain(out.bills)}</div></div>
       <div class="row"><div class="main"><b>Pay run, ${day(out.payDay)}</b><span>${out.staff} staff, net pay · ${out.canPost ? 'matches Workforce' : 'held, see Needs you'}</span></div><div class="fig ${out.canPost ? '' : 'warn'}">${plain(out.pay)}</div></div>
       <div class="row"><div class="main"><b>Super, last pay run</b><span>${plain(out.superC)} · must be in the funds by ${day(out.superDue)}</span></div><div class="fig ${superTone}">${out.days} days left</div></div>`)}
@@ -306,7 +305,7 @@ function render() {
           ${(s.flags ?? []).map((f) => `<div class="row">${tag(k)}<div class="main"><span style="white-space:normal">${esc(f.message)}</span></div></div>`).join('')}`; }).join('')
         + (hands.length ? `<div class="row"><div class="main"><b style="font-weight:500">Still done by hand</b><span style="white-space:normal">${[...new Map(hands.map((h) => [h.step, h])).values()].map((h) => `${esc(h.what)}. ${esc(h.why)}`).join('<br>')}</span></div></div>` : ''));
     })() : ''}
-    ${fold('prices', 'Supplier prices', `<span class="crit">${prices.filter((p) => p.direction === 'up').length} up</span> · <span class="good">${prices.filter((p) => p.direction === 'down').length} down</span>`,
+    ${snap.live && !prices.length ? '' : fold('prices', 'Supplier prices', `<span class="crit">${prices.filter((p) => p.direction === 'up').length} up</span> · <span class="good">${prices.filter((p) => p.direction === 'down').length} down</span>`,
       prices.map((p) => `<div class="row"><div class="main"><b>${esc(p.item)}</b><span>${esc(p.supplierName)}${p.likelyPermanent ? ' · likely permanent' : ' · seen once'} · ${p.lastCents > 0 ? 'cost' : 'saved'} ${plain(Math.abs(p.lastCents))} last delivery</span></div><div class="fig ${p.direction === 'up' ? 'crit' : 'good'}">${p.direction === 'up' ? '▲' : '▼'} ${Math.abs(p.percent).toFixed(1)}%<span>${plain(p.fromCents)} to ${plain(p.toCents)}</span></div></div>`).join('')
       + (prices.length ? '' : `<div class="row"><div class="main"><span>No price changes on recent invoices.</span></div></div>`) + (snap.unpriced.length ? `<div class="row"><div class="main"><b style="font-weight:500">No agreed price on file</b><span style="white-space:normal">${snap.unpriced.map(esc).join(', ')}</span></div></div>` : ''))}
     ${fold('invoices', 'Invoices', `${invTotal} in · <span class="${inv.held ? 'warn' : 'good'}">${inv.held} held</span>`, !invTotal ? `<div class="row"><div class="main"><span>No invoices in yet.</span></div></div>` : `<div class="share">
