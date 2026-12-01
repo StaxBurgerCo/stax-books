@@ -9,6 +9,30 @@ import { payrollSnapshot } from './payroll-run.mjs';
 const NAMES = { prospect: 'Prospect', grove: 'Golden Grove' };
 const day = (v) => String(v ?? '').slice(0, 10);
 
+/**
+ * The price list built from supplier invoices: the newest invoiced price for each item a supplier has billed.
+ * @param {Array} invoiceResults  from the invoice store
+ * @returns {Array<{ supplierName, items: Array<{ sku, code, item, unitCents, incGst, number, date }> }>}
+ */
+export function invoicedPrices(invoiceResults = []) {
+  const by = new Map();
+  for (const r of invoiceResults) {
+    const bill = r?.bill;
+    if (r?.kind !== 'invoice' || !bill?.supplierId) continue;
+    const name = r.supplier?.name ?? bill.supplierId;
+    if (!by.has(bill.supplierId)) by.set(bill.supplierId, { supplierName: name, items: new Map() });
+    const items = by.get(bill.supplierId).items;
+    for (const l of bill.lines ?? []) {
+      if (!l.sku || /^(UNLISTED|EXTRA):/.test(l.sku) || !(l.unitCents > 0)) continue;
+      const had = items.get(l.sku);
+      if (had && String(had.date ?? '') >= String(bill.date ?? '')) continue;
+      items.set(l.sku, { sku: l.sku, code: l.code ?? null, item: l.description ?? l.sku, unitCents: l.unitCents, incGst: bill.pricesIncludeGst === true, number: bill.number ?? null, date: bill.date ?? null });
+    }
+  }
+  return [...by.values()].map((s) => ({ supplierName: s.supplierName, items: [...s.items.values()].sort((a, b) => String(a.item).localeCompare(String(b.item))) }))
+    .filter((s) => s.items.length).sort((a, b) => a.supplierName.localeCompare(b.supplierName));
+}
+
 const ACTION = { 'enter-bill': 'Ready to enter as a bill', 'enter-service-bill': 'Ready to enter as a bill, no order needed', 'query-supplier': 'Query to the supplier', 'apply-credit': 'Credit to apply',
   'reconcile-statement': 'Statement to check', 'ask-owner': 'Held for you', file: 'Filed, nothing to do' };
 
@@ -21,7 +45,7 @@ const ACTION = { 'enter-bill': 'Ready to enter as a bill', 'enter-service-bill':
  * @param {object} o.settings          { mode, paused }
  */
 export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 500 } }) {
-  const holds = [], stores = {}, activity = [];
+  const holds = [], stores = {}, activity = [], prices = [];
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
     stores[key] = { name, weeks: [], takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 } };
@@ -45,6 +69,14 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
       holds.push({ store, who, kind: d?.urgent ? 'Urgent: needs you' : r.kind === 'unreadable' ? 'Could not read the invoice' : 'Needs you', level: d?.urgent ? 'crit' : 'warn', cents,
         detail: String(d?.why ?? r.summary ?? r.bill?.heldFor?.[0] ?? '').slice(0, 300), ref: r.invoice?.number ?? null, area: 'invoices' });
     }
+    // Price changes are against what the same supplier last invoiced for the item (the price list is built from invoices).
+    for (const c of r.priceChanges ?? []) {
+      if (!(c.fromCents > 0) || !Number.isInteger(c.toCents) || prices.some((p) => p.supplierName === who && p.sku === c.sku)) continue;
+      const qty = r.bill?.lines?.find((l) => l.sku === c.sku)?.qty;
+      const again = invoiceResults.filter((x) => x !== r && (x.supplier?.name ?? null) === who && (x.bill?.lines ?? []).some((l) => l.sku === c.sku && l.unitCents === c.toCents)).length;
+      prices.push({ sku: c.sku, item: c.name ?? c.sku, supplierName: who, direction: c.direction, percent: c.percent, fromCents: c.fromCents, toCents: c.toCents, lastSeen: day(r.invoice?.date ?? r.at),
+        likelyPermanent: again > 0, lastCents: Number.isFinite(qty) ? Math.round((c.toCents - c.fromCents) * qty) : 0 });
+    }
     if (activity.length < 12) activity.push({ store, at: day(r.at), what: `${who}${r.invoice?.number ? ` invoice ${r.invoice.number}` : r.kind === 'statement' ? ' statement' : ''}${d?.why ? `: ${String(d.why).slice(0, 160)}` : ''}`,
       result: d ? ACTION[d.action] ?? d.action : ready ? 'Ready' : 'Held' });
   }
@@ -55,7 +87,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   return {
     asOf: today, sample: false, live: true, mode: settings.mode, paused: settings.paused, targets,
     holds: holds.sort((a, b) => (a.level === 'crit' ? 0 : 1) - (b.level === 'crit' ? 0 : 1)),
-    stores, both: { weeks: [] }, prices: [], unpriced: [], activity, payroll: pay,
+    stores, both: { weeks: [] }, prices: prices.sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent)).slice(0, 40), unpriced: [], activity, payroll: pay,
     // What the dashboard cannot show yet, in plain words, so an empty space is never read as "nothing".
     notYet: ['Weekly profit, food cost and labour: shown once sales, bills and wages are all entered and matched for a week.', 'Till to bank: shown once the bank lines are read.', 'This week\'s payment run: shown once bills are being entered.'],
   };

@@ -78,7 +78,7 @@ test('live snapshot: built only from what was read, nothing estimated, urgent fi
     invoiceResults: [
       { at: '2026-11-28T02:00:00Z', kind: 'invoice', store: 'prospect', supplier: { name: 'Made Up Meats' }, invoice: { number: 'INV-1', totalCents: 123456 }, bill: { status: 'held' }, decision: { action: 'ask-owner', ready: false, urgent: true, why: 'A made up reason.' } },
       { at: '2026-11-28T01:00:00Z', kind: 'invoice', store: 'prospect', supplier: { name: 'Made Up Meats' }, invoice: { number: 'INV-1', totalCents: 123456 }, bill: { status: 'held' }, decision: { action: 'ask-owner', ready: false, why: 'An older read.' } },
-      { at: '2026-11-27T01:00:00Z', kind: 'invoice', store: 'grove', supplier: { name: 'Sample Greens' }, invoice: { number: 'G-2', totalCents: 5000 }, bill: { status: 'ready' }, decision: { action: 'enter-bill', ready: true, why: 'Matches its order.' } },
+      { at: '2026-11-27T01:00:00Z', kind: 'invoice', store: 'grove', supplier: { name: 'Sample Greens' }, invoice: { number: 'G-2', totalCents: 5000 }, bill: { status: 'ready', lines: [{ sku: 'g-lett', qty: 6, unitCents: 3400 }] }, priceChanges: [{ sku: 'g-lett', name: 'Lettuce Iceberg', direction: 'up', fromCents: 3200, toCents: 3400, percent: 6.3 }], decision: { action: 'enter-bill', ready: true, why: 'Matches its order.' } },
       { at: '2026-11-27T01:00:00Z', kind: 'ignored', store: 'grove' },
     ], payroll: null, settings: { mode: 'test', paused: false } });
   assert.equal(snap.sample, false);
@@ -93,4 +93,9 @@ test('live snapshot: built only from what was read, nothing estimated, urgent fi
   assert.equal(snap.holds[0].detail, 'A made up reason.');
   assert.equal(snap.activity.length, 2);
   assert.equal(snap.payroll, null);
+  const { invoicedPrices } = await import('../src/live-snapshot.mjs');
+  assert.deepEqual(invoicedPrices([{ kind: 'invoice', supplier: { name: 'Sample Greens' }, bill: { supplierId: 'greens', number: 'G-2', date: '2026-11-27', pricesIncludeGst: false, lines: [{ sku: 'g-lett', code: 'LET01', description: 'Lettuce Iceberg', unitCents: 3400 }, { sku: 'EXTRA:1', unitCents: 500 }] } },
+    { kind: 'invoice', supplier: { name: 'Sample Greens' }, bill: { supplierId: 'greens', number: 'G-1', date: '2026-11-20', lines: [{ sku: 'g-lett', description: 'Lettuce Iceberg', unitCents: 3200 }] } }]),
+    [{ supplierName: 'Sample Greens', items: [{ sku: 'g-lett', code: 'LET01', item: 'Lettuce Iceberg', unitCents: 3400, incGst: false, number: 'G-2', date: '2026-11-27' }] }]);
+  assert.deepEqual(snap.prices, [{ sku: 'g-lett', item: 'Lettuce Iceberg', supplierName: 'Sample Greens', direction: 'up', percent: 6.3, fromCents: 3200, toCents: 3400, lastSeen: '2026-11-27', likelyPermanent: false, lastCents: 1200 }]);
 });

@@ -22,7 +22,7 @@ import { planPayeesFromXero } from './payees-from-xero.mjs';
 import { createXero } from './xero.mjs';
 import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
-import { buildLiveSnapshot } from './live-snapshot.mjs';
+import { buildLiveSnapshot, invoicedPrices } from './live-snapshot.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { samplePayroll } from '../fixtures/payroll-sample.mjs';
@@ -225,6 +225,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
           } catch (error) { return done(error.message); }
         }
       }
+      if (get && path === '/prices') return page(res, 200, 'Prices', pricesPage(invoicedPrices(runs?.invoiceResults?.(2000) ?? [])));
       if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null));
       if (get && path === '/costs') return page(res, 200, 'Costs', costsPage({ saved: costsSaved, view: url.searchParams.get('view') ?? 'both', month: url.searchParams.get('month'), reading: costsReading, canRead: connectedStores().length > 0, nav: nav('costs') }));
       if (req.method === 'POST' && path === '/costs/read') {
@@ -282,13 +283,18 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   return server;
 }
 
-const nav = (here) => `<nav><a href="./">‹ Books</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
+const nav = (here) => `<nav><a href="./">‹ Books</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="prices" ${here === 'prices' ? 'aria-current="page"' : ''}>Prices</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
 const KIND_WORD = { invoice: 'Invoice', 'credit-note': 'Credit note', unreadable: 'Could not be read', 'not-an-invoice': 'Not an invoice', 'bank-notice': 'Bank details notice', ignored: 'No invoice attached', statement: 'Statement' };
 const ACTION_WORD = { 'enter-bill': 'Enter the bill', 'enter-service-bill': 'Enter as a service bill', 'query-supplier': 'Ask the supplier', 'apply-credit': 'Apply the credit', 'reconcile-statement': 'Check the statement', 'ask-owner': 'Needs you', file: 'File, nothing to do' };
 const dollars = (cents) => (Number.isInteger(cents) ? `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '');
 const codeOf = (x) => (typeof x === 'string' ? x : x?.code ?? '');
 const lineOf = (x) => (typeof x === 'string' ? x : [x?.code, x?.message].filter(Boolean).join(': '));
 /** What the invoice run has read from the store mailboxes. Shows reasons, never bank details. */
+/** The price list built from invoices: what each supplier last charged for each item. */
+const pricesPage = (suppliers) => `${nav('prices')}<h1>Prices</h1><p class="sub">The latest price each supplier has invoiced for each item. Books builds this from the invoices it reads and checks every new invoice against it.</p>
+  ${suppliers.map((s) => `<div class="card"><div class="label">${esc(s.supplierName)} · ${s.items.length} item${s.items.length === 1 ? '' : 's'}</div>${s.items.map((i) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500;white-space:normal">${esc(i.item)}</b><span>${esc([i.code, i.date, i.number ? `invoice ${i.number}` : null].filter(Boolean).join(' · '))}</span></div><b style="white-space:nowrap">${dollars(i.unitCents)}<span style="font-weight:400;color:hsl(var(--muted-foreground));font-size:12px"> ${i.incGst ? 'inc GST' : 'ex GST'}</span></b></div>`).join('')}</div>`).join('')
+    || '<div class="card"><div class="row"><div class="main"><span>No invoiced prices yet. They appear as invoices are matched to their supplier.</span></div></div></div>'}`;
+
 const invoicesPage = (results, job) => {
   const tally = (values) => { const m = new Map(); for (const v of values) if (v) m.set(v, (m.get(v) ?? 0) + 1); return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(' · '); };
   const row = (r) => {

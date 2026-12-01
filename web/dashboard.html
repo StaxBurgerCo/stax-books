@@ -134,6 +134,7 @@
   <div class="grid" id="grid"></div>
   <footer>
     <a href="costs">What each cost is</a>
+    <a href="prices">Prices</a>
     <a href="invoices">Invoices read</a>
     <a href="payees">Payees</a>
     <a href="connections">Connections</a>
@@ -305,9 +306,9 @@ function render() {
           ${(s.flags ?? []).map((f) => `<div class="row">${tag(k)}<div class="main"><span style="white-space:normal">${esc(f.message)}</span></div></div>`).join('')}`; }).join('')
         + (hands.length ? `<div class="row"><div class="main"><b style="font-weight:500">Still done by hand</b><span style="white-space:normal">${[...new Map(hands.map((h) => [h.step, h])).values()].map((h) => `${esc(h.what)}. ${esc(h.why)}`).join('<br>')}</span></div></div>` : ''));
     })() : ''}
-    ${snap.live && !prices.length ? '' : fold('prices', 'Supplier prices', `<span class="crit">${prices.filter((p) => p.direction === 'up').length} up</span> · <span class="good">${prices.filter((p) => p.direction === 'down').length} down</span>`,
+    ${fold('prices', 'Supplier prices', `<span class="crit">${prices.filter((p) => p.direction === 'up').length} up</span> · <span class="good">${prices.filter((p) => p.direction === 'down').length} down</span>`,
       prices.map((p) => `<div class="row"><div class="main"><b>${esc(p.item)}</b><span>${esc(p.supplierName)}${p.likelyPermanent ? ' · likely permanent' : ' · seen once'} · ${p.lastCents > 0 ? 'cost' : 'saved'} ${plain(Math.abs(p.lastCents))} last delivery</span></div><div class="fig ${p.direction === 'up' ? 'crit' : 'good'}">${p.direction === 'up' ? '▲' : '▼'} ${Math.abs(p.percent).toFixed(1)}%<span>${plain(p.fromCents)} to ${plain(p.toCents)}</span></div></div>`).join('')
-      + (prices.length ? '' : `<div class="row"><div class="main"><span>No price changes on recent invoices.</span></div></div>`) + (snap.unpriced.length ? `<div class="row"><div class="main"><b style="font-weight:500">No agreed price on file</b><span style="white-space:normal">${snap.unpriced.map(esc).join(', ')}</span></div></div>` : ''))}
+      + (prices.length ? '' : `<div class="row"><div class="main"><span>No price changes on recent invoices.</span></div></div>`) + (snap.live ? `<div class="row"><div class="main"><span style="white-space:normal">Each price is compared with what the same supplier last invoiced for that item.</span></div></div>` : '') + (snap.unpriced.length ? `<div class="row"><div class="main"><b style="font-weight:500">No agreed price on file</b><span style="white-space:normal">${snap.unpriced.map(esc).join(', ')}</span></div></div>` : ''))}
     ${fold('invoices', 'Invoices', `${invTotal} in · <span class="${inv.held ? 'warn' : 'good'}">${inv.held} held</span>`, !invTotal ? `<div class="row"><div class="main"><span>No invoices in yet.</span></div></div>` : `<div class="share">
         <i style="width:${(inv.paid / invTotal) * 100}%;background:hsl(var(--good))"></i>
         <i style="width:${(inv.queued / invTotal) * 100}%;background:var(--chart-grey)"></i>
