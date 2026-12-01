@@ -34,8 +34,28 @@ export function invoicedPrices(invoiceResults = []) {
     .filter((s) => s.items.length).sort((a, b) => a.supplierName.localeCompare(b.supplierName));
 }
 
+// The reason on the line itself: the first sentence, kept short.
+const short = (why) => { const first = String(why).split(/(?<=[.!?])\s/)[0] ?? ''; return first.length > 110 ? `${first.slice(0, 107)}…` : first; };
+
 const ACTION = { 'enter-bill': 'Ready to enter as a bill', 'enter-service-bill': 'Ready to enter as a bill, no order needed', 'query-supplier': 'Query to the supplier', 'apply-credit': 'Credit to apply',
   'reconcile-statement': 'Statement to check', 'ask-owner': 'Held for you', file: 'Filed, nothing to do' };
+
+/** Lines that say the same thing about the same supplier become one line with a count and the total. */
+function merged(holds) {
+  const out = new Map();
+  for (const h of holds) {
+    const k = `${h.store}|${h.who}|${h.kind}|${h.area}`;
+    const had = out.get(k);
+    // An invoice the owner can approve keeps its own line and its own buttons.
+    if (h.approveKey || h.area !== 'invoices') { out.set(`${k}|${out.size}`, { ...h, count: 1 }); continue; }
+    if (!had) { out.set(k, { ...h, count: 1 }); continue; }
+    had.count += 1; had.cents = (had.cents ?? 0) + (h.cents ?? 0);
+    had.detail = `${had.count} invoices${[had.ref, h.ref].every(Boolean) ? ` (${[...new Set([...(had.refs ?? [had.ref]), h.ref])].slice(0, 6).join(', ')})` : ''}. ${String(h.detail ?? '')}`.slice(0, 500);
+    had.refs = [...new Set([...(had.refs ?? [had.ref]), h.ref].filter(Boolean))];
+    delete had.approveKey; had.ref = null;
+  }
+  return [...out.values()].map((h) => (h.count > 1 ? { ...h, who: `${h.who} · ${h.count} invoices` } : h));
+}
 
 /**
  * @param {object} o
@@ -73,8 +93,9 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     const ready = decided === 'approved' ? true : decided === 'set-aside' ? false : d ? d.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') : r.bill?.status === 'ready';
     if ((r.kind === 'invoice' || r.kind === 'credit-note') && decided !== 'set-aside') stores[store].invoices[ready ? 'queued' : 'held'] += 1;
     if (forOwner) {
-      holds.push({ store, who, kind: d?.urgent ? 'Urgent: needs you' : r.kind === 'unreadable' ? 'Could not read the invoice' : 'Needs you', level: d?.urgent ? 'crit' : 'warn', cents,
-        detail: String(d?.why ?? r.summary ?? r.bill?.heldFor?.[0] ?? '').slice(0, 300), ref: r.invoice?.number ?? null, area: 'invoices',
+      const why = String(d?.why ?? r.summary ?? r.bill?.heldFor?.[0] ?? '').replace(/\s+/g, ' ').trim();
+      holds.push({ store, who, kind: short(why) || (r.kind === 'unreadable' ? 'Could not read the invoice' : r.kind === 'statement' ? 'Statement to check' : 'Held'), level: d?.urgent ? 'crit' : 'warn', cents,
+        detail: why.slice(0, 400), ref: r.invoice?.number ?? null, area: 'invoices',
         ...(r.kind === 'invoice' && r.invoice?.number && !aboutBank ? { approveKey: key } : {}) });
     }
     // Price changes are against what the same supplier last invoiced for the item (the price list is built from invoices).
@@ -90,11 +111,27 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   }
 
   const pay = payroll ? payrollSnapshot(payroll, { today }) : null;
-  for (const h of pay?.holds ?? []) holds.push(h);
+  // Payroll: one line per store for super, however many pay runs it covers.
+  const superBy = new Map();
+  for (const h of pay?.holds ?? []) {
+    if (h.who !== 'Super') { holds.push(h); continue; }
+    const list = superBy.get(`${h.store}|${h.kind}`) ?? [];
+    list.push(h);
+    superBy.set(`${h.store}|${h.kind}`, list);
+  }
+  for (const list of superBy.values()) {
+    const first = list[0], total = list.reduce((t, h) => t + (h.cents ?? 0), 0);
+    const unseen = list.filter((h) => /no payment has been seen/.test(h.detail ?? '')).length;
+    if (list.length === 1) holds.push(first);
+    // Many pay runs in a row with no payment seen means Books is not finding the super payments in Xero, not that super is unpaid.
+    else if (first.kind === 'Late' && unseen >= 3) holds.push({ ...first, kind: `Books cannot see the super payments for ${unseen} pay runs`, level: 'warn', cents: total,
+      detail: `Books looks in Xero for the money leaving the bank for each pay run's super and found none for ${unseen} pay runs in a row. That almost certainly means the payments are recorded in Xero in a way Books does not read yet, not that super is unpaid. Check one in Xero; nothing else is needed while this is fixed.` });
+    else holds.push({ ...first, kind: `${first.kind}, ${list.length} pay runs`, cents: total, detail: list.slice(0, 4).map((h) => h.detail).join(' ') + (list.length > 4 ? ` And ${list.length - 4} more.` : '') });
+  }
 
   return {
     asOf: today, sample: false, live: true, mode: settings.mode, paused: settings.paused, targets,
-    holds: holds.sort((a, b) => (a.level === 'crit' ? 0 : 1) - (b.level === 'crit' ? 0 : 1)),
+    holds: merged(holds).sort((a, b) => (a.level === 'crit' ? 0 : 1) - (b.level === 'crit' ? 0 : 1)),
     stores, decided: decidedList, both: { weeks: [] }, prices: prices.sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent)).slice(0, 40), unpriced: [], activity, payroll: pay,
     // What the dashboard cannot show yet, in plain words, so an empty space is never read as "nothing".
     notYet: ['Weekly profit, food cost and labour: shown once sales, bills and wages are all entered and matched for a week.', 'Till to bank: shown once the bank lines are read.', 'This week\'s payment run: shown once bills are being entered.'],

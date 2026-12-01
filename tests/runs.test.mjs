@@ -134,3 +134,24 @@ test('approvals: the owner can approve or set aside a held invoice, never one ab
     assert.equal((await (await fetch(`${base}/api/dashboard`, { headers: { cookie } })).json()).holds.filter((h) => h.area === 'invoices').length, 3);
   } finally { server.close(); }
 });
+
+test('live snapshot: Needs you says the reason on each line, merges repeats and shows super as one line per store', async () => {
+  const { buildLiveSnapshot } = await import('../src/live-snapshot.mjs');
+  const bank = (number, cents) => ({ at: '2026-11-28T02:00:00Z', kind: 'invoice', store: 'grove', supplier: { name: 'Sample Paper' }, invoice: { number, totalCents: cents }, bill: { status: 'held' }, flags: [{ code: 'bank-change-notice' }],
+    decision: { action: 'ask-owner', ready: false, urgent: true, why: 'Sample Paper says their bank details have changed. Nothing is changed and payments to them are frozen until you confirm by phone.' } });
+  const run = (n) => ({ id: `r${n}`, status: 'POSTED', paymentDate: `2026-10-${String(n).padStart(2, '0')}`, periodStart: '2026-10-01', periodEnd: '2026-10-07', totals: { headCount: 1, grossCents: 0, taxCents: 0, superCents: 0, netCents: 0 } });
+  const alerts = [6, 13, 20, 27].map((n) => ({ code: 'super-late', level: 'crit', runId: `r${n}`, cents: 100000, message: `Super for the 2026-10-${n} pay run was due in the funds by 2026-10-30 and no payment has been seen.` }));
+  const payroll = { version: 1, stores: { grove: { runs: Object.fromEntries([6, 13].map((n) => [`r${n}`, run(n)])), super: { alerts, runs: [], unmatchedPayments: [], owingCents: 0, nextDue: null, accountFound: true }, flags: [], leave: null } } };
+  const snap = buildLiveSnapshot({ today: '2026-11-28', invoiceResults: [bank('P-1', 5000), bank('P-2', 7000)], payroll });
+  const paper = snap.holds.filter((h) => h.who.startsWith('Sample Paper'));
+  assert.equal(paper.length, 1);
+  assert.equal(paper[0].who, 'Sample Paper · 2 invoices');
+  assert.equal(paper[0].kind, 'Sample Paper says their bank details have changed.');
+  assert.equal(paper[0].cents, 12000);
+  assert.match(paper[0].detail, /P-1, P-2/);
+  const sup = snap.holds.filter((h) => h.who === 'Super');
+  assert.equal(sup.length, 1);
+  assert.equal(sup[0].kind, 'Books cannot see the super payments for 4 pay runs');
+  assert.equal(sup[0].level, 'warn');
+  assert.equal(sup[0].cents, 400000);
+});
