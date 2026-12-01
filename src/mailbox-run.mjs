@@ -25,6 +25,7 @@ export function openInvoiceStore(path = ':memory:') {
       id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, store TEXT, kind TEXT NOT NULL, supplier_id TEXT, number TEXT,
       status TEXT, for_owner INTEGER NOT NULL, body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS mail_strikes (key TEXT PRIMARY KEY, count INTEGER NOT NULL, first_at TEXT NOT NULL, last_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS one_offs (name TEXT PRIMARY KEY, at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS mail_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, summary TEXT NOT NULL);
   `);
   const set = (table) => {
@@ -101,6 +102,37 @@ export function openInvoiceStore(path = ':memory:') {
       }
       return n;
     },
+    /**
+     * For when the confirmed payee list changes: invoices held only because a payee was not confirmed, or because of a
+     * bank notice that could not be compared with anything, are forgotten so the next run reads and checks them again.
+     * Costs one read each. Returns how many. `now` is passed in so the next run looks back far enough to meet them.
+     */
+    forgetWaitingOnPayees(now = Date.now()) {
+      const WAITING = new Set(['supplier-not-confirmed', 'bank-change-notice', 'unknown-supplier', 'new-sender', 'no-order']);
+      const rows = db.prepare("SELECT id, body FROM invoice_results WHERE kind = 'invoice'").all();
+      const drop = db.prepare('DELETE FROM invoice_results WHERE id = ?'), unsee = db.prepare('DELETE FROM mail_seen WHERE key = ?');
+      let n = 0, oldest = now;
+      db.exec('BEGIN');
+      try {
+        for (const row of rows) {
+          const r = JSON.parse(row.body);
+          const codes = [...(r.check?.issues ?? []), ...(r.flags ?? [])].map((i) => i.code);
+          if (r.bill?.status === 'ready' || !codes.some((c) => c === 'supplier-not-confirmed' || c === 'bank-change-notice') || !codes.every((c) => WAITING.has(c) || c === 'not-ordered' || c === 'no-account')) continue;
+          drop.run(row.id); if (r.message?.mailbox && r.message?.id) unsee.run(`${r.message.mailbox}|${r.message.id}`); n += 1;
+          const got = Date.parse(r.message?.receivedAt ?? ''); if (got && got < oldest) oldest = got;
+        }
+        if (n) addRun.run(new Date(now).toISOString(), JSON.stringify({ note: `${n} invoices forgotten to be checked again against the payee list`, readFrom: new Date(oldest - 86400000).toISOString() }));
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      return n;
+    },
+    /** Do something once for this database, ever. Returns what `work` returned the first time, otherwise null. */
+    once(name, work) {
+      if (db.prepare('SELECT 1 FROM one_offs WHERE name = ?').get(name)) return null;
+      const out = work();
+      db.prepare('INSERT OR IGNORE INTO one_offs (name, at) VALUES (?, ?)').run(name, new Date().toISOString());
+      return out;
+    },
     recordRun(summary, at = new Date().toISOString()) { addRun.run(at, JSON.stringify(summary)); },
     lastRun() { const r = lastRun.get(); return r ? { at: r.at, ...JSON.parse(r.summary) } : null; },
   };
@@ -130,6 +162,9 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
         store.recordRun(summary, new Date(now()).toISOString());
         return summary;
       }
+      // The payee list was first filled (2 Dec 2026) before Books could check held invoices again, so that is done once here.
+      const recheck = Object.values(books.suppliers ?? {}).some((s) => s.confirmed) || Object.keys(books.payeesByAbn ?? {}).length
+        ? store.once?.('recheck-after-first-payee-fill', () => store.forgetWaitingOnPayees(now())) ?? 0 : 0;
       const forgotten = (store.forgetRejectedReads?.() ?? 0) + (store.forgetSkippedStatements?.() ?? 0);
       const { knownInvoices, usedOrderIds, lastPrices, readFiles } = store.known();
       const since = new Date((forgotten ? 0 : Date.parse(store.lastRun()?.readFrom ?? '')) || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');

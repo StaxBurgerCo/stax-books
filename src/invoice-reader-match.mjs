@@ -129,7 +129,10 @@ export function matchLines(reading, supplier) {
     const n = words(p.name); if (n) byName.set(n, byName.has(n) ? null : p); // a name shared by two products matches neither
   }
   return reading.lines.map((l, i) => {
-    const product = (l.code && byCode.get(norm(l.code))) || byName.get(words(l.description)) || null;
+    // Some suppliers print their code in brackets at the end of the description: "KRAFT NAPKIN 6000/CTN (NAPXPRESSN)".
+    const tail = /\(([A-Za-z0-9][A-Za-z0-9-]{2,})\)\s*$/.exec(String(l.description ?? ''));
+    const bare = tail ? String(l.description).slice(0, tail.index) : null;
+    const product = (l.code && byCode.get(norm(l.code))) || (tail && byCode.get(norm(tail[1]))) || byName.get(words(l.description)) || (bare && byName.get(words(bare))) || null;
     const extra = !product && EXTRA.test(l.description);
     const sku = product ? product.id : extra ? `EXTRA:${words(l.description).replace(/ /g, '-')}` : `UNLISTED:${norm(l.code) || norm(l.description) || i + 1}`;
     // Unit prices printed to a fraction of a cent (per kilo, per each): the line is checked here with the exact figure.
@@ -182,7 +185,9 @@ export function prepareInvoice({ reading, sender, emailText = '', mailboxStore =
   // this invoice are exactly the ones on the confirmed payee list, that notice is old news: nothing has changed since
   // Zaynn confirmed them, and payment only ever goes to the confirmed list. Anything else still freezes the supplier.
   const digits = (v) => String(v ?? '').replace(/\D/g, '');
-  const printed = reading.bank, onFile = supplier?.confirmed === true ? supplier.bank : null;
+  // A business that is not in Workforce can still be a confirmed payee, held under its ABN.
+  const byAbn = !supplier && reading.supplierAbn ? books.payeesByAbn?.[reading.supplierAbn] : null;
+  const printed = reading.bank, onFile = supplier?.confirmed === true ? supplier.bank : byAbn?.confirmed === true ? byAbn.bank : null;
   const standingNotice = Boolean(printed?.bsb && printed?.accountNumber && onFile?.bsb && onFile?.accountNumber
     && digits(printed.bsb) === digits(onFile.bsb) && digits(printed.accountNumber) === digits(onFile.accountNumber));
   if ((reading.mentionsBankChange || mentionsBankChange(emailText)) && !standingNotice) {

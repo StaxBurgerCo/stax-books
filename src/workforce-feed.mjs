@@ -37,7 +37,12 @@ export function feedToBooks(feed, payees = {}) {
 export function workforceBooksLoader({ baseUrl, token, payees = () => ({}), limits = () => ({}), catalogueTrusted = () => false, fetcher = fetch, onError = () => {} }) {
   return async () => {
     if (!baseUrl || !token) return null;
-    try { return { ...feedToBooks(await fetchWorkforceFeed({ baseUrl, token, fetcher }), await payees()), limits: await limits(), catalogueTrusted: (await catalogueTrusted()) === true }; }
+    try {
+      const list = await payees();
+      // Payees Stax pays but never orders from in Workforce (services, a few stock suppliers) are keyed "abn:<11 digits>".
+      const payeesByAbn = Object.fromEntries(Object.entries(list ?? {}).filter(([key]) => /^abn:\d{11}$/.test(key)).map(([key, p]) => [key.slice(4), { confirmed: p?.confirmed === true, bank: p?.bank ?? null }]));
+      return { ...feedToBooks(await fetchWorkforceFeed({ baseUrl, token, fetcher }), list), payeesByAbn, limits: await limits(), catalogueTrusted: (await catalogueTrusted()) === true };
+    }
     catch (error) { onError(error); return null; }
   };
 }
