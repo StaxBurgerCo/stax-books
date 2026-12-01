@@ -24,6 +24,7 @@ import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
 import { buildLiveSnapshot, invoicedPrices } from './live-snapshot.mjs';
 import { openApprovals } from './approvals.mjs';
+import { planPaymentsFromXero, forScreen } from './payments-from-xero.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { samplePayroll } from '../fixtures/payroll-sample.mjs';
@@ -82,6 +83,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   // The confirmed payee list needs the key (it is encrypted) and a real sign-in (the password is asked again).
   const payees = env.BOOKS_KEY && access.state === 'ready' ? openPayees({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payees.sealed`, key: env.BOOKS_KEY }) : null;
   // The jobs Books runs by itself. They exist only on the hosted service with a sign-in, and start only when asked to.
+  const paymentReads = new Map();
   const approvals = openApprovals({ file: `${env.BOOKS_DATA_DIR ?? './private'}/approvals.json` });
   if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, xero, payees, audit, settings, fetcher, now });
   const stopRuns = startRuns && runs ? runs.start() : null;
@@ -238,6 +240,28 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
           } catch (error) { return done(error.message); }
         }
       }
+      if (get && path === '/payments') {
+        // The unpaid bills in each store's Xero file against the confirmed payee list. Look-only reads, kept for ten minutes.
+        if (!payees || !xero) return page(res, 503, 'Payments', `${nav('payments')}<h1>Payments</h1><p class="sub">Payments need the owner sign-in, the payee list and Xero to be set up first.</p>`);
+        const today = adelaideDay(now()), payUpTo = new Date(Date.parse(`${today}T00:00:00Z`) + 7 * 86400000).toISOString().slice(0, 10);
+        const from = new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
+        const names = Object.fromEntries(payees.list().map((p) => [p.supplierId, p.name]));
+        const plans = [];
+        for (const store of STORES) {
+          let link; try { link = xero.linkFor(store); } catch { plans.push({ store, error: 'Xero is not connected for this store.' }); continue; }
+          try {
+            let read = paymentReads.get(store);
+            if (!read || now() - read.at > 600000 || url.searchParams.get('fresh') === '1') {
+              const client = createXero({ ...link, settings, audit, readOnly: true, fetcher });
+              read = { at: now(), bills: await client.invoices({ from }), contacts: await client.contacts() };
+              paymentReads.set(store, read);
+            }
+            const cap = Number.parseInt(env.BOOKS_PER_BILL_CAP_CENTS ?? '', 10);
+            plans.push({ store, readAt: read.at, plan: forScreen(planPaymentsFromXero({ bills: read.bills, contacts: read.contacts, payees: payees.forChecks(), names, today, payUpTo, perBillCents: Number.isInteger(cap) && cap > 0 ? cap : 150000 })) });
+          } catch (error) { plans.push({ store, error: String(error?.message ?? error) }); }
+        }
+        return page(res, 200, 'Payments', paymentsPage(plans, { today, payUpTo }));
+      }
       if (get && path === '/prices') return page(res, 200, 'Prices', pricesPage(invoicedPrices(runs?.invoiceResults?.(2000) ?? [])));
       if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null));
       if (get && path === '/costs') return page(res, 200, 'Costs', costsPage({ saved: costsSaved, view: url.searchParams.get('view') ?? 'both', month: url.searchParams.get('month'), reading: costsReading, canRead: connectedStores().length > 0, nav: nav('costs') }));
@@ -296,13 +320,24 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   return server;
 }
 
-const nav = (here) => `<nav><a href="./">‹ Books</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="prices" ${here === 'prices' ? 'aria-current="page"' : ''}>Prices</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
+const nav = (here) => `<nav><a href="./">‹ Books</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="prices" ${here === 'prices' ? 'aria-current="page"' : ''}>Prices</a><a href="payments" ${here === 'payments' ? 'aria-current="page"' : ''}>Payments</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
 const KIND_WORD = { invoice: 'Invoice', 'credit-note': 'Credit note', unreadable: 'Could not be read', 'not-an-invoice': 'Not an invoice', 'bank-notice': 'Bank details notice', ignored: 'No invoice attached', statement: 'Statement' };
 const ACTION_WORD = { 'enter-bill': 'Enter the bill', 'enter-service-bill': 'Enter as a service bill', 'query-supplier': 'Ask the supplier', 'apply-credit': 'Apply the credit', 'reconcile-statement': 'Check the statement', 'ask-owner': 'Needs you', file: 'File, nothing to do' };
 const dollars = (cents) => (Number.isInteger(cents) ? `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '');
 const codeOf = (x) => (typeof x === 'string' ? x : x?.code ?? '');
 const lineOf = (x) => (typeof x === 'string' ? x : [x?.code, x?.message].filter(Boolean).join(': '));
 /** What the invoice run has read from the store mailboxes. Shows reasons, never bank details. */
+/** This week's supplier payments, from the unpaid bills in Xero. Account numbers are never shown in full. */
+const paymentsPage = (plans, { today, payUpTo }) => `${nav('payments')}<h1>Payments</h1>
+  <p class="sub">Unpaid supplier bills in Xero that are due by ${esc(payUpTo)}, paid only to your confirmed payee list. Test mode: this is a review. Nothing is paid and no bank file is made yet.</p>
+  ${plans.map(({ store, plan, error, readAt }) => `<div class="card"><div class="label">${esc(STORE_NAME[store])}${plan ? ` · ${dollars(plan.totalCents)} to ${plan.payments.length} supplier${plan.payments.length === 1 ? '' : 's'} · ${plan.billCount} bill${plan.billCount === 1 ? '' : 's'}` : ''}</div>
+    ${error ? `<div class="row"><div class="main"><span>${esc(error)}</span></div></div>` : (plan.payments.map((p) => `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b>${esc(p.supplierName)}</b><span style="display:block">${esc(p.accountName)} · BSB ${esc(p.bsb)} · account ${esc(p.accountEnding)}</span>
+      ${p.bills.map((b) => `<span style="display:block;white-space:normal">${esc(b.number)} · due ${esc(b.dueDate)}${b.overdue ? ' · <span class="pill bad">Overdue</span>' : ''} · ${dollars(b.amountCents)}</span>`).join('')}</div><b style="white-space:nowrap">${dollars(p.amountCents)}</b></div>`).join('')
+      || '<div class="row"><div class="main"><span>Nothing to pay this week.</span></div></div>')
+      + (plan.left.length ? `<details style="margin-top:8px"><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center">${plan.left.length} bill${plan.left.length === 1 ? '' : 's'} left out, ${dollars(plan.left.reduce((t, l) => t + l.amountCents, 0))}</summary>${plan.left.map((l) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(l.supplierName)} · ${esc(l.number)}</b><span style="white-space:normal">${esc(l.reason)}${l.dueDate ? ` · due ${esc(l.dueDate)}` : ''}</span></div><b style="white-space:nowrap;font-weight:500">${dollars(l.amountCents)}</b></div>`).join('')}</details>` : '')
+      + `<div class="row"><div class="main"><span>Read from Xero at ${esc(new Date(readAt).toLocaleTimeString('en-AU', { timeZone: 'Australia/Adelaide', hour: 'numeric', minute: '2-digit' }))}. <a href="payments?fresh=1">Read again</a></span></div></div>`}</div>`).join('')}
+  <p class="sub">Books does not read the bank balance yet, so it does not check there is enough in the account. Supplier credit notes are not taken off yet.</p>`;
+
 /** The price list built from invoices: what each supplier last charged for each item. */
 const pricesPage = (suppliers) => `${nav('prices')}<h1>Prices</h1><p class="sub">The latest price each supplier has invoiced for each item. Books builds this from the invoices it reads and checks every new invoice against it.</p>
   ${suppliers.map((s) => `<div class="card"><div class="label">${esc(s.supplierName)} · ${s.items.length} item${s.items.length === 1 ? '' : 's'}</div>${s.items.map((i) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500;white-space:normal">${esc(i.item)}</b><span>${esc([i.code, i.date, i.number ? `invoice ${i.number}` : null].filter(Boolean).join(' · '))}</span></div><b style="white-space:nowrap">${dollars(i.unitCents)}<span style="font-weight:400;color:hsl(var(--muted-foreground));font-size:12px"> ${i.incGst ? 'inc GST' : 'ex GST'}</span></b></div>`).join('')}</div>`).join('')

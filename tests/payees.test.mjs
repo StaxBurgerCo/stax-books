@@ -112,3 +112,61 @@ test('server: Fill from Xero adds matched suppliers after the password, with loo
     assert.ok(!html.includes('12345678') && !note.includes('12345678'));
   } finally { server.close(); }
 });
+
+test('payments from Xero: unpaid bills paid only to a confirmed payee whose details Xero still holds, with reasons for the rest', async () => {
+  const { planPaymentsFromXero, forScreen } = await import('../src/payments-from-xero.mjs');
+  const payees = { foods: { confirmed: true, bank: { bsb: '012-345', accountNumber: '12345678', accountName: 'MADE UP FOODS' } }, 'abn:99888777666': { confirmed: true, bank: { bsb: '082-001', accountNumber: '5556667', accountName: 'Sample Power' } } };
+  const contacts = [
+    { ContactID: 'c-foods', Name: 'MUF Trading', BankAccountDetails: '012345 12345678' },
+    { ContactID: 'c-power', Name: 'Sample Power', BankAccountDetails: '082-001 5556667' },
+    { ContactID: 'c-moved', Name: 'Sample Moved', BankAccountDetails: '033-000 7778889' },
+    { ContactID: 'c-none', Name: 'Sample None' }];
+  const bill = (id, number, due, amount, extra = {}) => ({ Type: 'ACCPAY', Status: 'AUTHORISED', Contact: { ContactID: id, Name: contacts.find((c) => c.ContactID === id).Name }, InvoiceNumber: number, DueDateString: `${due}T00:00:00`, AmountDue: amount, ...extra });
+  const plan = planPaymentsFromXero({ payees, contacts, names: { foods: 'Made Up Foods' }, today: '2026-12-02', payUpTo: '2026-12-09', perBillCents: 150000, bills: [
+    bill('c-foods', 'F-1', '2026-11-30', 100.1), bill('c-foods', 'F-2', '2026-12-05', '250.00'), bill('c-foods', 'F-3', '2026-12-20', 10),
+    bill('c-power', 'P-1', '2026-12-04', 1600), bill('c-power', 'P-2', '2026-12-04', 88.5),
+    bill('c-moved', 'M-1', '2026-12-01', 50), bill('c-none', 'N-1', '2026-12-01', 60),
+    bill('c-foods', 'F-PAID', '2026-12-01', 0, { Status: 'PAID' }), bill('c-foods', 'S-1', '2026-12-01', 500, { Type: 'ACCREC' })] });
+  assert.equal(plan.totalCents, 10010 + 25000 + 8850);
+  assert.equal(plan.billCount, 3);
+  assert.deepEqual(plan.payments.map((p) => [p.supplierName, p.amountCents, p.reference, p.bank.accountNumber]), [['Made Up Foods', 35010, 'STAX 20261202', '12345678'], ['Sample Power', 8850, 'P-2', '5556667']]);
+  assert.equal(plan.payments[0].bills[0].overdue, true);
+  assert.deepEqual(plan.left.map((l) => [l.number, l.reason]), [['M-1', 'the bank details in Xero are not on the confirmed payee list'], ['N-1', 'no bank details for this supplier in Xero'], ['P-1', 'over the per-bill cap, needs you'], ['F-3', 'not due yet']]);
+  assert.doesNotMatch(JSON.stringify(forScreen(plan)), /12345678|5556667/);
+  assert.equal(forScreen(plan).payments[0].accountEnding, '…678');
+});
+
+test('server: the Payments page lists what would be paid from Xero bills, look-only, no full account numbers', async () => {
+  const { createBooksServer } = await import('../src/server.mjs');
+  const { hashPassword } = await import('../src/owner-access.mjs');
+  const PASSWORD = 'a made up owner password';
+  const dataDir = mkdtempSync(join(tmpdir(), 'books-'));
+  const env = { BOOKS_PUBLIC_URL: 'https://books.example.com', BOOKS_OWNER_PASSWORD_HASH: hashPassword(PASSWORD), BOOKS_KEY: KEY, BOOKS_DATA_DIR: dataDir, BOOKS_TODAY: '2026-12-02' };
+  openPayees({ file: join(dataDir, 'payees.sealed'), key: KEY }).confirm({ ...entry, supplierId: 'foods' });
+  const calls = [];
+  const far = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+  const fetcher = async (url, init = {}) => {
+    calls.push(`${init.method ?? 'GET'} ${new URL(url).pathname}`);
+    const first = ['1', null].includes(new URL(url).searchParams.get('page'));
+    if (String(url).includes('/Contacts')) return Response.json({ Contacts: first ? [{ ContactID: 'c-1', Name: 'Made Up Foods', BankAccountDetails: '012345 12345678' }, { ContactID: 'c-2', Name: 'Sample Moved', BankAccountDetails: '033000 7778889' }] : [] });
+    return Response.json({ Invoices: first ? [
+      { Type: 'ACCPAY', Status: 'AUTHORISED', Contact: { ContactID: 'c-1', Name: 'Made Up Foods' }, InvoiceNumber: 'F-1', DueDateString: `${far}T00:00:00`, AmountDue: 321.5 },
+      { Type: 'ACCPAY', Status: 'AUTHORISED', Contact: { ContactID: 'c-2', Name: 'Sample Moved' }, InvoiceNumber: 'M-1', DueDateString: `${far}T00:00:00`, AmountDue: 50 }] : [] });
+  };
+  const xero = { status: () => ({ configured: true, readOnly: true, stores: [] }), linkFor: (store) => { if (store !== 'prospect') throw new Error('not connected'); return { store, tenantId: 't-1', expected: { legalName: 'Made Up Pty Ltd', abn: '11111111111' }, getAccessToken: async () => 'token' }; } };
+  const server = createBooksServer({ env, fetcher, runs: { status: () => [], invoiceResults: () => [] }, connections: { xero, mail: null } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    assert.equal((await fetch(`${base}/payments`, { redirect: 'manual' })).status, 303);
+    const signIn = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password: PASSWORD }) });
+    const cookie = signIn.headers.get('set-cookie').split(';')[0];
+    const html = await (await fetch(`${base}/payments`, { headers: { cookie } })).text();
+    for (const text of ['Prospect · $321.50 to 1 supplier · 1 bill', 'Made Up Foods', 'F-1', '…678', '1 bill left out, $50.00', 'the bank details in Xero are not on the confirmed payee list', 'Xero is not connected for this store.', 'Nothing is paid']) assert.ok(html.includes(text), text);
+    assert.ok(!html.includes('12345678') && !html.includes('7778889'));
+    assert.ok(calls.length > 0 && calls.every((c) => c.startsWith('GET ')));
+    const before = calls.length;
+    await (await fetch(`${base}/payments`, { headers: { cookie } })).text();
+    assert.equal(calls.length, before, 'kept for ten minutes');
+  } finally { server.close(); }
+});
