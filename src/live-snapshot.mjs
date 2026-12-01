@@ -123,9 +123,9 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     const first = list[0], total = list.reduce((t, h) => t + (h.cents ?? 0), 0);
     const unseen = list.filter((h) => /no payment has been seen/.test(h.detail ?? '')).length;
     if (list.length === 1) holds.push(first);
-    // Many pay runs in a row with no payment seen means Books is not finding the super payments in Xero, not that super is unpaid.
+    // Many pay runs in a row with no payment seen: Books cannot say whether super was paid another way or is owed, so it says only that.
     else if (first.kind === 'Late' && unseen >= 3) holds.push({ ...first, kind: `Books cannot see the super payments for ${unseen} pay runs`, level: 'warn', cents: total,
-      detail: `Books looks in Xero for the money leaving the bank for each pay run's super and found none for ${unseen} pay runs in a row. That almost certainly means the payments are recorded in Xero in a way Books does not read yet, not that super is unpaid. Check one in Xero; nothing else is needed while this is fixed.` });
+      detail: `Books looks in Xero for the money leaving the bank for each pay run's super and found none for ${unseen} pay runs in a row. Books cannot tell from that whether they were paid another way or are still owed. Check Xero, Payroll, Superannuation.` });
     else holds.push({ ...first, kind: `${first.kind}, ${list.length} pay runs`, cents: total, detail: list.slice(0, 4).map((h) => h.detail).join(' ') + (list.length > 4 ? ` And ${list.length - 4} more.` : '') });
   }
 
