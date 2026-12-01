@@ -69,6 +69,8 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
 
   return {
     invoices, closes, payroll,
+    /** After the confirmed payee list changes: invoices held only for that are read again on the next run. Returns how many. */
+    payeesChanged: () => invoiceStore?.forgetWaitingOnPayees?.() ?? 0,
     /** What the invoice run has read so far, newest first. Bank details are never stored. */
     invoiceResults: (limit = 100) => invoiceStore?.list(limit) ?? [],
     /** Starts both on their timers. Returns a function that stops them. */

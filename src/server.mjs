@@ -207,8 +207,9 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
                 try { const saved = payees.confirm(entry, at); added.push(saved.name); audit.record({ action: 'payee-added', mode: settings.mode, actor: 'owner', detail: { supplier: saved.name, now: saved.now, from: 'xero' } }); }
                 catch (error) { plan.skipped.push({ name: entry.name, why: String(error.message).replace(/\.$/, '').toLowerCase() }); }
               }
+              const again = added.length ? runs?.payeesChanged?.() ?? 0 : 0;
               const left = plan.skipped.slice(0, 12).map((x) => `${x.name} (${x.why})`).join('; ');
-              return done(`${added.length} supplier${added.length === 1 ? '' : 's'} added from Xero${added.length ? `: ${added.slice(0, 20).join(', ')}` : ''}. ${plan.same.length} already on the list. ${plan.skipped.length ? `Not added: ${left}${plan.skipped.length > 12 ? ` and ${plan.skipped.length - 12} more` : ''}.` : ''}`.trim(), added.length > 0);
+              return done(`${added.length} supplier${added.length === 1 ? '' : 's'} added from Xero${added.length ? `: ${added.slice(0, 20).join(', ')}` : ''}. ${plan.same.length} already on the list. ${again ? `${again} held invoice${again === 1 ? '' : 's'} will be read again. ` : ''}${plan.skipped.length ? `Not added: ${left}${plan.skipped.length > 12 ? ` and ${plan.skipped.length - 12} more` : ''}.` : ''}`.trim(), added.length > 0);
             }
             if (path === '/payees/remove') {
               const gone = payees.remove(body.get('supplierId') ?? '');
@@ -217,6 +218,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
             }
             const saved = payees.confirm({ supplierId: body.get('supplierId'), name: body.get('name'), bsb: body.get('bsb'), accountNumber: body.get('accountNumber'), accountName: body.get('accountName') }, new Date(now()).toISOString());
             audit.record({ action: saved.added ? 'payee-added' : saved.changed ? 'payee-bank-changed' : 'payee-confirmed', mode: settings.mode, actor: 'owner', detail: { supplier: saved.name, was: saved.was, now: saved.now } });
+            runs?.payeesChanged?.();
             return done(`${saved.name} is confirmed, paying to ${saved.now}.`, true);
           } catch (error) { return done(error.message); }
         }
@@ -324,7 +326,7 @@ const payeesPage = (list, note, ok) => `${nav('payees')}<h1>Payees</h1>
   <div class="card"><div class="label">Confirmed suppliers</div>${list.map((p) => `<div class="row"><div class="main"><b>${esc(p.name)}</b><span>${esc(p.accountName)} · BSB ${esc(p.bsb)} · account ${esc(p.accountEnding)}${p.changes ? ` · changed ${p.changes} time${p.changes === 1 ? '' : 's'}` : ''}</span></div><span class="pill good">Confirmed</span>
     <details class="remove"><summary>Remove</summary><form method="post" action="payees/remove"><p>Books stops paying ${esc(p.name)} until you confirm them again.</p><input type="hidden" name="supplierId" value="${esc(p.supplierId)}"><input name="password" type="password" placeholder="Your password" autocomplete="current-password" required aria-label="Your password"><button class="btn" type="submit">Remove ${esc(p.name)}</button></form></details></div>`).join('') || '<div class="row"><div class="main"><span>No suppliers confirmed yet. Add the first one below.</span></div></div>'}</div>
   <form method="post" action="payees/from-xero" class="card"><div class="label">Fill from Xero</div>
-    <p class="sub" style="margin:0 0 4px">Adds each Workforce supplier whose bank details Xero already holds. It never changes a supplier already on this list.</p>
+    <p class="sub" style="margin:0 0 4px">Adds every supplier whose bank details and ABN Xero already holds, and each Workforce supplier it can match by name. It never changes a supplier already on this list.</p>
     <label for="fpw">Your password again</label><input id="fpw" name="password" type="password" autocomplete="current-password" required>
     <button class="btn primary" type="submit">Add suppliers from Xero</button></form>
   <form method="post" action="payees" class="card"><div class="label">Add or change a supplier</div>
