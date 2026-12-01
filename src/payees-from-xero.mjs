@@ -10,6 +10,9 @@ const digits = (v) => String(v ?? '').replace(/\D/g, '');
 const key = (v) => String(v ?? '').toLowerCase().replace(/&/g, ' and ').replace(/\b(pty|ltd|limited|p\/l|t\/a|the|australia|aust)\b/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
 const ascii = (v) => String(v ?? '').normalize('NFKD').replace(/[^\x20-\x7e]/g, '').replace(/\s+/g, ' ').trim().slice(0, 32);
 
+// The same business under a longer legal name: "Nice n Fresh" and "Nice n Fresh South Australia". Needs two words in common at the start.
+const sameName = (a, b) => Boolean(a && b) && (a === b || [[a, b], [b, a]].some(([long, short]) => short.split(' ').length >= 2 && long.startsWith(`${short} `)));
+
 /** The BSB and account Xero holds for a contact, or null when there is none or it cannot be read exactly. */
 export function bankOfContact(contact) {
   const raw = digits(contact?.BatchPayments?.BankAccountNumber) || digits(contact?.BankAccountDetails);
@@ -37,7 +40,7 @@ export function planPayeesFromXero({ xero = [], suppliers = {}, existing = [] })
       let matched = false;
       for (const [id, s] of Object.entries(suppliers)) {
         const byAbn = abn.length === 11 && digits(s.abn) === abn;
-        if (!byAbn && !(name && key(s.name) === name)) continue;
+        if (!byAbn && !sameName(name, key(s.name))) continue;
         matched = true;
         if (!found.has(id)) found.set(id, new Map());
         const k = `${bank.bsb} ${bank.accountNumber}`;

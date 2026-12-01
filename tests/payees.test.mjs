@@ -59,7 +59,7 @@ test('payees from Xero: Workforce suppliers matched by ABN or name, nothing gues
   const xero = [
     { store: 'prospect', contacts: [
       { Name: 'MUF Trading', TaxNumber: '11222333444', BankAccountDetails: '01234512345678', BatchPayments: { BankAccountNumber: '01234512345678', BankAccountName: 'MADE UP FOODS' } },
-      { Name: 'Sample Greens Pty Ltd', BankAccountDetails: '065-000 111222' },
+      { Name: "Sample 'Greens' - South Australia Pty Ltd", BankAccountDetails: '065-000 111222' },
       { Name: 'Made Up Meats', TaxNumber: '55666777888', BankAccountDetails: '033000 4444555' },
       { Name: 'Sample Old', BankAccountDetails: '033000 999888', ContactStatus: 'ARCHIVED' },
       { Name: 'Sample Paper', BankAccountDetails: '' }] },
