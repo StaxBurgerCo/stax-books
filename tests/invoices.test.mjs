@@ -452,6 +452,11 @@ test('scheduled run: invoices held only on the payee list are forgotten when it 
   assert.deepEqual(['a', 'b', 'c', 'd'].map((id) => store.seen.has(`p@stax.example|${id}`)), [false, false, true, true]);
   assert.equal(store.lastRun().readFrom, '2026-11-19T00:00:00.000Z');
   assert.equal(store.forgetWaitingOnPayees(), 0);
+  // A one-off runs once for a database, ever.
+  let ran = 0;
+  assert.equal(store.once('x', () => { ran += 1; return 7; }), 7);
+  assert.equal(store.once('x', () => { ran += 1; return 7; }), null);
+  assert.equal(ran, 1);
 });
 
 test('decision: a credit note comes off the invoice it names, or is asked back when that invoice is already paid', () => {
