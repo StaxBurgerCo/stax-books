@@ -245,7 +245,7 @@ function render() {
     <section class="card ${holds.some((h) => h.level === 'crit') ? 'urgent' : holds.length ? 'attention' : ''}">
       <div class="label"><span>Needs you</span><span>${holds.length && heldTotal ? money(heldTotal, { whole: true }) + ' waiting' : ''}</span></div>
       ${holds.length ? `<div class="rows" style="margin-top:8px">${holds.map((h, i) => `<details class="need" data-need="${esc(h.store + '|' + h.who + '|' + h.kind)}" ${openNeeds.has(h.store + '|' + h.who + '|' + h.kind) ? 'open' : ''}><summary>${tag(h.store)}<div class="main"><b>${esc(h.who)}</b><span class="${h.level}">${esc(h.kind)}</span></div>${h.cents ? `<span class="fig">${money(h.cents, { whole: true })}</span>` : ''}<span class="chev">›</span></summary>
-        <div class="more"><p>${esc(snap.stores[h.store]?.name)}${h.ref && h.area !== 'close' ? ` · invoice ${esc(h.ref)}` : ''}${h.detail ? `. ${esc(h.detail)}` : ''}</p>${h.area === 'payees' ? `<a class="btn small primary" href="payees">Open Payees</a>` : AREA[h.area] ? `<button class="btn small" data-go="${AREA[h.area][1]}">See ${AREA[h.area][0]}</button>` : ''}</div></details>`).join('')}</div>`
+        <div class="more"><p>${esc(snap.stores[h.store]?.name)}${h.ref && h.area !== 'close' ? ` · invoice ${esc(h.ref)}` : ''}${h.detail ? `. ${esc(h.detail)}` : ''}</p>${h.approveKey && snap.signedIn ? `<button class="btn small primary" data-decide="approved" data-key="${esc(h.approveKey)}">Approve this bill</button> <button class="btn small" data-decide="set-aside" data-key="${esc(h.approveKey)}">Set aside</button> ` : ''}${h.area === 'payees' ? `<a class="btn small primary" href="payees">Open Payees</a>` : AREA[h.area] ? `<button class="btn small" data-go="${AREA[h.area][1]}">See ${AREA[h.area][0]}</button>` : ''}</div></details>`).join('')}</div>`
       : `<div class="strong good">Nothing</div><div class="context">Everything is running on its own.</div>`}
     </section>
 
@@ -316,6 +316,8 @@ function render() {
       </div>
       <div class="legend"><span><i style="background:hsl(var(--good))"></i>${inv.paid} paid</span><span><i style="background:var(--chart-grey)"></i>${inv.queued} queued</span><span><i style="background:hsl(var(--warn))"></i>${inv.held} held</span></div>
       ${holds.filter((h) => h.area === 'invoices' || h.area === 'payees').map((h) => `<div class="row">${tag(h.store)}<div class="main"><b>${esc(h.who)}${h.ref ? ` · ${esc(h.ref)}` : ''}</b><span class="${h.level}" style="white-space:normal">${esc(h.detail ?? h.kind)}</span></div><div class="fig">${plain(h.cents)}</div></div>`).join('')}`)}
+    ${(snap.decided ?? []).filter((d) => store === 'both' || d.store === store).length ? fold('decided', 'Your decisions', ((n) => `${n} invoice${n === 1 ? '' : 's'}`)((snap.decided ?? []).filter((d) => store === 'both' || d.store === store).length),
+      (snap.decided ?? []).filter((d) => store === 'both' || d.store === store).map((d) => `<div class="row">${tag(d.store)}<div class="main"><b>${esc(d.who)} · ${esc(d.ref)}</b><span class="${d.decision === 'approved' ? 'good' : ''}">${d.decision === 'approved' ? 'Approved by you' : 'Set aside by you'} · ${plain(d.cents)}</span></div>${snap.signedIn ? `<button class="btn small" data-decide="undo" data-key="${esc(d.key)}">Undo</button>` : ''}</div>`).join('')) : ''}
     ${fold('log', 'What it did', `${today.length} lately`, today.map((a) => `<div class="row">${tag(a.store)}<div class="main"><b style="white-space:normal;font-weight:500">${esc(a.what)}</b><span>${day(a.at)} · ${esc(a.result)}</span></div></div>`).join('') || `<div class="row"><div class="main"><span>Nothing yet.</span></div></div>`)}`;
 
   for (const d of document.querySelectorAll('details.fold')) {
@@ -341,6 +343,14 @@ async function load() {
 
 $('stores').addEventListener('click', (e) => { const k = e.target.dataset.store; if (k) { store = k; render(); } });
 $('grid').addEventListener('click', (e) => {
+  const decide = e.target.closest('[data-decide]');
+  if (decide) {
+    decide.disabled = true;
+    fetch('api/decide', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ key: decide.dataset.key, decision: decide.dataset.decide }) })
+      .then((res) => { if (!res.ok) throw new Error(); return load(); })
+      .catch(() => { decide.disabled = false; decide.textContent = 'Could not save. Try again.'; });
+    return;
+  }
   const go = e.target.closest('[data-go]')?.dataset.go;
   if (!go) return;
   const target = document.querySelector(`details.fold[data-fold="${go}"]`);

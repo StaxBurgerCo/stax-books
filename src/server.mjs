@@ -23,6 +23,7 @@ import { createXero } from './xero.mjs';
 import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
 import { buildLiveSnapshot, invoicedPrices } from './live-snapshot.mjs';
+import { openApprovals } from './approvals.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { samplePayroll } from '../fixtures/payroll-sample.mjs';
@@ -81,6 +82,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   // The confirmed payee list needs the key (it is encrypted) and a real sign-in (the password is asked again).
   const payees = env.BOOKS_KEY && access.state === 'ready' ? openPayees({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payees.sealed`, key: env.BOOKS_KEY }) : null;
   // The jobs Books runs by itself. They exist only on the hosted service with a sign-in, and start only when asked to.
+  const approvals = openApprovals({ file: `${env.BOOKS_DATA_DIR ?? './private'}/approvals.json` });
   if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, xero, payees, audit, settings, fetcher, now });
   const stopRuns = startRuns && runs ? runs.start() : null;
   // What each cost is, month by month (src/cost-report.mjs). Read from Xero only when the owner asks, kept on the data disk.
@@ -168,9 +170,20 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       if (get && path === '/') return send(res, 200, await readFile(`${webDir}dashboard.html`, 'utf8'), 'text/html; charset=utf-8');
       if (get && path === '/api/dashboard') {
         // The hosted service shows what Books has really read. Sample numbers are only for a laptop, or BOOKS_DASHBOARD=sample.
-        if (runs?.liveData && env.BOOKS_DASHBOARD !== 'sample') return send(res, 200, { ...buildLiveSnapshot({ ...(await runs.liveData()), settings }), signedIn: access.state === 'ready' });
+        if (runs?.liveData && env.BOOKS_DASHBOARD !== 'sample') return send(res, 200, { ...buildLiveSnapshot({ ...(await runs.liveData()), approvals: approvals.all(), settings }), signedIn: access.state === 'ready' });
         const snapshot = buildSnapshot(await loadBooks(), settings);
         return send(res, 200, { ...snapshot, payroll: payrollSnapshot(samplePayroll(snapshot.asOf), { today: snapshot.asOf }), signedIn: access.state === 'ready' });
+      }
+      if (req.method === 'POST' && path === '/api/decide') {
+        // The owner approves a held invoice or sets it aside. Signed-in owner only; nothing is entered or paid by this.
+        if (!sameSite(req) || access.state !== 'ready') return send(res, 403, { error: 'Not allowed.' });
+        const body = await form(req);
+        const decision = body.get('decision') === 'undo' ? null : body.get('decision');
+        try {
+          const saved = approvals.set(body.get('key') ?? '', decision, new Date(now()).toISOString());
+          audit.record({ action: saved ? `invoice-${saved.decision}` : 'invoice-decision-undone', mode: settings.mode, actor: 'owner', detail: { invoice: String(body.get('key')).slice(0, 200) } });
+          return send(res, 200, { ok: true, decision: saved?.decision ?? null });
+        } catch (error) { return send(res, 400, { error: error.message }); }
       }
       if (req.method === 'POST' && path === '/api/pause') {
         // Without a sign-in (a laptop, sample numbers) the switch only works in test mode.

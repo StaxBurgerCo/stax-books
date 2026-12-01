@@ -5,6 +5,7 @@
 
 import { nightlySnapshot } from './snapshot.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
+import { approvalKey } from './approvals.mjs';
 
 const NAMES = { prospect: 'Prospect', grove: 'Golden Grove' };
 const day = (v) => String(v ?? '').slice(0, 10);
@@ -42,10 +43,11 @@ const ACTION = { 'enter-bill': 'Ready to enter as a bill', 'enter-service-bill':
  * @param {object} o.closes            { [store]: Array of close feeds }, as Kitchen returned them
  * @param {Array} o.invoiceResults     newest first, from the invoice store (no bank details in them)
  * @param {object|null} o.payroll      the payroll job's saved data, or null
+ * @param {object} o.approvals         the owner's decisions on held invoices, from openApprovals().all()
  * @param {object} o.settings          { mode, paused }
  */
-export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 500 } }) {
-  const holds = [], stores = {}, activity = [], prices = [];
+export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, approvals = {}, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 500 } }) {
+  const holds = [], stores = {}, activity = [], prices = [], decidedList = [];
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
     stores[key] = { name, weeks: [], takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 } };
@@ -62,12 +64,18 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     seen.add(id);
     const d = r.decision ?? null;
     const cents = Number.isInteger(r.invoice?.totalCents) ? r.invoice.totalCents : Number.isInteger(d?.amountCents) ? d.amountCents : 0;
-    const forOwner = d ? d.action === 'ask-owner' : r.forOwner === true || r.kind === 'unreadable';
-    const ready = d ? d.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') : r.bill?.status === 'ready';
-    if (r.kind === 'invoice' || r.kind === 'credit-note') stores[store].invoices[ready ? 'queued' : 'held'] += 1;
+    let forOwner = d ? d.action === 'ask-owner' : r.forOwner === true || r.kind === 'unreadable';
+    // Anything about bank details can never be approved from here: it is settled on the Payees page, by phone.
+    const aboutBank = d?.urgent === true || r.freezeSupplier === true || [...(r.flags ?? []), ...(r.check?.issues ?? [])].some((f) => /bank/.test(String(f?.code ?? f)));
+    const key = approvalKey({ store, who, number: r.invoice?.number });
+    const decided = r.kind === 'invoice' && r.invoice?.number && !aboutBank ? approvals[key]?.decision ?? null : null;
+    if (decided) { forOwner = false; decidedList.push({ store, who, ref: r.invoice.number, cents, decision: decided, key }); }
+    const ready = decided === 'approved' ? true : decided === 'set-aside' ? false : d ? d.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') : r.bill?.status === 'ready';
+    if ((r.kind === 'invoice' || r.kind === 'credit-note') && decided !== 'set-aside') stores[store].invoices[ready ? 'queued' : 'held'] += 1;
     if (forOwner) {
       holds.push({ store, who, kind: d?.urgent ? 'Urgent: needs you' : r.kind === 'unreadable' ? 'Could not read the invoice' : 'Needs you', level: d?.urgent ? 'crit' : 'warn', cents,
-        detail: String(d?.why ?? r.summary ?? r.bill?.heldFor?.[0] ?? '').slice(0, 300), ref: r.invoice?.number ?? null, area: 'invoices' });
+        detail: String(d?.why ?? r.summary ?? r.bill?.heldFor?.[0] ?? '').slice(0, 300), ref: r.invoice?.number ?? null, area: 'invoices',
+        ...(r.kind === 'invoice' && r.invoice?.number && !aboutBank ? { approveKey: key } : {}) });
     }
     // Price changes are against what the same supplier last invoiced for the item (the price list is built from invoices).
     for (const c of r.priceChanges ?? []) {
@@ -78,7 +86,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
         likelyPermanent: again > 0, lastCents: Number.isFinite(qty) ? Math.round((c.toCents - c.fromCents) * qty) : 0 });
     }
     if (activity.length < 12) activity.push({ store, at: day(r.at), what: `${who}${r.invoice?.number ? ` invoice ${r.invoice.number}` : r.kind === 'statement' ? ' statement' : ''}${d?.why ? `: ${String(d.why).slice(0, 160)}` : ''}`,
-      result: d ? ACTION[d.action] ?? d.action : ready ? 'Ready' : 'Held' });
+      result: decided === 'approved' ? 'Approved by you' : decided === 'set-aside' ? 'Set aside by you' : d ? ACTION[d.action] ?? d.action : ready ? 'Ready' : 'Held' });
   }
 
   const pay = payroll ? payrollSnapshot(payroll, { today }) : null;
@@ -87,7 +95,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   return {
     asOf: today, sample: false, live: true, mode: settings.mode, paused: settings.paused, targets,
     holds: holds.sort((a, b) => (a.level === 'crit' ? 0 : 1) - (b.level === 'crit' ? 0 : 1)),
-    stores, both: { weeks: [] }, prices: prices.sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent)).slice(0, 40), unpriced: [], activity, payroll: pay,
+    stores, decided: decidedList, both: { weeks: [] }, prices: prices.sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent)).slice(0, 40), unpriced: [], activity, payroll: pay,
     // What the dashboard cannot show yet, in plain words, so an empty space is never read as "nothing".
     notYet: ['Weekly profit, food cost and labour: shown once sales, bills and wages are all entered and matched for a week.', 'Till to bank: shown once the bank lines are read.', 'This week\'s payment run: shown once bills are being entered.'],
   };

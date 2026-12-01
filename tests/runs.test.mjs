@@ -99,3 +99,38 @@ test('live snapshot: built only from what was read, nothing estimated, urgent fi
     [{ supplierName: 'Sample Greens', items: [{ sku: 'g-lett', code: 'LET01', item: 'Lettuce Iceberg', unitCents: 3400, incGst: false, number: 'G-2', date: '2026-11-27' }] }]);
   assert.deepEqual(snap.prices, [{ sku: 'g-lett', item: 'Lettuce Iceberg', supplierName: 'Sample Greens', direction: 'up', percent: 6.3, fromCents: 3200, toCents: 3400, lastSeen: '2026-11-27', likelyPermanent: false, lastCents: 1200 }]);
 });
+
+test('approvals: the owner can approve or set aside a held invoice, never one about bank details, and only when signed in', async () => {
+  const { buildLiveSnapshot } = await import('../src/live-snapshot.mjs');
+  const { approvalKey } = await import('../src/approvals.mjs');
+  const { createBooksServer } = await import('../src/server.mjs');
+  const { hashPassword } = await import('../src/owner-access.mjs');
+  const held = (number, extra = {}) => ({ at: '2026-11-28T02:00:00Z', kind: 'invoice', store: 'prospect', supplier: { name: 'Made Up Meats' }, invoice: { number, totalCents: 10000 }, bill: { status: 'held' }, decision: { action: 'ask-owner', ready: false, why: 'No order matches.' }, ...extra });
+  const results = [held('INV-1'), held('INV-2'), held('INV-3', { decision: { action: 'ask-owner', ready: false, urgent: true, why: 'Bank details differ.' }, flags: [{ code: 'bank-details-changed' }] })];
+  const key = (n) => approvalKey({ store: 'prospect', who: 'Made Up Meats', number: n });
+  const before = buildLiveSnapshot({ today: '2026-11-28', invoiceResults: results });
+  assert.deepEqual(before.holds.filter((h) => h.area === 'invoices').map((h) => h.approveKey), [undefined, key('INV-1'), key('INV-2')]);
+  const after = buildLiveSnapshot({ today: '2026-11-28', invoiceResults: results, approvals: { [key('INV-1')]: { decision: 'approved' }, [key('INV-2')]: { decision: 'set-aside' }, [key('INV-3')]: { decision: 'approved' } } });
+  assert.deepEqual(after.holds.filter((h) => h.area === 'invoices').map((h) => h.ref), ['INV-3']);
+  assert.deepEqual(after.stores.prospect.invoices, { paid: 0, queued: 1, held: 1 });
+
+  const PASSWORD = 'a made up owner password';
+  const env = { BOOKS_PUBLIC_URL: 'https://books.example.com', BOOKS_OWNER_PASSWORD_HASH: hashPassword(PASSWORD), BOOKS_KEY: 'ab'.repeat(32), BOOKS_DATA_DIR: dir() };
+  const runs = { status: () => [], invoiceResults: () => results, liveData: async () => ({ today: '2026-11-28', closes: {}, invoiceResults: results, payroll: null }) };
+  const server = createBooksServer({ env, runs, connections: { xero: null, mail: null } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const post = (path, fields, cookie, origin = base) => fetch(`${base}${path}`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin, ...(cookie ? { cookie } : {}) }, body: new URLSearchParams(fields) });
+    assert.notEqual((await post('/api/decide', { key: key('INV-1'), decision: 'approved' })).status, 200);
+    const cookie = (await post('/login', { password: PASSWORD })).headers.get('set-cookie').split(';')[0];
+    assert.equal((await post('/api/decide', { key: key('INV-1'), decision: 'approved' }, cookie, 'https://elsewhere.example')).status, 403);
+    assert.equal((await post('/api/decide', { key: 'nonsense', decision: 'approved' }, cookie)).status, 400);
+    assert.equal((await post('/api/decide', { key: key('INV-1'), decision: 'pay-now' }, cookie)).status, 400);
+    assert.equal((await post('/api/decide', { key: key('INV-1'), decision: 'approved' }, cookie)).status, 200);
+    const snap = await (await fetch(`${base}/api/dashboard`, { headers: { cookie } })).json();
+    assert.deepEqual(snap.holds.filter((h) => h.area === 'invoices').map((h) => h.ref), ['INV-3', 'INV-2']);
+    assert.equal((await post('/api/decide', { key: key('INV-1'), decision: 'undo' }, cookie)).status, 200);
+    assert.equal((await (await fetch(`${base}/api/dashboard`, { headers: { cookie } })).json()).holds.filter((h) => h.area === 'invoices').length, 3);
+  } finally { server.close(); }
+});
