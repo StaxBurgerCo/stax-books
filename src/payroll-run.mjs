@@ -166,10 +166,18 @@ export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, en
 
     // Super: what each posted pay run owes, and the payments that have left the bank.
     const settingsAccounts = (await xero.payrollSettings()).Accounts ?? [];
-    const codes = settingsAccounts.filter((a) => a.Type === 'SUPERANNUATIONLIABILITY').map((a) => a.Code);
+    const superAccounts = settingsAccounts.filter((a) => a.Type === 'SUPERANNUATIONLIABILITY');
+    const codes = superAccounts.map((a) => a.Code);
+    // What Xero's own books say is still owed: the balance of the super payable account. Not every connection can read it.
+    let owedCents = null;
+    try {
+      const ids = new Set(superAccounts.map((a) => String(a.AccountID ?? '').toLowerCase()).filter(Boolean));
+      const rows = ids.size ? (await xero.trialBalance({ date: today })).rows.filter((r) => ids.has(String(r.accountId).toLowerCase())) : [];
+      if (rows.length) owedCents = rows.reduce((t, r) => t + r.creditCents - r.debitCents, 0);
+    } catch { owedCents = null; }
     const posted = Object.values(state.runs).filter((r) => r.status === 'POSTED' && r.paymentDate >= addDays(today, -120)).map((r) => ({ id: r.id, payDay: r.paymentDate, superCents: r.superCents ?? 0 }));
     const payments = codes.length ? superPaymentsFromXero(await xero.moneyInAndOut({ from: addDays(today, -120) }), codes, { toCents: figureCents, toDay: xeroDay }) : [];
-    state.super = { ...trackSuper({ runs: posted, payments, today, holidays, clearingDays }), accountFound: codes.length > 0 };
+    state.super = { ...trackSuper({ runs: posted, payments, today, holidays, clearingDays, owedCents }), accountFound: codes.length > 0 };
 
     state.checkedAt = new Date(now()).toISOString();
     state.error = null;
@@ -276,7 +284,7 @@ export function payrollSnapshot(data, { today }) {
         staff: next.totals?.headCount ?? null, grossCents: next.totals?.grossCents ?? null, taxCents: next.totals?.taxCents ?? null, superCents: next.totals?.superCents ?? null, netCents: next.totals?.netCents ?? null,
         holds: next.holds ?? [], notes: next.notes ?? [] },
       last: lastPosted && { id: lastPosted.id, payDay: lastPosted.paymentDate, postedBy: lastPosted.postedBy ?? 'xero', staff: lastPosted.totals?.headCount ?? null, grossCents: lastPosted.totals?.grossCents ?? null, superCents: lastPosted.superCents ?? null, netCents: lastPosted.totals?.netCents ?? null },
-      super: state.super && { owingCents: state.super.owingCents, nextDue: state.super.nextDue, runs: state.super.runs.slice(-8), unmatchedPayments: state.super.unmatchedPayments, accountFound: state.super.accountFound },
+      super: state.super && { owingCents: state.super.owingCents, nextDue: state.super.nextDue, runs: state.super.runs.slice(-8), unmatchedPayments: state.super.unmatchedPayments, accountFound: state.super.accountFound, lastPaymentSeen: state.super.lastPaymentSeen ?? null, owedInXeroCents: state.super.owedInXeroCents ?? null, unseen: state.super.unseen ?? 0 },
       leave: state.leave && { annualCents: state.leave.annualCents, annualHours: state.leave.annualHours, complete: state.leave.complete, people: state.leave.people, readOn: state.leaveReadOn },
       flags,
     };
@@ -291,7 +299,7 @@ export function payrollSnapshot(data, { today }) {
           detail: list.slice(0, 4).map((h) => h.message).join(' ') + (list.length > 4 ? ` And ${list.length - 4} more.` : '') });
       }
     }
-    for (const a of state.super?.alerts ?? []) out.holds.push({ store: site, who: 'Super', kind: a.code === 'super-late' ? 'Late' : a.code === 'super-payment-unmatched' ? 'Payment does not match a pay run' : 'Needs approving in Xero', level: a.level, cents: a.cents ?? 0, area: 'payroll', detail: a.message });
+    for (const a of state.super?.alerts ?? []) out.holds.push({ store: site, who: 'Super', kind: a.code === 'super-late' ? 'Late' : a.code === 'super-payment-unmatched' ? 'Payment does not match a pay run' : a.code === 'super-not-seen' ? 'Books cannot see the super payments' : a.code === 'super-owing-in-xero' ? 'Xero shows super still owed' : 'Needs approving in Xero', level: a.level, cents: a.cents ?? 0, area: 'payroll', detail: a.message });
     for (const f of flags.filter((x) => x.level === 'warn')) out.holds.push({ store: site, who: f.code.startsWith('leave') ? 'Leave' : 'Award rates', kind: f.message, level: 'warn', cents: 0, area: 'payroll' });
 
     // The steps only a person can do, for the newest posted pay run.

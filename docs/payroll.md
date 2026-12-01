@@ -19,6 +19,11 @@ sending approved hours to Xero and making the draft pay run. Books takes it from
    days after pay day. Books matches the payments that left the bank (spend-money lines on Xero's super
    liability account) to pay runs, and warns before the last day a payment can be approved and still
    arrive (3 business days of clearing time, `BOOKS_SUPER_CLEARING_DAYS`), and again when one is late.
+   "Late" is only said when a later payment was seen that did not cover that pay run. When no payment has
+   been seen since a pay day (both stores' Xero files show no spend-money line on 826 after 12 Aug 2026),
+   Books reads the balance of the super payable account from Xero's trial balance: pay runs that balance
+   does not reach are counted as paid in Xero, and anything beyond the pay runs not yet due is one warning
+   per store, not one per pay run.
 4. **Leave owed** (`src/leave-owed.mjs`), once a day: annual leave in hours and in dollars at each
    person's ordinary rate (before leave loading, and it says so), personal leave in hours. Flags: a
    casual building up leave, a negative balance, more than 8 weeks of annual leave.

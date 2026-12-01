@@ -8,6 +8,7 @@ import { addBusinessDays, isBusinessDay, superDeadline } from './business-days.m
 import { assertCents } from './money.mjs';
 
 const utc = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
+const dollars = (cents) => `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const addDays = (s, n) => new Date(utc(s) + n * 86400000).toISOString().slice(0, 10);
 
 /** `count` business days before a day. */
@@ -24,9 +25,10 @@ export function businessDaysBefore(iso, count, holidays = []) {
  * @param {string} o.today
  * @param {string[]} [o.holidays]
  * @param {number} [o.clearingDays]  business days a payment takes to reach the funds (the clearing house's own time)
+ * @param {number|null} [o.owedCents]  the balance of Xero's super payable account today (what Xero's own books say is still owed), or null if not read
  * @returns {{ runs: Array, unmatchedPayments: Array, owingCents: number, nextDue: object|null, alerts: Array }}
  */
-export function trackSuper({ runs, payments = [], today, holidays = [], clearingDays = 3 }) {
+export function trackSuper({ runs, payments = [], today, holidays = [], clearingDays = 3, owedCents = null }) {
   const open = runs.filter((r) => assertCents(r.superCents, 'super') > 0).sort((a, b) => a.payDay.localeCompare(b.payDay) || a.id.localeCompare(b.id)).map((r) => ({ ...r, sentOn: null }));
   const unmatched = [];
   for (const pay of [...payments].sort((a, b) => a.date.localeCompare(b.date))) {
@@ -42,6 +44,9 @@ export function trackSuper({ runs, payments = [], today, holidays = [], clearing
     else unmatched.push(pay);
   }
 
+  // "Late" needs proof that Books can see super payments at all: a payment dated on or after that pay day that
+  // did not cover it. A pay run with no payment seen since is "unseen": Books cannot tell, so it does not accuse.
+  const lastSeen = payments.reduce((latest, p) => (p.date > latest ? p.date : latest), '');
   const alerts = [];
   const out = open.map((r) => {
     const dueOn = addBusinessDays(r.payDay, 7, holidays);
@@ -53,16 +58,41 @@ export function trackSuper({ runs, payments = [], today, holidays = [], clearing
       return { id: r.id, payDay: r.payDay, superCents: r.superCents, dueOn, sendBy, sentOn: r.sentOn, status, daysLeft: 0 };
     }
     const d = superDeadline({ payDay: r.payDay, today, holidays });
-    const status = d.status === 'late' ? 'late' : today > sendBy ? 'urgent' : today >= businessDaysBefore(sendBy, 1, holidays) ? 'due' : 'waiting';
-    if (status === 'late') alerts.push({ code: 'super-late', level: 'crit', runId: r.id, cents: r.superCents, message: `Super for the ${r.payDay} pay run was due in the funds by ${dueOn} and no payment has been seen.` });
-    else if (status === 'urgent') alerts.push({ code: 'super-urgent', level: 'crit', runId: r.id, cents: r.superCents, message: `Super for the ${r.payDay} pay run must be in the funds by ${dueOn}. Approve it in Xero today: payments take about ${clearingDays} business days to arrive.` });
-    else if (status === 'due') alerts.push({ code: 'super-due', level: 'warn', runId: r.id, cents: r.superCents, message: `Approve super for the ${r.payDay} pay run in Xero by ${sendBy} so it reaches the funds by ${dueOn}.` });
+    const status = d.status === 'late' ? (lastSeen >= r.payDay ? 'late' : 'unseen') : today > sendBy ? 'urgent' : today >= businessDaysBefore(sendBy, 1, holidays) ? 'due' : 'waiting';
     return { id: r.id, payDay: r.payDay, superCents: r.superCents, dueOn, sendBy, sentOn: null, status, daysLeft: d.daysLeft };
   });
+
+  // Xero's own books settle the unseen ones where they can: the super payable balance is what Xero says is still
+  // owed. If it is no more than the pay runs not yet due, the older ones were paid, however Xero recorded it.
+  const unseen = out.filter((r) => r.status === 'unseen');
+  const sumOf = (list) => list.reduce((t, r) => t + r.superCents, 0);
+  let overdueInXeroCents = null;
+  if (unseen.length && owedCents !== null) {
+    overdueInXeroCents = Math.max(0, assertCents(owedCents, 'super owed') - sumOf(out.filter((r) => ['late', 'urgent', 'due', 'waiting'].includes(r.status))));
+    // Newest first: whatever is owed beyond the pay runs not yet due belongs to the newest unseen ones.
+    let left = overdueInXeroCents;
+    for (const r of [...unseen].reverse()) {
+      if (left <= 0) r.status = 'paid-in-xero';
+      left -= r.superCents;
+    }
+  }
+  const stillUnseen = out.filter((r) => r.status === 'unseen');
+  for (const r of out) {
+    if (r.status === 'late') alerts.push({ code: 'super-late', level: 'crit', runId: r.id, cents: r.superCents, message: `Super for the ${r.payDay} pay run was due in the funds by ${r.dueOn} and no payment has been seen.` });
+    else if (r.status === 'urgent') alerts.push({ code: 'super-urgent', level: 'crit', runId: r.id, cents: r.superCents, message: `Super for the ${r.payDay} pay run must be in the funds by ${r.dueOn}. Approve it in Xero today: payments take about ${clearingDays} business days to arrive.` });
+    else if (r.status === 'due') alerts.push({ code: 'super-due', level: 'warn', runId: r.id, cents: r.superCents, message: `Approve super for the ${r.payDay} pay run in Xero by ${r.sendBy} so it reaches the funds by ${r.dueOn}.` });
+  }
+  if (stillUnseen.length) {
+    const n = stillUnseen.length;
+    const runsText = `${n} pay run${n === 1 ? '' : 's'} (${stillUnseen[0].payDay}${n > 1 ? ` to ${stillUnseen[n - 1].payDay}` : ''})`;
+    const since = lastSeen ? `since ${lastSeen}` : 'at all';
+    if (overdueInXeroCents !== null) alerts.push({ code: 'super-owing-in-xero', level: 'warn', cents: overdueInXeroCents, message: `Xero's super payable account shows ${dollars(overdueInXeroCents)} owed beyond the pay runs not yet due, which reaches back over ${runsText}. Books has seen no super payment in Xero ${since}. Either that super is unpaid, or the payments have not been reconciled in Xero yet.` });
+    else alerts.push({ code: 'super-not-seen', level: 'warn', cents: sumOf(stillUnseen), message: `Books has seen no super payment in Xero ${since}, so it cannot tell whether super for ${runsText} was paid. This is about how the payments are recorded in Xero, not proof that super is unpaid.` });
+  }
   for (const p of unmatched) alerts.push({ code: 'super-payment-unmatched', level: 'warn', cents: p.cents, message: `A super payment on ${p.date} does not equal any pay run's super, alone or together.` });
 
-  const unpaid = out.filter((r) => !r.sentOn);
-  return { runs: out, unmatchedPayments: unmatched, owingCents: unpaid.reduce((t, r) => t + r.superCents, 0), nextDue: unpaid[0] ?? null, alerts };
+  const unpaid = out.filter((r) => !r.sentOn && r.status !== 'paid-in-xero');
+  return { runs: out, unmatchedPayments: unmatched, owingCents: sumOf(unpaid), nextDue: unpaid[0] ?? null, alerts, lastPaymentSeen: lastSeen || null, owedInXeroCents: owedCents, unseen: stillUnseen.length };
 }
 
 /**

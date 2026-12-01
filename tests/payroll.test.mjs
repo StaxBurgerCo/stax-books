@@ -196,7 +196,22 @@ test('super: due 7 business days after pay day, matched to payments, with warnin
   const both = trackSuper({ runs, payments: [{ date: '2026-11-25', cents: 102000 }, { date: '2026-12-02', cents: 999 }], today: '2026-12-02' });
   assert.deepEqual(both.runs.map((r) => r.status), ['sent-late', 'sent', 'waiting']);
   assert.deepEqual(both.alerts.map((a) => a.code), ['super-late', 'super-payment-unmatched']);
-  assert.equal(trackSuper({ runs: [runs[0]], today: '2026-11-27' }).runs[0].status, 'late');
+  // Past its date with no payment seen at all: Books cannot tell, so it is one warning and not "late".
+  const blind = trackSuper({ runs, today: '2026-12-08' });
+  assert.deepEqual(blind.runs.map((r) => r.status), ['unseen', 'unseen', 'urgent']);
+  assert.deepEqual(blind.alerts.map((a) => [a.code, a.level, a.cents]), [['super-urgent', 'crit', 51000], ['super-not-seen', 'warn', 102000]]);
+  // A later payment was seen, so the older pay run it did not cover really is late.
+  assert.deepEqual(trackSuper({ runs, payments: [{ date: '2026-11-26', cents: 52000 }], today: '2026-12-08' }).runs.map((r) => r.status), ['late', 'sent', 'urgent']);
+  // Xero's super payable balance settles what Books cannot see: only the pay run not yet due is owed.
+  const settled = trackSuper({ runs, today: '2026-12-08', owedCents: 51000 });
+  assert.deepEqual(settled.runs.map((r) => r.status), ['paid-in-xero', 'paid-in-xero', 'urgent']);
+  assert.equal(settled.owingCents, 51000);
+  assert.deepEqual(settled.alerts.map((a) => a.code), ['super-urgent']);
+  // The balance is bigger than that by one pay run: the newest unseen one is still owed in Xero's books.
+  const owing = trackSuper({ runs, today: '2026-12-08', owedCents: 103000 });
+  assert.deepEqual(owing.runs.map((r) => r.status), ['paid-in-xero', 'unseen', 'urgent']);
+  assert.deepEqual(owing.alerts.map((a) => [a.code, a.level, a.cents]), [['super-urgent', 'crit', 51000], ['super-owing-in-xero', 'warn', 52000]]);
+  assert.match(owing.alerts[1].message, /\$520\.00 owed beyond/);
   const picked = superPaymentsFromXero([{ Type: 'SPEND', Status: 'AUTHORISED', Date: '/Date(1795392000000+0000)/', Reference: 'SUPER', LineItems: [{ AccountCode: '826', LineAmount: 500 }, { AccountCode: '400', LineAmount: 9 }] }, { Type: 'RECEIVE', LineItems: [{ AccountCode: '826', LineAmount: 1 }] }], ['826'], { toCents: figureCents, toDay: xeroDay });
   assert.deepEqual(picked, [{ date: '2026-11-23', cents: 50000, ref: 'SUPER' }]);
 });
@@ -213,7 +228,7 @@ test('leave: owed in hours and at the ordinary rate, with casuals, negatives and
 });
 
 // A stand-in for Xero that answers the payroll reads and remembers every request.
-function fakeXero({ slips = xeroSlips(), status = 'DRAFT', demo = true, superPaid = [] } = {}) {
+function fakeXero({ slips = xeroSlips(), status = 'DRAFT', demo = true, superPaid = [], superOwed = null } = {}) {
   const world = { status, slips, calls: [], posts: 0 };
   const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   const fetcher = async (url, init = {}) => {
@@ -228,7 +243,8 @@ function fakeXero({ slips = xeroSlips(), status = 'DRAFT', demo = true, superPai
     }
     const slip = /\/Payslip\/(.+)$/.exec(u.pathname);
     if (slip) return json({ Payslip: world.slips.find((s) => s.PayslipID === slip[1]) });
-    if (u.pathname.endsWith('/Settings')) return json({ Settings: { Accounts: [{ Type: 'SUPERANNUATIONLIABILITY', Code: '826' }, { Type: 'WAGESEXPENSE', Code: '477' }] } });
+    if (u.pathname.endsWith('/Settings')) return json({ Settings: { Accounts: [{ Type: 'SUPERANNUATIONLIABILITY', Code: '826', AccountID: 'acc-826' }, { Type: 'WAGESEXPENSE', Code: '477' }] } });
+    if (u.pathname.endsWith('/Reports/TrialBalance') && superOwed !== null) return json({ Reports: [{ Rows: [{ RowType: 'Section', Title: 'Liabilities', Rows: [{ RowType: 'Row', Cells: [{ Value: 'Superannuation Payable (826)', Attributes: [{ Id: 'account', Value: 'acc-826' }] }, { Value: '' }, { Value: '' }, { Value: '' }, { Value: String(superOwed) }] }] }] }] });
     if (u.pathname.endsWith('/BankTransactions')) return json({ BankTransactions: superPaid.map(([date, amount]) => ({ Type: 'SPEND', Status: 'AUTHORISED', Date: `${date}T00:00:00`, LineItems: [{ AccountCode: '826', LineAmount: amount }] })) });
     if (u.pathname.endsWith('/Employees')) return json({ Employees: [{ EmployeeID: emp(3), Status: 'ACTIVE' }] });
     if (u.pathname.endsWith(`/Employees/${emp(3)}`)) return json({ Employees: [{ EmployeeID: emp(3), FirstName: 'Cy', LastName: 'Pretend', Status: 'ACTIVE', OrdinaryEarningsRateID: SALARY, TaxDeclaration: { EmploymentBasis: 'PARTTIME' }, PayTemplate: { EarningsLines: [{ EarningsRateID: SALARY, CalculationType: 'ANNUALSALARY', AnnualSalary: 62400, NumberOfUnitsPerWeek: 20 }] }, LeaveBalances: [{ LeaveName: 'Annual Leave', NumberOfUnits: 10, TypeOfUnits: 'Hours' }] }] });
@@ -325,8 +341,15 @@ test('payroll job: a pay run posted by a person in Xero is picked up for super, 
   await j.payroll.runOnce();
   const snap = payrollSnapshot(await j.store.load(), { today: '2026-12-11' });
   assert.equal(snap.stores.grove.last.postedBy, 'xero');
-  assert.equal(snap.stores.grove.super.nextDue.status, 'late');
-  assert.ok(snap.holds.some((h) => h.who === 'Super' && h.kind === 'Late' && h.level === 'crit'));
+  assert.equal(snap.stores.grove.super.nextDue.status, 'unseen');
+  assert.ok(snap.holds.some((h) => h.who === 'Super' && h.kind === 'Books cannot see the super payments' && h.level === 'warn'));
+  assert.ok(!snap.holds.some((h) => h.kind === 'Late'));
+  // With the super payable balance read from Xero's trial balance at nil, the pay run counts as paid.
+  const nil = job({ xeroOptions: { status: 'POSTED', superOwed: 0 }, env: { BOOKS_TODAY: '2026-12-11' } });
+  await nil.payroll.runOnce();
+  const settled = payrollSnapshot(await nil.store.load(), { today: '2026-12-11' });
+  assert.equal(settled.stores.grove.super.owingCents, 0);
+  assert.ok(!settled.holds.some((h) => h.who === 'Super'));
   assert.deepEqual(snap.byHand.map((b) => b.step), ['super']);
   const paid = job({ xeroOptions: { status: 'POSTED', superPaid: [['2026-12-02', 207.68]] }, env: { BOOKS_TODAY: '2026-12-03' } });
   await paid.payroll.runOnce();
