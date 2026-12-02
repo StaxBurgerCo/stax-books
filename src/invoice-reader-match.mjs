@@ -4,6 +4,7 @@
 // address Stax already holds, the agreed prices from the catalogue, the bank details from the confirmed payee list.
 
 import { TO_OWNER } from './invoice-checks.mjs';
+import { isBillingService } from './invoice-reader-register.mjs';
 
 const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const words = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -42,7 +43,9 @@ export function matchSupplier(reading, sender, suppliers) {
   const senderKnown = byAddress.some((s) => s.id === supplier.id) || byDomain.some((s) => s.id === supplier.id);
   const senderIsOther = [...byAddress, ...byDomain].find((s) => s.id !== supplier.id);
   if (senderIsOther) flags.push(flag('sender-mismatch', `The invoice is from ${supplier.name} but it was emailed from an address Stax holds for ${senderIsOther.name}.`));
-  else if (!senderKnown) flags.push(flag('new-sender', `${supplier.name}'s invoice came from ${from || 'an unknown address'}, which is not an address Stax holds for them.`));
+  // Matched by the ABN printed on the document and sent through a billing service (Xero, MYOB, Fresho, Ordermentum):
+  // the address says nothing about who it is from, so it is not a worry. Payment only ever uses the confirmed payee list.
+  else if (!senderKnown && !(how === 'abn' && isBillingService(from))) flags.push(flag('new-sender', `${supplier.name}'s invoice came from ${from || 'an unknown address'}, which is not an address Stax holds for them.`));
   if (reading.supplierAbn && supplier.abn && norm(supplier.abn) !== reading.supplierAbn) {
     flags.push(flag('abn-mismatch', `The ABN on this invoice is not the ABN Stax holds for ${supplier.name}.`));
   }
