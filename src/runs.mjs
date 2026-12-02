@@ -15,6 +15,7 @@ import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { createXero } from './xero.mjs';
 import { salesDeposits } from './till-to-bank.mjs';
 import { dailyCosts } from './week-costs.mjs';
+import { supplierHistory } from './xero-history.mjs';
 import { xeroBillFor, contactFor, alreadyInXero } from './bill-entry.mjs';
 import { approvalKey } from './approvals.mjs';
 
@@ -159,6 +160,8 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
           const money = await client.moneyInAndOut({ from }), accounts = await client.accounts();
           const rows = salesDeposits(money, accounts);
           saved[store] = { at, from, deposits: rows };
+          // What Xero already holds about each supplier and bill (a year of history, every bill number), so Books can settle its own questions.
+          try { saved[store].history = supplierHistory({ bills: await client.bills({ modifiedSince: new Date(now() - 400 * 86400000).toISOString() }), contacts: await client.contacts(), today: env.BOOKS_TODAY ?? adelaideToday(now()) }); } catch (error) { failed.push(`${store} history: ${String(error?.message ?? error).slice(0, 160)}`); }
           // The same read gives what each day cost (bills and bank spending, before GST), for the weekly result. A fault here keeps the deposits.
           try { saved[store].costs = dailyCosts({ invoices: await client.invoices({ from }), creditNotes: await client.creditNotes({ from }), moneyInAndOut: money, accounts }); } catch (error) { failed.push(`${store} costs: ${String(error?.message ?? error).slice(0, 160)}`); }
           counts[store] = rows.length;

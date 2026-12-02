@@ -30,7 +30,7 @@ export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, to
     const difference = clean ? cash.countedCents - cash.tillCents : null;
     if (difference !== null) running += difference;
     nights.push({ date: n.date, closed: true, tillCents: cash.tillCents, countedCents: cash.countedCents, differenceCents: difference, runningCents: difference !== null ? running : null,
-      note: cash.countedCents === null ? 'Cash was not counted at close.' : floatUnknown ? 'No float was entered at close, so the count cannot be compared.' : takenOut ? 'Money was taken out of the till at close, so the count cannot be compared.' : '' });
+      note: cash.countedCents === null ? 'Cash was not counted at close.' : floatUnknown ? `No float was entered at close. The count is ${cash.countedCents >= cash.tillCents ? 'more' : 'less'} than the till by $${(Math.abs(cash.countedCents - cash.tillCents) / 100).toFixed(2)}, float included.` : takenOut ? 'Money was taken out of the till at close, so the count cannot be compared.' : '' });
   }
   const closed = nights.filter((n) => n.closed);
   const first = closed[0]?.date ?? null, last = closed.at(-1)?.date ?? null;

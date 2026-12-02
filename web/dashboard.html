@@ -88,6 +88,11 @@
   .need .more p { margin: 0 0 10px; }
   .need .more a { text-decoration: none; }
   .group { grid-column: span 12; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; color: hsl(var(--muted-foreground)); margin: 4px 2px -4px; }
+  .menu { display: flex; gap: 6px; overflow-x: auto; margin: 0 0 14px; padding-bottom: 2px; scrollbar-width: none; }
+  .menu::-webkit-scrollbar { display: none; }
+  .menu a { flex: none; min-height: 40px; display: inline-flex; align-items: center; padding: 0 14px; border-radius: 999px; border: 1px solid hsl(var(--border)); color: hsl(var(--muted-foreground)); font-size: 14px; font-weight: 500; text-decoration: none; }
+  .menu a:hover { color: hsl(var(--foreground)); }
+  .menu a[aria-current] { background: hsl(var(--foreground)); color: hsl(var(--background)); border-color: transparent; font-weight: 600; }
   footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin-top: 20px; color: hsl(var(--muted-foreground)); font-size: 13px; }
   footer a, footer button { all: unset; cursor: pointer; min-height: 44px; display: inline-flex; align-items: center; color: hsl(var(--muted-foreground)); }
   footer a:hover, footer button:hover { color: hsl(var(--foreground)); }
@@ -131,18 +136,9 @@
     <button class="btn small" id="pause"></button>
     <div class="seg" id="stores" role="group" aria-label="Store"></div>
   </header>
+  <nav class="menu" aria-label="Books pages"><a href="./" aria-current="page">Overview</a><a href="cash">Cash</a><a href="due">Money out</a><a href="payments">Payments</a><a href="bas">BAS</a><a href="costs">Costs</a><a href="targets">Targets</a><a href="invoices">Invoices</a><a href="prices">Prices</a><a href="payees">Payees</a><a href="connections">Set-up</a></nav>
   <div class="grid" id="grid"></div>
-  <footer>
-    <a href="targets">Targets</a>
-    <a href="costs">What each cost is</a>
-    <a href="prices">Prices</a>
-    <a href="payments">Payments</a>
-    <a href="invoices">Invoices read</a>
-    <a href="payees">Payees</a>
-    <a href="connections">Connections</a>
-    <span class="spacer"></span>
-    <form method="post" action="logout" id="signout" hidden style="margin:0"><button type="submit">Sign out</button></form>
-  </footer>
+  <footer><span class="spacer"></span><form method="post" action="logout" id="signout" hidden style="margin:0"><button type="submit">Sign out</button></form></footer>
 </main>
 
 <script>
@@ -213,9 +209,28 @@ function render() {
   const now = !weeks.length || weeks[weeks.length - 1].final ? null : weeks[weeks.length - 1];
   const holds = snap.holds.filter((h) => store === 'both' || h.store === store);
   const heldTotal = holds.reduce((t, h) => t + h.cents, 0);
+  // Needs you, kept short: one line per supplier or topic, however many invoices, nights or stores it covers. The detail opens underneath.
+  const needGroups = (() => {
+    const by = new Map();
+    for (const h of holds) {
+      const who = String(h.who).replace(/\s·\s.*$/, '').replace(/^Till count,.*$/, 'Till count').replace(/^Pay run.*$/, 'Pay run');
+      const g = by.get(who) ?? { key: who, who, items: [], cents: 0 };
+      g.items.push(h); g.cents += h.cents ?? 0;
+      by.set(who, g);
+    }
+    return [...by.values()].map((g) => {
+      const kindOf = (h) => String(h.kind).replace(/^.{0,60}?\binvoice\s+\S+(?:\s\/\s\S+)?:\s*/, '');
+      const kinds = [...new Set(g.items.map(kindOf))], stores = [...new Set(g.items.map((h) => h.store))];
+      const n = g.items.reduce((t, h) => t + (h.count ?? 1), 0);
+      const thing = g.items[0].area === 'invoices' ? 'invoice' : g.items[0].area === 'close' ? 'store' : 'item';
+      return { ...g, stores, area: g.items[0].area, level: g.items.some((h) => h.level === 'crit') ? 'crit' : 'warn',
+        sub: g.items.length === 1 ? kindOf(g.items[0]) : kinds.length === 1 ? `${n} ${thing}${n === 1 ? '' : 's'} · ${kinds[0]}` : `${n} ${thing}${n === 1 ? '' : 's'} to look at` };
+    }).sort((a, b) => (a.level === 'crit' ? 0 : 1) - (b.level === 'crit' ? 0 : 1) || b.cents - a.cents);
+  })();
   const sum = (path) => ks.reduce((t, k) => t + path(snap.stores[k]), 0);
   const closeNights = ks.flatMap((k) => (snap.stores[k].nightly?.nights ?? []).map((n) => ({ ...n, store: k })));
-  const closeBad = closeNights.filter((n) => ['variance', 'not-closed', 'check'].includes(n.status));
+  const floatOnly = (n) => n.status === 'check' && (n.flags ?? []).length > 0 && n.flags.every((f) => /^Cash float unknown|^Closed after midnight/.test(f));
+  const closeBad = closeNights.filter((n) => ['variance', 'not-closed', 'check'].includes(n.status) && !floatOnly(n));
   const closeOk = closeNights.filter((n) => n.status === 'ok').length;
   const hasTill = ks.every((k) => snap.stores[k].takings);
   const tillOut = sum((s) => s.takings?.outCents ?? 0);
@@ -280,8 +295,8 @@ function render() {
   $('grid').innerHTML = `
     <section class="card ${holds.some((h) => h.level === 'crit') ? 'urgent' : holds.length ? 'attention' : ''}">
       <div class="label"><span>Needs you</span><span>${holds.length && heldTotal ? money(heldTotal, { whole: true }) + ' waiting' : ''}</span></div>
-      ${holds.length ? `<div class="rows" style="margin-top:8px">${holds.map((h, i) => `<details class="need" data-need="${esc(h.store + '|' + h.who + '|' + h.kind)}" ${openNeeds.has(h.store + '|' + h.who + '|' + h.kind) ? 'open' : ''}><summary>${tag(h.store)}<div class="main"><b>${esc(h.who)}</b><span class="${h.level}">${esc(h.kind)}</span></div>${h.cents ? `<span class="fig">${money(h.cents, { whole: true })}</span>` : ''}<span class="chev">›</span></summary>
-        <div class="more"><p>${esc(snap.stores[h.store]?.name)}${h.ref && h.area !== 'close' ? ` · invoice ${esc(h.ref)}` : ''}${h.detail ? `. ${esc(h.detail)}` : ''}</p>${h.approveKey && snap.signedIn ? `<button class="btn small primary" data-decide="approved" data-key="${esc(h.approveKey)}">Approve this bill</button> <button class="btn small" data-decide="set-aside" data-key="${esc(h.approveKey)}">Set aside</button> ` : ''}${h.area === 'payees' ? `<a class="btn small primary" href="payees">Open Payees</a>` : AREA[h.area] ? `<button class="btn small" data-go="${AREA[h.area][1]}">See ${AREA[h.area][0]}</button>` : ''}</div></details>`).join('')}</div>`
+      ${holds.length ? `<div class="rows" style="margin-top:8px">${needGroups.map((g) => `<details class="need" data-need="${esc(g.key)}" ${openNeeds.has(g.key) ? 'open' : ''}><summary>${g.stores.length === 1 ? tag(g.stores[0]) : ''}<div class="main"><b>${esc(g.who)}</b><span class="${g.level}">${esc(g.sub)}</span></div>${g.cents ? `<span class="fig">${money(g.cents, { whole: true })}</span>` : ''}<span class="chev">›</span></summary>
+        <div class="more">${g.items.map((h) => `<p>${g.items.length > 1 || g.stores.length > 1 ? `<b>${esc(snap.stores[h.store]?.name)}${h.ref && h.area !== 'close' ? ` · ${esc(h.ref)}` : ''}${h.cents ? ` · ${plain(h.cents)}` : ''}</b><br>` : `${esc(snap.stores[h.store]?.name)}${h.ref && h.area !== 'close' ? ` · invoice ${esc(h.ref)}` : ''}. `}${esc(h.detail || h.kind)}</p>${h.approveKey && snap.signedIn ? `<p><button class="btn small primary" data-decide="approved" data-key="${esc(h.approveKey)}">Approve this bill</button> <button class="btn small" data-decide="set-aside" data-key="${esc(h.approveKey)}">Set aside</button></p>` : ''}`).join('')}${g.area === 'payees' ? `<a class="btn small primary" href="payees">Open Payees</a>` : g.area === 'close' ? `<a class="btn small" href="cash">Open Cash</a>` : AREA[g.area] ? `<button class="btn small" data-go="${AREA[g.area][1]}">See ${AREA[g.area][0]}</button>` : ''}</div></details>`).join('')}</div>`
       : `<div class="strong good">Nothing</div><div class="context">Everything is running on its own.</div>`}
     </section>
 

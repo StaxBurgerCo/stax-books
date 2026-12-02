@@ -8,6 +8,7 @@ import { nightlyReport, datesBetween } from './nightly-close.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { approvalKey } from './approvals.mjs';
 import { tillToBank } from './till-to-bank.mjs';
+import { settleFromHistory } from './xero-history.mjs';
 
 const NAMES = { prospect: 'Prospect', grove: 'Golden Grove' };
 const day = (v) => String(v ?? '').slice(0, 10);
@@ -108,6 +109,8 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   // Till counts: one line per store for each kind of fault, however many nights it covers, with the nights named inside.
   const closeBy = new Map();
   for (const h of holds.splice(0).filter((x) => x.area === 'close' || (holds.push(x), false))) {
+    // A float not entered at close is a fact for the Cash page (the count cannot be compared), not something to ask the owner each night.
+    if (/^Cash float unknown/.test(h.kind)) continue;
     const k = `${h.store}|${/short|over/.test(h.kind) ? 'variance' : h.kind}`;
     closeBy.set(k, [...(closeBy.get(k) ?? []), h]);
   }
@@ -136,10 +139,15 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     const key = approvalKey({ store, who, number: r.invoice?.number });
     const decided = r.kind === 'invoice' && r.invoice?.number && !aboutBank ? approvals[key]?.decision ?? null : null;
     if (decided) { forOwner = false; decidedList.push({ store, who, ref: r.invoice.number, cents, decision: decided, key }); }
-    const ready = decided === 'approved' ? true : decided === 'set-aside' ? false : d ? d.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') : r.bill?.status === 'ready';
+    // Books answers its own question where the store's Xero file already does: the bill is in Xero, or it is an ordinary
+    // bill from a supplier with a year of history. Never for anything about bank details.
+    const settled = forOwner && !aboutBank ? settleFromHistory(r, deposits[store]?.history ?? null) : null;
+    const answered = settled && (settled.state === 'in-xero' || settled.state === 'regular');
+    if (answered) forOwner = false;
+    const ready = decided === 'approved' ? true : decided === 'set-aside' ? false : answered ? true : d ? d.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') : r.bill?.status === 'ready';
     if ((r.kind === 'invoice' || r.kind === 'credit-note') && decided !== 'set-aside') stores[store].invoices[ready ? 'queued' : 'held'] += 1;
     if (forOwner) {
-      const why = String(d?.why ?? r.summary ?? r.bill?.heldFor?.[0] ?? '').replace(/\s+/g, ' ').trim();
+      const why = String(settled?.why ?? d?.why ?? r.summary ?? r.bill?.heldFor?.[0] ?? '').replace(/\s+/g, ' ').trim();
       holds.push({ store, who, kind: short(why) || (r.kind === 'unreadable' ? 'Could not read the invoice' : r.kind === 'statement' ? 'Statement to check' : 'Held'), level: d?.urgent ? 'crit' : 'warn', cents,
         detail: why.slice(0, 400), ref: r.invoice?.number ?? null, area: 'invoices',
         ...(r.kind === 'invoice' && r.invoice?.number && !aboutBank ? { approveKey: key } : {}) });
@@ -153,7 +161,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
         likelyPermanent: again > 0, lastCents: Number.isFinite(qty) ? Math.round((c.toCents - c.fromCents) * qty) : 0 });
     }
     if (activity.length < 12) activity.push({ store, at: day(r.at), what: `${who}${r.invoice?.number ? ` invoice ${r.invoice.number}` : r.kind === 'statement' ? ' statement' : ''}${d?.why ? `: ${String(d.why).slice(0, 160)}` : ''}`,
-      result: decided === 'approved' ? 'Approved by you' : decided === 'set-aside' ? 'Set aside by you' : d ? ACTION[d.action] ?? d.action : ready ? 'Ready' : 'Held' });
+      result: decided === 'approved' ? 'Approved by you' : decided === 'set-aside' ? 'Set aside by you' : answered ? settled.why : d ? ACTION[d.action] ?? d.action : ready ? 'Ready' : 'Held' });
   }
 
   const pay = payroll ? payrollSnapshot(payroll, { today }) : null;

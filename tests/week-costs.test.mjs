@@ -32,7 +32,7 @@ test('live snapshot: till count faults are one line per store and kind, with the
     payments: [{ name: 'Cash', sales: { recordedCents: 50000, countedCents: counted }, moneyInCents: float, moneyOutCents: null }] }] });
   const feeds = [night('2026-11-25', 80000, null), night('2026-11-26', 80000, null), night('2026-11-27', 80000, null), night('2026-11-28', 78000, 30000), night('2026-11-29', 79000, 30000), night('2026-11-30', 80000, 30000), night('2026-12-01', 80000, 30000)];
   const holds = buildLiveSnapshot({ today: '2026-12-02', closes: { prospect: feeds } }).holds.filter((h) => h.area === 'close');
-  assert.deepEqual(holds.map((h) => [h.who, h.kind]).sort(), [['Till count · 2 nights', 'Cash did not match the till at close'], ['Till count · 3 nights', 'Cash float unknown: no "money in" was entered at close']]);
-  assert.match(holds.find((h) => /float/.test(h.kind)).detail, /Wed, 25 Nov, Thu, 26 Nov, Fri, 27 Nov/);
+  // Nights with no float entered are a Cash page fact, never a question for the owner.
+  assert.deepEqual(holds.map((h) => [h.who, h.kind]), [['Till count · 2 nights', 'Cash did not match the till at close']]);
   assert.match(holds.find((h) => /match/.test(h.kind)).detail, /Sat, 28 Nov: \$20\.00 short at close\. Sun, 29 Nov: \$10\.00 short at close/);
 });
