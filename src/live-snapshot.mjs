@@ -7,6 +7,7 @@ import { nightlySnapshot } from './snapshot.mjs';
 import { nightlyReport, datesBetween } from './nightly-close.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { approvalKey } from './approvals.mjs';
+import { tillToBank } from './till-to-bank.mjs';
 
 const NAMES = { prospect: 'Prospect', grove: 'Golden Grove' };
 const day = (v) => String(v ?? '').slice(0, 10);
@@ -90,11 +91,13 @@ function merged(holds) {
  * @param {object} o.approvals         the owner's decisions on held invoices, from openApprovals().all()
  * @param {object} o.settings          { mode, paused }
  */
-export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, approvals = {}, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 500 } }) {
+export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, deposits = {}, approvals = {}, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 500 } }) {
   const holds = [], stores = {}, activity = [], prices = [], decidedList = [];
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
-    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance }), takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 } };
+    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance }), takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
+      // Card takings against the sales deposits Xero holds: only when both have been read.
+      cardBank: deposits[key]?.deposits && (closes[key] ?? []).length ? { ...tillToBank({ feeds: closes[key], deposits: deposits[key].deposits, today }), readAt: deposits[key].at } : null };
   }
 
   // One line per invoice: the newest result for a supplier and number wins (an invoice can be read again).
@@ -158,6 +161,6 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     holds: merged(holds).sort((a, b) => (a.level === 'crit' ? 0 : 1) - (b.level === 'crit' ? 0 : 1)),
     stores, decided: decidedList, both: { weeks: [] }, prices: prices.sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent)).slice(0, 40), unpriced: [], activity, payroll: pay,
     // What the dashboard cannot show yet, in plain words, so an empty space is never read as "nothing".
-    notYet: ['Weekly profit and food cost: shown once a week\'s bills are all entered in Xero and matched.', 'Till to bank: shown once the bank lines are read.', 'This week\'s payment run: shown once bills are being entered.'],
+    notYet: ['Weekly profit and food cost: shown once a week\'s bills are all entered in Xero and matched.', ...(Object.values(stores).some((s) => s.cardBank) ? ['Cash, Loke and delivery app money is banked in batches, so those are listed, not matched night by night.'] : ['Till to bank: shown once the bank lines are read.']), 'This week\'s payment run: shown once bills are being entered.'],
   };
 }

@@ -172,3 +172,25 @@ test('pay weeks: till sales and the posted pay run for the same days, final only
   assert.equal(snap.stores.prospect.payWeeks.length, 2);
   assert.deepEqual(snap.stores.grove.payWeeks, []);
 });
+
+test('runs: the sales deposits read is look-only, keeps no account details and feeds the dashboard data', async () => {
+  const calls = [];
+  const fetcher = async (url, init = {}) => {
+    calls.push(`${init.method ?? 'GET'} ${new URL(url).pathname}`);
+    const first = ['1', null].includes(new URL(url).searchParams.get('page'));
+    if (String(url).includes('/Accounts')) return Response.json({ Accounts: [{ Code: '211', Name: 'Sales - Tyro', BankAccountNumber: '012345 99887766' }] });
+    if (String(url).includes('/BankTransactions')) return Response.json({ BankTransactions: first ? [{ BankTransactionID: 'b-1', Type: 'RECEIVE', Status: 'AUTHORISED', DateString: '2026-11-30T00:00:00', LineAmountTypes: 'Inclusive', IsReconciled: true,
+      BankAccount: { Code: '090', Name: 'Made Up Operating', BankAccountNumber: '012345 99887766' }, LineItems: [{ AccountCode: '211', LineAmount: 3553, TaxAmount: 323 }] }] : [] });
+    return Response.json({});
+  };
+  const xero = { status: () => ({ readOnly: true }), linkFor: (store) => { if (store !== 'prospect') throw new Error('not connected'); return { store, tenantId: 't-1', expected: { legalName: 'Made Up Pty Ltd', abn: '11111111111' }, getAccessToken: async () => 'token' }; } };
+  const runs = createRuns({ env: { BOOKS_DATA_DIR: dir(), BOOKS_TODAY: '2026-12-02' }, xero, audit, settings, fetcher });
+  const out = await runs.deposits.runOnce();
+  assert.deepEqual(out.counts, { prospect: 1 });
+  assert.match(out.failed[0], /^grove: not connected/);
+  assert.ok(calls.length > 0 && calls.every((c) => c.startsWith('GET ')));
+  const data = await runs.liveData();
+  assert.deepEqual(data.deposits.prospect.deposits, [{ id: 'b-1#0', date: '2026-11-30', tender: 'eftpos', amountCents: 355300, reconciled: true }]);
+  assert.doesNotMatch(JSON.stringify(data.deposits), /99887766/);
+  assert.equal(runs.status().find((s) => s.name === 'Sales money in the bank').state, 'failed');
+});

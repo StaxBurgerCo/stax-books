@@ -13,6 +13,7 @@ import { addDays, pullCloses } from './nightly-close.mjs';
 import { payrollJobFromEnv } from './payroll-run.mjs';
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { createXero } from './xero.mjs';
+import { salesDeposits } from './till-to-bank.mjs';
 import { xeroBillFor, contactFor, alreadyInXero } from './bill-entry.mjs';
 import { approvalKey } from './approvals.mjs';
 
@@ -140,12 +141,47 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
     },
   };
 
+  // Sales money in the bank: the deposits each store's Xero records against its sales accounts, read look-only
+  // every three hours and kept as day, way of paying and amount (no account details), for the till to bank check.
+  const depositsFile = `${dataDir}/sales-deposits.json`;
+  const depositsLast = { at: null, error: null, counts: null };
+  const deposits = {
+    async runOnce() {
+      if (!xero) return { skipped: 'Xero is not set up' };
+      let saved = {};
+      try { saved = JSON.parse(await readFile(depositsFile, 'utf8')); } catch { /* first read */ }
+      const at = new Date(now()).toISOString(), counts = {}, failed = [];
+      for (const store of SITES) {
+        try {
+          const client = createXero({ ...xero.linkFor(store), settings, audit, readOnly: true, fetcher });
+          const from = new Date(now() - 75 * 86400000).toISOString().slice(0, 10);
+          const rows = salesDeposits(await client.moneyInAndOut({ from }), await client.accounts());
+          saved[store] = { at, from, deposits: rows };
+          counts[store] = rows.length;
+        } catch (error) { failed.push(`${store}: ${String(error?.message ?? error).slice(0, 160)}`); }
+      }
+      await mkdir(dataDir, { recursive: true });
+      await writeFile(`${depositsFile}.tmp`, JSON.stringify(saved));
+      await rename(`${depositsFile}.tmp`, depositsFile);
+      depositsLast.at = at; depositsLast.counts = counts; depositsLast.error = failed.join(' ') || null;
+      return { at, counts, failed };
+    },
+    async all() { try { return JSON.parse(await readFile(depositsFile, 'utf8')); } catch { return {}; } },
+    status() {
+      const c = depositsLast.counts;
+      const line = !xero ? ['waiting', 'Xero needs to be connected.'] : !depositsLast.at ? ['running', 'First read has not finished yet.']
+        : depositsLast.error ? ['failed', `Could not read the bank lines: ${depositsLast.error}`]
+        : ['running', `Last read: ${SITES.map((k) => `${c[k] ?? 0} sales deposits for ${k === 'grove' ? 'Golden Grove' : 'Prospect'}`).join(', ')}.`];
+      return { name: 'Sales money in the bank', every: 'Every 3 hours', state: line[0], detail: line[1], at: depositsLast.at };
+    },
+  };
+
   // Payroll: checks the draft pay run against Workforce, tracks super and leave. Posting stays off unless
   // BOOKS_PAYRUN_POST says otherwise, and even then goes through the write guard. See docs/payroll.md.
   const payroll = payrollJobFromEnv({ env, xeroLink: xero, audit, settings, fetcher, now });
 
   return {
-    invoices, closes, payroll, bills,
+    invoices, closes, payroll, bills, deposits,
     /** What Books has really read, for the dashboard (src/live-snapshot.mjs). No bank details are in any of it. */
     async liveData() {
       const today = env.BOOKS_TODAY ?? adelaideToday(now());
@@ -153,7 +189,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       for (const site of SITES) closesBy[site] = closeStore ? (await closeStore.all(site)).map((c) => c.feed) : [];
       let pay = null;
       try { pay = JSON.parse(await readFile(`${dataDir}/payroll.json`, 'utf8')); } catch { /* no pay run checked yet */ }
-      return { today, closes: closesBy, invoiceResults: invoiceStore?.list(300) ?? [], payroll: pay };
+      return { today, closes: closesBy, invoiceResults: invoiceStore?.list(300) ?? [], payroll: pay, deposits: await deposits.all() };
     },
     /** After the confirmed payee list changes: invoices held only for that are read again on the next run. Returns how many. */
     payeesChanged: () => invoiceStore?.forgetWaitingOnPayees?.() ?? 0,
@@ -176,6 +212,13 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         const timer = setInterval(run, 30 * 60000);
         timer.unref?.();
         setTimeout(run, 90000).unref?.();
+        stops.push(() => clearInterval(timer));
+      }
+      if (xero) {
+        const run = () => { deposits.runOnce().catch((error) => { depositsLast.error = String(error?.message ?? error); }); };
+        const timer = setInterval(run, 3 * 3600000);
+        timer.unref?.();
+        setTimeout(run, 150000).unref?.();
         stops.push(() => clearInterval(timer));
       }
       const stopPayroll = payroll.start({ everyMinutes: 30 });
@@ -203,6 +246,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         { name: 'Supplier invoices', every: 'Every 15 minutes', state: invoiceLine[0], detail: invoiceLine[1], at: run?.at ?? null },
         { name: 'Nightly till closes', every: 'Every 3 hours', state: closeLine[0], detail: closeLine[1], at: last.closes?.at ?? null },
         payroll.status(),
+        deposits.status(),
         bills.status(),
       ];
     },
