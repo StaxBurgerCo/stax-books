@@ -171,3 +171,35 @@ test('server: the Payments page lists what would be paid from Xero bills, look-o
     assert.equal(calls.length, before, 'kept for ten minutes');
   } finally { server.close(); }
 });
+
+test('server: a slow Xero never holds a page: it answers at once, reads behind, then shows the figures', async () => {
+  const { createBooksServer } = await import('../src/server.mjs');
+  const { hashPassword } = await import('../src/owner-access.mjs');
+  const PASSWORD = 'a made up owner password';
+  const dataDir = mkdtempSync(join(tmpdir(), 'books-'));
+  const env = { BOOKS_PUBLIC_URL: 'https://books.example.com', BOOKS_OWNER_PASSWORD_HASH: hashPassword(PASSWORD), BOOKS_KEY: KEY, BOOKS_DATA_DIR: dataDir, BOOKS_TODAY: '2026-12-02', BOOKS_PAGE_WAIT_MS: '20' };
+  openPayees({ file: join(dataDir, 'payees.sealed'), key: KEY }).confirm({ ...entry, supplierId: 'foods' });
+  let open, calls = 0;
+  const gate = new Promise((r) => { open = r; });
+  const fetcher = async (url) => { calls += 1; await gate; return Response.json(String(url).includes('/Contacts') ? { Contacts: [] } : String(url).includes('/History') ? { HistoryRecords: [] } : { Invoices: [] }); };
+  const xero = { status: () => ({ configured: true, readOnly: true, stores: [] }), linkFor: (store) => { if (store !== 'prospect') throw new Error('not connected'); return { store, tenantId: 't-1', expected: { legalName: 'Made Up Pty Ltd', abn: '11111111111' }, getAccessToken: async () => 'token' }; } };
+  const server = createBooksServer({ env, fetcher, runs: { status: () => [], invoiceResults: () => [] }, connections: { xero, mail: null } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const signIn = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password: PASSWORD }) });
+    const cookie = signIn.headers.get('set-cookie').split(';')[0];
+    for (const path of ['payments?fresh=1', 'due', 'payments']) {
+      const waiting = await fetch(`${base}/${path}`, { headers: { cookie } });
+      assert.equal(waiting.status, 200);
+      assert.equal(waiting.headers.get('refresh'), `8; url=${path.split('?')[0]}`, 'the page comes back by itself, without asking for another fresh read');
+      assert.match(await waiting.text(), /Reading this from Xero now/);
+    }
+    assert.equal(calls, 1, 'one read at a time per store, however often the page is opened');
+    open();
+    await new Promise((r) => setTimeout(r, 60));
+    const done = await fetch(`${base}/payments`, { headers: { cookie } });
+    assert.equal(done.headers.get('refresh'), null);
+    assert.match(await done.text(), /Nothing to pay this week/);
+  } finally { open(); server.close(); }
+});

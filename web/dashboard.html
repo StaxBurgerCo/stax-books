@@ -110,6 +110,25 @@
   .fold[open] .chev { transform: rotate(90deg); }
   .fold > .rows { margin: 0 20px 16px; padding-top: 4px; }
   .fold .score { margin-top: 12px; }
+  .brand, .on-desk { display: none; }
+  .col-main, .col-side { display: contents; }
+  .foot-note { grid-column: span 12; margin: 0; padding: 0 4px; }
+  @media (min-width: 1100px) {
+    main { max-width: 1400px; margin: 0 0 0 232px; padding: 24px 40px 56px; }
+    .on-phone { display: none; } .on-desk { display: inline; }
+    h1 { font-size: 26px; }
+    .menu { position: fixed; inset: 0 auto 0 0; width: 232px; flex-direction: column; gap: 2px; margin: 0; padding: 22px 14px; overflow-y: auto; border-right: 1px solid var(--hair); background: hsl(var(--card) / .55); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
+    .menu .brand { display: block; font-size: 18px; font-weight: 700; padding: 2px 12px 18px; }
+    .menu a { border: 0; border-radius: 8px; min-height: 38px; padding: 0 12px; }
+    .menu a:hover { background: hsl(var(--muted) / .5); }
+    .menu a[aria-current] { background: hsl(var(--muted)); color: hsl(var(--foreground)); box-shadow: inset 3px 0 0 hsl(var(--brand)); }
+    .grid { gap: 16px; align-items: start; }
+    .col-main { display: grid; gap: 12px; grid-template-columns: repeat(12, 1fr); grid-column: span 8; align-content: start; min-width: 0; }
+    .col-side { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); grid-column: span 4; align-content: start; min-width: 0; }
+    .col-side > * { grid-column: 1 / -1; }
+    .col-side .fold summary { padding: 8px 20px; } .col-side .fold summary .label { white-space: normal; } .col-side .fold .headline span { white-space: normal; }
+    .col-main.alone { grid-column: span 12; }
+  }
   @media (min-width: 900px) {
     .c8 { grid-column: span 8; } .c7 { grid-column: span 7; } .c6 { grid-column: span 6; } .c5 { grid-column: span 5; } .c4 { grid-column: span 4; }
   }
@@ -129,14 +148,14 @@
 <body>
 <main>
   <header>
-    <h1>Books</h1>
+    <h1><span class="on-phone">Books</span><span class="on-desk">Overview</span></h1>
     <span class="sample" id="sample" hidden>Sample numbers</span>
     <span class="spacer"></span>
     <span id="status" class="context"></span>
     <button class="btn small" id="pause"></button>
     <div class="seg" id="stores" role="group" aria-label="Store"></div>
   </header>
-  <nav class="menu" aria-label="Books pages"><a href="./" aria-current="page">Overview</a><a href="cash">Cash</a><a href="due">Money out</a><a href="payments">Payments</a><a href="bas">BAS</a><a href="costs">Costs</a><a href="targets">Targets</a><a href="invoices">Invoices</a><a href="prices">Prices</a><a href="payees">Payees</a><a href="connections">Set-up</a></nav>
+  <nav class="menu" aria-label="Books pages"><b class="brand">Stax Books</b><a href="./" aria-current="page">Overview</a><a href="cash">Cash</a><a href="due">Money out</a><a href="payments">Payments</a><a href="bas">BAS</a><a href="costs">Costs</a><a href="targets">Targets</a><a href="invoices">Invoices</a><a href="prices">Prices</a><a href="payees">Payees</a><a href="connections">Set-up</a></nav>
   <div class="grid" id="grid"></div>
   <footer><span class="spacer"></span><form method="post" action="logout" id="signout" hidden style="margin:0"><button type="submit">Sign out</button></form></footer>
 </main>
@@ -148,6 +167,8 @@ const COLOUR = { prospect: 'var(--chart-yellow)', grove: 'var(--chart-blue)' };
 let snap = null;
 let store = 'both';
 const opened = new Set(new URLSearchParams(location.search).getAll('open'));
+// On a computer screen the week by week table is open from the start.
+if (matchMedia('(min-width: 1100px)').matches) opened.add('weeks');
 const openNeeds = new Set();
 const $ = (id) => document.getElementById(id);
 
@@ -282,13 +303,13 @@ function render() {
   const cardNights = cardStores.flatMap((k) => snap.stores[k].cardBank.nights.map((n) => ({ ...n, store: k })));
   const cardBad = cardNights.filter((n) => n.status === 'not-found'), cardWait = cardNights.filter((n) => n.status === 'waiting'), cardOk = cardNights.filter((n) => n.status === 'matched').length;
   const TENDER = { loke: 'Loke', cash: 'Cash', uber: 'Uber Eats', doordash: 'DoorDash', menulog: 'Menulog' };
-  const cardBank = !cardStores.length ? '' : fold('cardbank', 'Card takings to bank', cardBad.length ? `<span class="warn">${cardBad.length} night${cardBad.length === 1 ? '' : 's'} not found</span>` : cardNights.length ? `<span class="good">${cardOk} of ${cardNights.length} nights in the bank</span>` : 'No closed nights yet',
+  const cardBank = !cardStores.length ? '' : fold('cardbank', 'Card takings to bank', cardBad.length ? `<span class="warn">${cardBad.length} night${cardBad.length === 1 ? '' : 's'} not found</span>` : cardNights.length ? `<span class="${cardOk === cardNights.length ? 'good' : ''}">${cardOk} of ${cardNights.length} nights in the bank</span>` : 'No closed nights yet',
     cardBad.map((n) => `<div class="row"><div class="main"><b>${day(n.date)}${store === 'both' ? ` · ${esc(snap.stores[n.store].name)}` : ''}</b><span style="white-space:normal">No card deposit of exactly this amount is in Xero for the week after.</span></div><div class="fig warn">${plain(n.cardCents)}</div></div>`).join('')
     + (cardWait.length ? `<div class="row"><div class="main"><b>${cardWait.length} night${cardWait.length === 1 ? '' : 's'} waiting</b><span style="white-space:normal">Xero does not hold the bank lines for ${cardWait.length === 1 ? 'this night' : 'these nights'} yet${cardStores.map((k) => snap.stores[k].cardBank.bankedTo).filter(Boolean).length ? ` (card deposits are in Xero up to ${day(cardStores.map((k) => snap.stores[k].cardBank.bankedTo).filter(Boolean).sort()[0])})` : ''}.</span></div><div class="fig">${plain(cardWait.reduce((t, n) => t + n.cardCents, 0))}</div></div>` : '')
     + cardStores.flatMap((k) => snap.stores[k].cardBank.extra.map((x) => `<div class="row"><div class="main"><b>${day(x.date)}${store === 'both' ? ` · ${esc(snap.stores[k].name)}` : ''}</b><span style="white-space:normal">A card deposit in Xero that matches no night's card total.</span></div><div class="fig warn">${plain(x.amountCents)}</div></div>`)).join('')
     + cardStores.flatMap((k) => snap.stores[k].cardBank.others.map((o) => `<div class="row"><div class="main"><b>${esc(TENDER[o.tender] ?? o.tender)}${store === 'both' ? ` · ${esc(snap.stores[k].name)}` : ''}</b><span style="white-space:normal">Till ${plain(o.tillCents)} · ${o.deposits} deposit${o.deposits === 1 ? '' : 's'} in Xero. Listed only, not matched.</span></div><div class="fig">${plain(o.bankedCents)}</div></div>`)).join('')
     + `<div class="row"><div class="main"><span style="white-space:normal">Last four weeks. A night counts as in the bank only when Xero holds a card deposit of exactly the card total closed in the till, dated within a week after.</span></div></div>`);
-  const notYet = `${liveWeeks}${cardBank}<section class="card"><div class="label"><span>${lastWeek ? 'Profit and food cost' : 'Performance'}</span></div><div class="strong">${lastWeek ? 'Not shown yet' : 'No closed week yet'}</div><div class="context">${snap.live ? (snap.notYet ?? []).map(esc).join('<br>') : 'A week shows here once its takings are matched to the bank, the pay run is posted and stock is counted.'}</div></section>`;
+  const notYet = lastWeek ? `${liveWeeks}${cardBank}<p class="context foot-note">${(snap.notYet ?? []).map(esc).join('<br>')}</p>` : `${liveWeeks}${cardBank}<section class="card"><div class="label"><span>Performance</span></div><div class="strong">No closed week yet</div><div class="context">${snap.live ? (snap.notYet ?? []).map(esc).join('<br>') : 'A week shows here once its takings are matched to the bank, the pay run is posted and stock is counted.'}</div></section>`;
   const up = last && prev ? last.profitCents - prev.profitCents : 0;
   const salesPct = last && prev ? ((last.salesCents - prev.salesCents) / prev.salesCents) * 100 : 0;
 
@@ -331,7 +352,7 @@ function render() {
        ${now.open.map((o) => `<div class="row"><div class="main"><b style="font-weight:500;white-space:normal">${esc(o[0].toUpperCase() + o.slice(1))}</b></div><span class="pill warn">Open</span></div>`).join('')}
        <div class="row"><div class="main"><span style="white-space:normal">No profit figure is shown for a week until every one of these is closed.</span></div></div>`) : ''}
     `}
-    ${closeNights.length ? fold('close', 'Nightly till count', closeBad.length ? `<span class="warn">${closeBad.length} to look at</span>` : `<span class="good">${closeOk} of ${closeNights.length} counted</span>`,
+    ${closeNights.length ? fold('close', 'Nightly till count', closeBad.length ? `<span class="warn">${closeBad.length} to look at</span>` : `<span class="${closeOk === closeNights.length ? 'good' : ''}">${closeOk} of ${closeNights.length} counted</span>`,
       `${ks.filter((k) => snap.stores[k].nightly).map((k) => `<div class="row">${tag(k)}<div class="main"><b style="font-weight:500;white-space:normal">${snap.stores[k].nightly.countedNights} of ${snap.stores[k].nightly.totalNights} nights match the till</b><span>From the close staff do in Lightspeed</span></div><div class="nights">${snap.stores[k].nightly.nights.map((n) => `<i class="${n.status === 'ok' ? 'good' : n.status === 'not-read' ? '' : 'warn'}" title="${day(n.date)}"></i>`).join('')}</div></div>`).join('')}
        <div class="row"><div class="main"><span>Last 7 nights, oldest first. Green matched, orange needs a look, grey not read yet.</span></div></div>
        ${closeBad.map((n) => `<div class="row">${tag(n.store)}<div class="main"><b>${day(n.date)}</b><span style="white-space:normal">${n.status === 'variance' ? n.lines.map((l) => `${TENDER[l.tender] ?? esc(l.tender)}: till ${plain(l.tillCents)}, counted ${plain(l.countedCents)}`).join('. ') : n.status === 'not-closed' ? 'The till was not closed in Lightspeed.' : esc(n.flags[0] ?? 'Needs a look.')}</span></div><div class="fig warn">${n.status === 'variance' ? plain(n.varianceCents) : ''}</div></div>`).join('')}`) : ''}
@@ -370,6 +391,13 @@ function render() {
     ${(snap.decided ?? []).filter((d) => store === 'both' || d.store === store).length ? fold('decided', 'Your decisions', ((n) => `${n} invoice${n === 1 ? '' : 's'}`)((snap.decided ?? []).filter((d) => store === 'both' || d.store === store).length),
       (snap.decided ?? []).filter((d) => store === 'both' || d.store === store).map((d) => `<div class="row">${tag(d.store)}<div class="main"><b>${esc(d.who)} · ${esc(d.ref)}</b><span class="${d.decision === 'approved' ? 'good' : ''}">${d.decision === 'approved' ? 'Approved by you' : 'Set aside by you'} · ${plain(d.cents)}</span></div>${snap.signedIn ? `<button class="btn small" data-decide="undo" data-key="${esc(d.key)}">Undo</button>` : ''}</div>`).join('')) : ''}
     ${fold('log', 'What it did', `${today.length} lately`, today.map((a) => `<div class="row">${tag(a.store)}<div class="main"><b style="white-space:normal;font-weight:500">${esc(a.what)}</b><span>${day(a.at)} · ${esc(a.result)}</span></div></div>`).join('') || `<div class="row"><div class="main"><span>Nothing yet.</span></div></div>`)}`;
+
+  // On a computer screen: the week on the left, the detail panels down the right. On a phone the two parts simply follow each other.
+  const mainCol = document.createElement('div'), sideCol = document.createElement('div');
+  mainCol.className = 'col-main'; sideCol.className = 'col-side';
+  for (const el of [...$('grid').children]) (el.matches('details.fold') && el.dataset.fold !== 'weeks' ? sideCol : mainCol).append(el);
+  if (!sideCol.children.length) mainCol.classList.add('alone');
+  $('grid').append(mainCol, sideCol);
 
   for (const d of document.querySelectorAll('details.fold')) {
     d.addEventListener('toggle', () => { if (d.open) opened.add(d.dataset.fold); else opened.delete(d.dataset.fold); });
