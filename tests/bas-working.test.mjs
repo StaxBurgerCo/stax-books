@@ -68,6 +68,10 @@ test('server: the BAS page works each store out on the basis Xero holds, look-on
     calls.push(`${init.method ?? 'GET'} ${u.pathname}`);
     const first = ['1', null].includes(u.searchParams.get('page'));
     if (u.pathname.endsWith('/Organisation')) return Response.json({ Organisations: [tenant === 't-p' ? { SalesTaxBasis: 'ACCRUALS', SalesTaxPeriod: 'QUARTERLY1' } : { SalesTaxBasis: 'NONE' }] });
+    if (u.pathname.endsWith('/Accounts')) return Response.json({ Accounts: [{ AccountID: 'gst', Name: 'GST', SystemAccount: 'GST', Type: 'CURRLIAB' }, { AccountID: 'loan', Name: tenant === 't-p' ? 'Loan - Stax Golden Grove' : 'Loan - Prospect', Type: 'CURRLIAB' }] });
+    if (u.pathname.endsWith('/Reports/TrialBalance')) return Response.json({ Reports: [{ Rows: [{ RowType: 'Section', Title: 'Liabilities', Rows: [
+      { RowType: 'Row', Cells: [{ Value: 'GST', Attributes: [{ Id: 'account', Value: 'gst' }] }, { Value: '' }, { Value: '' }, { Value: '' }, { Value: '1000.00' }] },
+      { RowType: 'Row', Cells: [{ Value: 'Loan', Attributes: [{ Id: 'account', Value: 'loan' }] }, { Value: '' }, { Value: '' }, { Value: tenant === 't-p' ? '250.00' : '' }, { Value: tenant === 't-p' ? '' : '200.00' }] }] }] }] });
     if (u.pathname.endsWith('/TaxRates')) return Response.json({ TaxRates: taxRates });
     if (u.pathname.endsWith('/BankTransactions')) return Response.json({ BankTransactions: first ? [bank('r1', 'RECEIVE', today, [line('211', 11000, 1000, 'OUTPUT')])] : [] });
     return Response.json({});
@@ -81,7 +85,7 @@ test('server: the BAS page works each store out on the basis Xero holds, look-on
     const signIn = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password: PASSWORD }) });
     const cookie = signIn.headers.get('set-cookie').split(';')[0];
     const html = await (await fetch(`${base}/bas`, { headers: { cookie } })).text();
-    for (const text of ['Prospect · GST on an accruals basis, reported quarterly', '$11,000', '$1,000 to pay so far', 'Books will not work it out on a guess', 'Books lodges nothing']) assert.ok(html.includes(text), text);
+    for (const text of ['Prospect · GST on an accruals basis, reported quarterly', '$11,000', '$1,000 to pay so far', 'Books will not work it out on a guess', 'Books lodges nothing', 'Balances in Xero today', 'GST owed <span class="pill">Agrees</span>', 'Loan between the two companies', '$50.00 apart']) assert.ok(html.includes(text), text);
     assert.ok(calls.every((c) => c.startsWith('GET ')));
   } finally { server.close(); }
 });
