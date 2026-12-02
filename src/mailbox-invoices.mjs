@@ -38,9 +38,13 @@ export function checkReading({ reading, message, file, books }) {
   const base = { message: brief(message), file: file ? { name: file.name, sha256: file.sha256 } : null, ...(reading.usage ? { usage: reading.usage } : {}),
     issuer: { name: reading.supplierName ?? null, abn: reading.supplierAbn ?? null } };
   const emailText = `${message.subject ?? ''}\n${message.text ?? ''}`;
-  if (reading.readable && NOT_INVOICES[reading.documentType]) {
+  // A remittance, an order confirmation or something that is not a supplier document at all (a job photo, a flyer) has
+  // no invoice number or total, so it can never be "readable" as an invoice. It is filed, not put to the owner. Only a
+  // file the reader could not make out at all stays unreadable, except "other": that already says it is no invoice.
+  const notAnInvoice = NOT_INVOICES[reading.documentType] && (reading.readable || reading.documentType === 'other' || (reading.confidence !== 'unreadable' && reading.documentType !== 'statement'));
+  if (notAnInvoice) {
     const notice = reading.mentionsBankChange || mentionsBankChange(emailText);
-    return { ...base, kind: 'not-an-invoice', documentType: reading.documentType, summary: NOT_INVOICES[reading.documentType], flags: [], forOwner: notice, freezeSupplier: false };
+    return { ...base, kind: 'not-an-invoice', documentType: reading.documentType, summary: `${NOT_INVOICES[reading.documentType]}${reading.documentType === 'other' && reading.problems ? ` ${reading.problems}` : ''}`, flags: [], forOwner: notice, freezeSupplier: false };
   }
   const prepared = prepareInvoice({ reading, sender: message.from, emailText, mailboxStore: message.store ?? null, books });
   const { invoice, context, supplier, store, order, lines, flags } = prepared;
@@ -170,7 +174,8 @@ export async function processMessage({ message, files = [], reader, books }) {
     let statement = saysStatement ? await ask(() => readStatement(reader, { files: [f], email: cover })) : undefined;
     const isInvoiceAfterAll = statement?.readable && ['invoice', 'credit_note'].includes(statement.documentType);
     let reading = saysStatement && !isInvoiceAfterAll ? null : (await ask(() => reader.read({ files: [f], email: cover })) ?? unreadable('The file could not be read.'));
-    if (reading?.readable && reading.documentType === 'statement') { statement = await ask(() => readStatement(reader, { files: [f], email: cover })); reading = null; }
+    // A statement has no invoice number, so the invoice reading of one is never "readable": go by what it says it is.
+    if (reading && reading.documentType === 'statement' && reading.confidence !== 'unreadable') { statement = await ask(() => readStatement(reader, { files: [f], email: cover })); reading = null; }
     if (!reading) {
       if (statement === null) statement = { readable: false, unclear: [], problems: 'The file could not be read.', mentionsBankChange: false, entries: [] };
       results.push(remember(statement.readable && statement.documentType !== 'statement'

@@ -460,11 +460,54 @@ test('scheduled run: invoices held only on the payee list are forgotten when it 
   const before = store.list().length;
   assert.equal(store.forgetBankNotices(Date.parse('2026-12-03T00:00:00Z')), 1);
   assert.deepEqual([before - store.list().length, store.seen.has('p@stax.example|n'), store.lastRun().readFrom], [2, false, '2026-11-24T00:00:00.000Z']);
+  // Old questions for the owner are read again under the current rules, but never an urgent one.
+  const q = (id, decision) => { store.seen.add(`p@stax.example|${id}`); store.save({ kind: 'invoice', message: { id, mailbox: 'p@stax.example', receivedAt: '2026-11-26T00:00:00Z' }, file: { name: 'f.pdf', sha256: id.repeat(64) }, decision }); };
+  q('e', { action: 'ask-owner', reasons: ['unknown-supplier'] }); q('f', { action: 'ask-owner', urgent: true }); q('0', { action: 'enter-bill' });
+  assert.equal(store.forgetOwnerQuestions(), 1);
+  assert.deepEqual(['e', 'f', '0'].map((id) => store.seen.has(`p@stax.example|${id}`)), [false, true, true]);
   // A one-off runs once for a database, ever.
   let ran = 0;
   assert.equal(store.once('x', () => { ran += 1; return 7; }), 7);
   assert.equal(store.once('x', () => { ran += 1; return 7; }), null);
   assert.equal(ran, 1);
+});
+
+test('fewer questions: a supplier known by its ABN is not a stranger, a billing service is not a new sender, a photo is filed', () => {
+  // A stock supplier the register knows by ABN that is not in Workforce: no order can match, and it is not "unknown".
+  const reg = [...register, { key: 'sample-poultry', name: 'Sample Poultry Co', abn: '31313131313', kind: 'stock', what: 'chicken', names: ['sample poultry'] }];
+  const poultryRaw = pestRaw({ supplier_name: 'Sample Poultry Co', supplier_abn: '31 313 131 313', invoice_number: 'OMI-1' });
+  const mail = email({ from: 'notifications@ordermentum.com', fromName: 'Sample Poultry' });
+  const payeesByAbn = { 31313131313: { confirmed: true, bank: { bsb: '065-000', accountNumber: '11112222' } } };
+  const known = decide(run(poultryRaw, mail, books({ payeesByAbn })), { register: reg, payeesByAbn });
+  assert.deepEqual([known.action, known.ready, known.supplier.key], ['enter-service-bill', true, 'sample-poultry']);
+  assert.match(known.why, /not ordered from in Workforce/);
+  // Not yet a confirmed payee: waits on the payee list, still not a question about who they are.
+  assert.deepEqual([decide(run(poultryRaw, mail), { register: reg }).action, decide(run(poultryRaw, mail), { register: reg }).ready], ['enter-service-bill', false]);
+  // A Workforce supplier matched by its ABN and sent through a billing service raises no new-sender.
+  assert.deepEqual(run(greensRaw(), email({ from: 'orders@fresho.com' })).flags, []);
+  assert.equal(run(greensRaw(), email({ from: 'orders@fresho.com' })).bill.status, 'ready');
+  // The same from an ordinary unknown address, or matched by name only through a billing service, still raises it.
+  assert.deepEqual(run(greensRaw(), email({ from: 'someone@elsewhere.example' })).flags.map((f) => f.code), ['new-sender']);
+  assert.deepEqual(run(greensRaw({ supplier_abn: '' }), email({ from: 'orders@fresho.com' })).flags.map((f) => f.code), ['new-sender']);
+  // A job photo: not a supplier document, so it is filed with what the reader saw.
+  const photo = run(greensRaw({ document_type: 'other', confidence: 'unreadable', invoice_number: '', invoice_date: '', total: '', lines: [], problems: 'The attachment is a job photo of a cleaned kitchen.' }));
+  assert.deepEqual([photo.kind, photo.forOwner, choose(photo).action], ['not-an-invoice', false, 'file']);
+  assert.match(photo.summary, /job photo/);
+  // A real invoice that cannot be made out still goes to the owner, with its reason kept for the dashboard.
+  const blurred = choose(run(greensRaw({ confidence: 'unreadable', total: '' })));
+  assert.deepEqual([blurred.action, blurred.reasons], ['ask-owner', ['unreadable']]);
+});
+
+test('decision: every question for the owner carries its reasons', () => {
+  const cases = [
+    run(greensRaw({ bank: { bsb: '484-799', account_number: '55556666', account_name: 'x' } })),
+    run(greensRaw({ supplier_name: 'Totally New Foods', supplier_abn: '10101010101' }), email({ from: 'bill@newfoods.example' })),
+    run(greensRaw({ document_type: 'credit_note', supplier_name: 'Totally New Foods', supplier_abn: '10101010101' }), email({ from: 'bill@newfoods.example' })),
+    { kind: 'unreadable', gaveUp: true, summary: 'x', message: email(), flags: [] },
+    { kind: 'bank-notice', message: email(), flags: [{ code: 'bank-change-notice', freezeSupplier: true, message: 'm' }], freezeSupplier: true },
+  ];
+  for (const r of cases) { const dec = choose(r); assert.equal(dec.action, 'ask-owner'); assert.ok(Array.isArray(dec.reasons) && dec.reasons.length > 0, JSON.stringify(dec)); }
+  assert.deepEqual(choose(run(pestRaw(), email({ from: 'messaging-service@post.xero.com' })), { limits: { serviceBillCents: 10000 } }).reasons, ['over-cap']);
 });
 
 test('decision: a credit note comes off the invoice it names, or is asked back when that invoice is already paid', () => {

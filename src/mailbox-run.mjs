@@ -131,10 +131,22 @@ export function openInvoiceStore(path = ':memory:') {
      * read again under the current rule: details that equal the confirmed payee's are not a notice. One read each.
      */
     forgetBankNotices(now = Date.now()) {
+      const noticed = (r) => [...(r.check?.issues ?? []), ...(r.flags ?? [])].some((i) => i.code === 'bank-change-notice');
+      return this.forgetEmails((r) => r.file && noticed(r), 'emails with a bank details notice forgotten to be read again', now);
+    },
+    /**
+     * Questions put to the owner under older rules (a supplier known by its ABN called a stranger, a billing service
+     * called a new sender, a photo called unreadable) are read again under the current ones. Never the urgent ones.
+     */
+    forgetOwnerQuestions(now = Date.now()) {
+      return this.forgetEmails((r) => r.file && (r.kind === 'invoice' || r.kind === 'unreadable') && r.decision?.action === 'ask-owner' && !r.decision.urgent && !r.freezeSupplier,
+        'emails with a question for the owner forgotten to be read again', now);
+    },
+    /** Forget every result of each email that has a result matching `pick`, and un-see the email. Returns how many emails. */
+    forgetEmails(pick, note, now = Date.now()) {
       const rows = db.prepare('SELECT id, body FROM invoice_results').all().map((row) => ({ id: row.id, r: JSON.parse(row.body) }));
       const keyOf = (r) => (r.message?.mailbox && r.message?.id ? `${r.message.mailbox}|${r.message.id}` : null);
-      const noticed = (r) => [...(r.check?.issues ?? []), ...(r.flags ?? [])].some((i) => i.code === 'bank-change-notice');
-      const keys = new Set(rows.filter(({ r }) => r.file && noticed(r) && keyOf(r)).map(({ r }) => keyOf(r)));
+      const keys = new Set(rows.filter(({ r }) => keyOf(r) && pick(r)).map(({ r }) => keyOf(r)));
       if (!keys.size) return 0;
       const drop = db.prepare('DELETE FROM invoice_results WHERE id = ?'), unsee = db.prepare('DELETE FROM mail_seen WHERE key = ?');
       let oldest = now;
@@ -142,7 +154,7 @@ export function openInvoiceStore(path = ':memory:') {
       try {
         for (const { id, r } of rows) { if (!keys.has(keyOf(r))) continue; drop.run(id); const got = Date.parse(r.message?.receivedAt ?? ''); if (got && got < oldest) oldest = got; }
         for (const key of keys) unsee.run(key);
-        addRun.run(new Date(now).toISOString(), JSON.stringify({ note: `${keys.size} emails with a bank details notice forgotten to be read again`, readFrom: new Date(oldest - 86400000).toISOString() }));
+        addRun.run(new Date(now).toISOString(), JSON.stringify({ note: `${keys.size} ${note}`, readFrom: new Date(oldest - 86400000).toISOString() }));
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
       return keys.size;
@@ -188,6 +200,7 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
         ? store.once?.('recheck-after-first-payee-fill', () => store.forgetWaitingOnPayees(now())) ?? 0 : 0;
       // Bank notices raised before statements were compared with the confirmed payee (3 Dec 2026) are read again once.
       store.once?.('reread-bank-notices-2026-12-03', () => store.forgetBankNotices(now()));
+      store.once?.('reread-owner-questions-2026-12-03', () => store.forgetOwnerQuestions(now()));
       const forgotten = (store.forgetRejectedReads?.() ?? 0) + (store.forgetSkippedStatements?.() ?? 0);
       const { knownInvoices, usedOrderIds, lastPrices, readFiles } = store.known();
       const since = new Date((forgotten ? 0 : Date.parse(store.lastRun()?.readFrom ?? '')) || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');

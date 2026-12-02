@@ -34,7 +34,7 @@ export function decide(result, { register = [], knownInvoices = [], limits = {},
 
   // Anything that smells of fraud outranks every other reading of the document.
   const fraud = all.find((i) => i.freezeSupplier || FRAUD.has(i.code));
-  if (result.freezeSupplier || fraud || result.kind === 'bank-notice') return d('ask-owner', fraud?.message ?? result.summary ?? `${who} wrote about bank details.`, { ...tag, urgent: true });
+  if (result.freezeSupplier || fraud || result.kind === 'bank-notice') return d('ask-owner', fraud?.message ?? result.summary ?? `${who} wrote about bank details.`, { ...tag, urgent: true, reasons: [...new Set(all.filter((i) => i.freezeSupplier || FRAUD.has(i.code)).map((i) => i.code))].concat(fraud ? [] : ['bank-change-notice']) });
 
   if (result.kind === 'ignored') return d('file', 'No invoice attached.', tag);
   if (result.kind === 'copy') return d('file', result.summary, tag);
@@ -53,14 +53,14 @@ export function decide(result, { register = [], knownInvoices = [], limits = {},
     if (toOwner.length) return d('ask-owner', toOwner.map((i) => i.message).join(' '), { ...more, reasons: issues.map((i) => i.code) });
     return d('query-supplier', `${who} statement: ${toSupplier.length === 1 ? toSupplier[0].message.replace('your statement', 'their statement').replace('we have not', 'Books has not').replace('the invoice we hold', 'the invoice Books holds') : result.summary} Books asks them for ${rec.missing?.length ? 'a copy' : 'the right figure'}.`, { ...more, reasons: toSupplier.map((i) => i.code) });
   }
-  if (result.kind === 'unreadable') return d('ask-owner', `Could not read this document from ${who}: ${result.summary} Check the original.`, tag);
+  if (result.kind === 'unreadable') return d('ask-owner', `Could not read this document from ${who}: ${result.summary} Check the original.`, { ...tag, reasons: [result.gaveUp ? 'gave-up' : 'unreadable'] });
 
   if (result.kind === 'credit-note') {
     const number = result.invoice?.number, ref = String(result.creditFor ?? '').toLowerCase();
     const mine = knownInvoices.filter((k) => k.supplierId && k.supplierId === result.invoice?.supplierId);
     const original = ref ? mine.find((k) => k.number && ref.includes(String(k.number).toLowerCase())) : null;
     const amountCents = Math.abs(result.invoice?.totalCents ?? 0);
-    if (!result.supplier) return d('ask-owner', `A credit note for ${formatCents(amountCents)} from ${who}, who is not a supplier Books knows.`, { ...tag, amountCents });
+    if (!result.supplier) return d('ask-owner', `A credit note for ${formatCents(amountCents)} from ${who}, who is not a supplier Books knows.`, { ...tag, amountCents, reasons: ['unknown-supplier'] });
     return d('apply-credit', original
       ? `Credit note ${number} from ${who} for ${formatCents(amountCents)} against invoice ${original.number}. ${original.paid ? 'That invoice is already paid, so the credit comes off their next payment, or is asked back as a refund if nothing more is owed.' : 'It comes off that invoice before it is paid.'}`
       : `Credit note ${number} from ${who} for ${formatCents(amountCents)}. It names no invoice Books holds, so it comes off their next payment.`,
@@ -72,7 +72,9 @@ export function decide(result, { register = [], knownInvoices = [], limits = {},
   if (result.bill?.status === 'ready') return d('enter-bill', `${who} invoice ${result.invoice.number} for ${formatCents(total)} matches its order and adds up.`, { ...tag, amountCents: total });
 
   const service = known?.entry.kind === 'service';
-  const noOrderNeeded = service || known?.entry.orderedOutsideWorkforce === true;
+  // A business the register knows by its ABN that is not a Workforce supplier is never ordered from there, so no order can match.
+  const outsideWorkforce = known?.by === 'abn' && !result.supplier;
+  const noOrderNeeded = service || known?.entry.orderedOutsideWorkforce === true || outsideWorkforce;
   // What is left once the things that do not apply to a bill with no order are set aside.
   const ignorable = (i) => noOrderNeeded && (i.code === 'no-order' || i.code === 'unknown-supplier' || (i.code === 'new-sender' && (known?.by === 'abn' || isBillingService(result.message?.from))));
   const rest = all.filter((i) => !ignorable(i));
@@ -80,15 +82,15 @@ export function decide(result, { register = [], knownInvoices = [], limits = {},
 
   if (noOrderNeeded && !rest.length) {
     const cap = limits.serviceBillCents;
-    if (cap != null && total > cap) return d('ask-owner', `${who} (${known.entry.what}) invoice ${result.invoice.number} for ${formatCents(total)} is over what a bill with no order may be without asking.`, { ...tag, amountCents: total });
+    if (cap != null && total > cap) return d('ask-owner', `${who} (${known.entry.what}) invoice ${result.invoice.number} for ${formatCents(total)} is over what a bill with no order may be without asking.`, { ...tag, amountCents: total, reasons: ['over-cap'] });
     // No Workforce supplier: the confirmed payee list may still hold them under the ABN printed on the invoice.
     const held = result.supplier ? null : payeesByAbn[digits(result.issuer?.abn)];
     const printed = result.invoice?.bank;
     if (held?.confirmed && held.bank && printed?.bsb && printed?.accountNumber && (digits(printed.bsb) !== digits(held.bank.bsb) || digits(printed.accountNumber) !== digits(held.bank.accountNumber))) {
-      return d('ask-owner', `${who} invoice ${result.invoice.number} prints bank details that are not the ones you confirmed for them. Nothing is changed. Confirm by phone before anything is paid.`, { ...tag, amountCents: total, urgent: true });
+      return d('ask-owner', `${who} invoice ${result.invoice.number} prints bank details that are not the ones you confirmed for them. Nothing is changed. Confirm by phone before anything is paid.`, { ...tag, amountCents: total, urgent: true, reasons: ['bank-details-changed'] });
     }
     const payee = result.supplier || held?.confirmed ? null : 'They are not on the confirmed payee list yet.';
-    return { ...d('enter-service-bill', `${who} (${known.entry.what}) invoice ${result.invoice.number} for ${formatCents(total)}. No order is expected for this supplier.`, { ...tag, amountCents: total }), ...(payee ? { ready: false, waitingOn: payee } : {}) };
+    return { ...d('enter-service-bill', `${who} (${known.entry.what}) invoice ${result.invoice.number} for ${formatCents(total)}. ${service ? 'No order is expected for this supplier.' : 'They are not ordered from in Workforce, so there is no order to match.'}`, { ...tag, amountCents: total }), ...(payee ? { ready: false, waitingOn: payee } : {}) };
   }
   if (toSupplier.length && !toOwner.length) {
     const held = result.check?.heldCents ?? 0;

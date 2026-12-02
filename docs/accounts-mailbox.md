@@ -205,3 +205,13 @@ marked paid, so a statement can only show invoices that are missing or differ.
 - `store.forgetWaitingOnPayees()` is for the moment the payee list changes: invoices held only because a payee was
   not confirmed, or on a bank notice that had nothing to be compared with, are forgotten so the next run reads and
   checks them again (one read each). Invoices with any other fault stay as they are.
+
+## Fewer questions for the owner (Zaynn, 3 Dec 2026)
+
+- A business the register knows by the ABN on the invoice is not a stranger. If it is not a Workforce supplier, no
+  order can match it, so it is entered like a service bill and waits only on the confirmed payee list.
+- A supplier matched by ABN whose invoice comes through a billing service (Xero, MYOB, Fresho, Ordermentum) is not
+  a new sender. Matched by name only, or from any other unknown address, it still is.
+- Something that is not a supplier document at all (a job photo, a flyer) is filed, with what the reader saw.
+- Every `ask-owner` decision carries `reasons`, so the dashboard can settle some from Xero's bill history.
+- Old questions are read again once under these rules (`forgetOwnerQuestions`), never the urgent ones.
