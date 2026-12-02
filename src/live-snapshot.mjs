@@ -105,6 +105,20 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
       cardBank: deposits[key]?.deposits && (closes[key] ?? []).length ? { ...tillToBank({ feeds: closes[key], deposits: deposits[key].deposits, today }), readAt: deposits[key].at } : null };
   }
 
+  // Till counts: one line per store for each kind of fault, however many nights it covers, with the nights named inside.
+  const closeBy = new Map();
+  for (const h of holds.splice(0).filter((x) => x.area === 'close' || (holds.push(x), false))) {
+    const k = `${h.store}|${/short|over/.test(h.kind) ? 'variance' : h.kind}`;
+    closeBy.set(k, [...(closeBy.get(k) ?? []), h]);
+  }
+  for (const list of closeBy.values()) {
+    if (list.length === 1) { holds.push(list[0]); continue; }
+    const nights = list.map((h) => h.who.replace(/^Till count, /, ''));
+    const variance = /short|over/.test(list[0].kind);
+    holds.push({ ...list[0], who: `Till count · ${list.length} nights`, kind: variance ? 'Cash did not match the till at close' : list[0].kind, ref: null,
+      detail: `${variance ? list.map((h) => `${h.who.replace(/^Till count, /, '')}: ${h.kind}`).join('. ') : nights.join(', ')}. ${variance ? 'The Cash page has every night.' : String(list[0].detail ?? 'The Cash page has every night.')}`.slice(0, 600) });
+  }
+
   // One line per invoice: the newest result for a supplier and number wins (an invoice can be read again).
   const seen = new Set();
   for (const r of invoiceResults) {

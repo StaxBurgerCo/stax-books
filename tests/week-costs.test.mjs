@@ -25,3 +25,14 @@ test('daily costs: bills, credits and bank spending by day before GST; wages, li
   assert.equal(payWeeks({ feeds, payrollState, today: '2026-12-02', costs, costsFrom: '2026-11-18' })[0].resultCents, null);
   assert.equal(payWeeks({ feeds, payrollState, today: '2026-12-02' })[0].resultCents, null);
 });
+
+test('live snapshot: till count faults are one line per store and kind, with the nights inside', async () => {
+  const { buildLiveSnapshot } = await import('../src/live-snapshot.mjs');
+  const night = (date, counted, float) => ({ schema: 'stax-books-close', version: 1, site: 'prospect', date, closed: true, pulledAt: `${date}T22:00:00Z`, reconciliations: [{ id: `c-${date}`, level: 'site', createdAt: `${date}T12:45:00Z`,
+    payments: [{ name: 'Cash', sales: { recordedCents: 50000, countedCents: counted }, moneyInCents: float, moneyOutCents: null }] }] });
+  const feeds = [night('2026-11-25', 80000, null), night('2026-11-26', 80000, null), night('2026-11-27', 80000, null), night('2026-11-28', 78000, 30000), night('2026-11-29', 79000, 30000), night('2026-11-30', 80000, 30000), night('2026-12-01', 80000, 30000)];
+  const holds = buildLiveSnapshot({ today: '2026-12-02', closes: { prospect: feeds } }).holds.filter((h) => h.area === 'close');
+  assert.deepEqual(holds.map((h) => [h.who, h.kind]).sort(), [['Till count · 2 nights', 'Cash did not match the till at close'], ['Till count · 3 nights', 'Cash float unknown: no "money in" was entered at close']]);
+  assert.match(holds.find((h) => /float/.test(h.kind)).detail, /Wed, 25 Nov, Thu, 26 Nov, Fri, 27 Nov/);
+  assert.match(holds.find((h) => /match/.test(h.kind)).detail, /Sat, 28 Nov: \$20\.00 short at close\. Sun, 29 Nov: \$10\.00 short at close/);
+});
