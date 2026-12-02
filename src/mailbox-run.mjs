@@ -126,6 +126,27 @@ export function openInvoiceStore(path = ':memory:') {
       } catch (error) { db.exec('ROLLBACK'); throw error; }
       return n;
     },
+    /**
+     * Emails whose attachment raised a bank-details notice are forgotten whole (every result of that email), so they are
+     * read again under the current rule: details that equal the confirmed payee's are not a notice. One read each.
+     */
+    forgetBankNotices(now = Date.now()) {
+      const rows = db.prepare('SELECT id, body FROM invoice_results').all().map((row) => ({ id: row.id, r: JSON.parse(row.body) }));
+      const keyOf = (r) => (r.message?.mailbox && r.message?.id ? `${r.message.mailbox}|${r.message.id}` : null);
+      const noticed = (r) => [...(r.check?.issues ?? []), ...(r.flags ?? [])].some((i) => i.code === 'bank-change-notice');
+      const keys = new Set(rows.filter(({ r }) => r.file && noticed(r) && keyOf(r)).map(({ r }) => keyOf(r)));
+      if (!keys.size) return 0;
+      const drop = db.prepare('DELETE FROM invoice_results WHERE id = ?'), unsee = db.prepare('DELETE FROM mail_seen WHERE key = ?');
+      let oldest = now;
+      db.exec('BEGIN');
+      try {
+        for (const { id, r } of rows) { if (!keys.has(keyOf(r))) continue; drop.run(id); const got = Date.parse(r.message?.receivedAt ?? ''); if (got && got < oldest) oldest = got; }
+        for (const key of keys) unsee.run(key);
+        addRun.run(new Date(now).toISOString(), JSON.stringify({ note: `${keys.size} emails with a bank details notice forgotten to be read again`, readFrom: new Date(oldest - 86400000).toISOString() }));
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      return keys.size;
+    },
     /** Do something once for this database, ever. Returns what `work` returned the first time, otherwise null. */
     once(name, work) {
       if (db.prepare('SELECT 1 FROM one_offs WHERE name = ?').get(name)) return null;
@@ -165,6 +186,8 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
       // The payee list was first filled (2 Dec 2026) before Books could check held invoices again, so that is done once here.
       const recheck = Object.values(books.suppliers ?? {}).some((s) => s.confirmed) || Object.keys(books.payeesByAbn ?? {}).length
         ? store.once?.('recheck-after-first-payee-fill', () => store.forgetWaitingOnPayees(now())) ?? 0 : 0;
+      // Bank notices raised before statements were compared with the confirmed payee (3 Dec 2026) are read again once.
+      store.once?.('reread-bank-notices-2026-12-03', () => store.forgetBankNotices(now()));
       const forgotten = (store.forgetRejectedReads?.() ?? 0) + (store.forgetSkippedStatements?.() ?? 0);
       const { knownInvoices, usedOrderIds, lastPrices, readFiles } = store.known();
       const since = new Date((forgotten ? 0 : Date.parse(store.lastRun()?.readFrom ?? '')) || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');

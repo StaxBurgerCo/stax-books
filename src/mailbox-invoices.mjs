@@ -79,7 +79,7 @@ export function checkReading({ reading, message, file, books }) {
     amountCents: invoice.totalCents, gstCents: invoice.gstCents, pricesIncludeGst: prepared.basis === 'inc', orderId: order?.id ?? null,
     lines: lines.map((l, i) => ({ sku: l.sku, code: l.code ?? null, description: l.description, qty: l.qty, unitCents: l.unitCents, lineCents: l.lineCents, account: coded[i] })),
     source: { ...base.message, file: base.file }, status: ready ? 'ready' : 'held', heldFor } : null;
-  return { ...base, kind: 'invoice', supplier: supplierOut, store, order: order ? { id: order.id } : null, invoice, check, flags, priceChanges, bill,
+  return { ...base, ...(prepared.standingNotice ? { bankSameAsConfirmed: true } : {}), kind: 'invoice', supplier: supplierOut, store, order: order ? { id: order.id } : null, invoice, check, flags, priceChanges, bill,
     forOwner: freezeSupplier || [...check.issues, ...flags].some((i) => i.to === TO_OWNER), freezeSupplier,
     summary: ready ? `${supplier.name} invoice ${invoice.number} matched to its order. Bill ready.` : `${supplier?.name ?? 'Unknown sender'} invoice ${invoice.number ?? ''} held: ${heldFor.join(', ')}.` };
 }
@@ -98,8 +98,19 @@ export function checkStatement({ statement, message, file, books }) {
   const supplierOut = supplier ? { id: supplier.id, name: supplier.name, matchedBy: match.how } : null;
   // Statements often come through a billing service. With the ABN matched, an unfamiliar sending address is not a worry here: nothing is paid from a statement.
   const flags = match.flags.filter((f) => !(f.code === 'new-sender' && match.how === 'abn'));
-  // Words about new bank details on a statement go to the owner. Nothing is frozen: payments only ever use the confirmed payee list, and the invoice check compares the printed details.
-  if (statement.mentionsBankChange) flags.push({ code: 'bank-change-notice', to: TO_OWNER, freezeSupplier: false, message: `${supplier?.name ?? statement.supplierName ?? message.from}'s statement talks about new or changed bank details. Nothing is changed until you confirm by phone.` });
+  // Bank details on a statement follow the invoice rule (Zaynn: "we only update if they stray from current"): details
+  // that equal the confirmed payee's are old news whatever the wording says, details that differ go to the owner as
+  // urgent, and wording alone only matters while there is nothing confirmed to compare with. Nothing is frozen from a
+  // statement: payments only ever use the confirmed payee list.
+  const digits = (v) => String(v ?? '').replace(/\D/g, '');
+  const byAbn = !supplier && statement.supplierAbn ? books.payeesByAbn?.[statement.supplierAbn] : null;
+  const onFile = supplier?.confirmed === true ? supplier.bank : byAbn?.confirmed === true ? byAbn.bank : null;
+  const printed = statement.bank ?? null;
+  const strays = Boolean(printed && onFile?.bsb && onFile?.accountNumber && (digits(printed.bsb) !== digits(onFile.bsb) || digits(printed.accountNumber) !== digits(onFile.accountNumber)));
+  const bankSameAsConfirmed = Boolean(printed && onFile?.bsb && onFile?.accountNumber && !strays);
+  const sender = supplier?.name ?? statement.supplierName ?? message.from;
+  if (strays) flags.push({ code: 'bank-change-notice', to: TO_OWNER, freezeSupplier: false, message: `${sender}'s statement prints bank details that are not the ones you confirmed for them. Nothing is changed. Confirm by phone before anything is paid.` });
+  else if (statement.mentionsBankChange && !bankSameAsConfirmed) flags.push({ code: 'bank-change-notice', to: TO_OWNER, freezeSupplier: false, message: `${sender}'s statement says their bank details are new or have changed${onFile ? ', and prints no details to compare with the ones you confirmed' : ', and Books has no confirmed details for them to compare'}. Nothing is changed until you confirm by phone.` });
   if (!statement.readable) {
     const why = statement.problems || (statement.unclear.length ? `Could not read: ${statement.unclear.slice(0, 6).join(', ')}.` : 'Could not read this statement.');
     return { ...base, kind: 'unreadable', documentType: 'statement', supplier: supplierOut, store: message.store ?? null, order: null, invoice: null, check: { issues: [], notes: [], heldCents: 0 }, flags, priceChanges: [], bill: null, forOwner: true, freezeSupplier: false, summary: why };
@@ -118,7 +129,7 @@ export function checkStatement({ statement, message, file, books }) {
     : reconcile.agrees ? `${supplier.name} statement agrees with Books: ${reconcile.matched} invoice${reconcile.matched === 1 ? '' : 's'} matched.`
     : `${supplier.name} statement does not agree with Books: ${[reconcile.missing.length && `${reconcile.missing.length} not received`, reconcile.differs.length && `${reconcile.differs.length} with a different amount`, reconcile.paidButListed.length && `${reconcile.paidButListed.length} paid but still listed`].filter(Boolean).join(', ')}.`;
   return { ...base, kind: 'statement', supplier: supplierOut, store: message.store ?? null, statement: { date: statement.date, owingCents: statement.owingCents, rows: statement.entries.length },
-    reconcile, check: { issues, notes: [], heldCents: 0 }, flags, bill: null, forOwner, freezeSupplier: false, summary };
+    reconcile, check: { issues, notes: [], heldCents: 0 }, flags, bill: null, forOwner, freezeSupplier: false, summary, ...(bankSameAsConfirmed ? { bankSameAsConfirmed: true } : {}) };
 }
 
 // Emails that say in their subject that they are not an invoice. Their attachments are not sent to the reader, which
@@ -176,7 +187,9 @@ export async function processMessage({ message, files = [], reader, books }) {
     }
     results.push(remember(result));
   }
-  const noticed = results.some((r) => r.flags?.some((f) => f.code === 'bank-change-notice'));
+  // A document whose printed bank details equal the confirmed payee's settles it: the same standing wording in the
+  // covering email is not raised a second time.
+  const noticed = results.some((r) => r.bankSameAsConfirmed || r.flags?.some((f) => f.code === 'bank-change-notice'));
   if (!noticed && mentionsBankChange(emailText)) {
     const { supplier } = matchSupplier({ supplierAbn: null, supplierName: message.fromName }, message.from, books.suppliers);
     results.push({ kind: 'bank-notice', message: brief(message), file: null, supplier: supplier ? { id: supplier.id, name: supplier.name } : null,
