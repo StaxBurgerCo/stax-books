@@ -169,3 +169,12 @@ test('bill lines: work done is not a product, delivery charges go to freight, a 
   assert.equal(at('Soul Catering Origin', '').hold, true); // "origin" alone is not the power company
   assert.equal(at('Origin Energy', '').code, '4310');
 });
+
+test('packaging and pest control place by the item from any supplier', () => {
+  const at = (supplier, description) => placeBillLine({ supplier, description }).code;
+  assert.equal(at('Made Up Packaging Co', 'Burger Box Large'), '3100');
+  assert.equal(at('Made Up Packaging Co', 'Drink Cup 16oz'), '3100');
+  assert.equal(at('Made Up Wholesale', 'Chip Cup 12oz'), '3100'); // a cup for chips, not chips
+  assert.equal(at('Made Up Pest Co', 'Monthly pest service'), '4355'); // a service, still pest control
+  assert.equal(at('Nupak', 'KRAFT NAPKIN 6000/CTN (MADEUP1)'), '3100'); // the bracket code at the end is ignored
+});
