@@ -138,6 +138,8 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
       transfers: ((await get('accounting', 'BankTransfers'))?.BankTransfers ?? []).filter((t) => t.FromIsReconciled === false || t.ToIsReconciled === false),
     }),
     bills: ({ modifiedSince } = {}) => pages('accounting', 'Invoices', 'Invoices', { where: 'Type=="ACCPAY"' }, { modifiedSince }),
+    /** Xero's own notes on one bill: who made it, who approved it, and when. */
+    billHistory: async (id) => (await get('accounting', `Invoices/${encodeURIComponent(id)}/History`))?.HistoryRecords ?? [],
     bankTransactions: ({ modifiedSince } = {}) => pages('accounting', 'BankTransactions', 'BankTransactions', {}, { modifiedSince }),
     payRuns: () => pages('payroll', 'PayRuns', 'PayRuns'),
     payRun: async (id) => (await get('payroll', `PayRuns/${encodeURIComponent(id)}`))?.PayRuns?.[0] ?? null,

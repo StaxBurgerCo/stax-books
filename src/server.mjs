@@ -25,6 +25,7 @@ import { createRuns } from './runs.mjs';
 import { buildLiveSnapshot, invoicedPrices } from './live-snapshot.mjs';
 import { openApprovals } from './approvals.mjs';
 import { planPaymentsFromXero, forScreen } from './payments-from-xero.mjs';
+import { billFlow, billsToTrace } from './bill-flow.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { samplePayroll } from '../fixtures/payroll-sample.mjs';
@@ -254,10 +255,16 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
             if (!read || now() - read.at > 600000 || url.searchParams.get('fresh') === '1') {
               const client = createXero({ ...link, settings, audit, readOnly: true, fetcher });
               read = { at: now(), bills: await client.invoices({ from }), contacts: await client.contacts() };
+              // How bills reach Xero today (drafts included), with Xero's own notes on the newest few. A fault here never hides the payments.
+              try {
+                const all = await client.bills({ modifiedSince: now() - 90 * 86400000 }), histories = {};
+                for (const b of billsToTrace(all, 8)) histories[b.InvoiceID] = await client.billHistory(b.InvoiceID);
+                read.flow = billFlow({ bills: all, histories, today });
+              } catch (error) { read.flowError = String(error?.message ?? error); }
               paymentReads.set(store, read);
             }
             const cap = Number.parseInt(env.BOOKS_PER_BILL_CAP_CENTS ?? '', 10);
-            plans.push({ store, readAt: read.at, plan: forScreen(planPaymentsFromXero({ bills: read.bills, contacts: read.contacts, payees: payees.forChecks(), names, today, payUpTo, perBillCents: Number.isInteger(cap) && cap > 0 ? cap : 150000 })) });
+            plans.push({ store, readAt: read.at, flow: read.flow, flowError: read.flowError, plan: forScreen(planPaymentsFromXero({ bills: read.bills, contacts: read.contacts, payees: payees.forChecks(), names, today, payUpTo, perBillCents: Number.isInteger(cap) && cap > 0 ? cap : 150000 })) });
           } catch (error) { plans.push({ store, error: String(error?.message ?? error) }); }
         }
         return page(res, 200, 'Payments', paymentsPage(plans, { today, payUpTo }));
@@ -327,6 +334,7 @@ const dollars = (cents) => (Number.isInteger(cents) ? `$${(cents / 100).toLocale
 const codeOf = (x) => (typeof x === 'string' ? x : x?.code ?? '');
 const lineOf = (x) => (typeof x === 'string' ? x : [x?.code, x?.message].filter(Boolean).join(': '));
 /** What the invoice run has read from the store mailboxes. Shows reasons, never bank details. */
+const who = (lead, tally) => (tally.length ? `${lead} ${tally.map((t) => `${esc(t.name)} (${t.count})`).join(', ')}. ` : '');
 /** This week's supplier payments, from the unpaid bills in Xero. Account numbers are never shown in full. */
 const paymentsPage = (plans, { today, payUpTo }) => `${nav('payments')}<h1>Payments</h1>
   <p class="sub">Unpaid supplier bills in Xero that are due by ${esc(payUpTo)}, paid only to your confirmed payee list. Test mode: this is a review. Nothing is paid and no bank file is made yet.</p>
@@ -336,6 +344,12 @@ const paymentsPage = (plans, { today, payUpTo }) => `${nav('payments')}<h1>Payme
       || '<div class="row"><div class="main"><span>Nothing to pay this week.</span></div></div>')
       + (plan.left.length ? `<details style="margin-top:8px"><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center">${plan.left.length} bill${plan.left.length === 1 ? '' : 's'} left out, ${dollars(plan.left.reduce((t, l) => t + l.amountCents, 0))}</summary>${plan.left.map((l) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(l.supplierName)} · ${esc(l.number)}</b><span style="white-space:normal">${esc(l.reason)}${l.dueDate ? ` · due ${esc(l.dueDate)}` : ''}</span></div><b style="white-space:nowrap;font-weight:500">${dollars(l.amountCents)}</b></div>`).join('')}</details>` : '')
       + `<div class="row"><div class="main"><span>Read from Xero at ${esc(new Date(readAt).toLocaleTimeString('en-AU', { timeZone: 'Australia/Adelaide', hour: 'numeric', minute: '2-digit' }))}. <a href="payments?fresh=1">Read again</a></span></div></div>`}</div>`).join('')}
+  <h2 style="font-size:1rem;margin:20px 0 4px">How bills reach Xero today</h2>
+  <p class="sub">Read from Xero's own records, so Books never enters a bill that is already being entered another way.</p>
+  ${plans.filter((p) => p.flow || p.flowError).map(({ store, flow, flowError }) => `<div class="card"><div class="label">${esc(STORE_NAME[store])}${flow ? ` · ${flow.total} bills dated in the last ${flow.days} days` : ''}</div>
+    ${flowError ? `<div class="row"><div class="main"><span>${esc(flowError)}</span></div></div>` : `${flow.steps.map((s) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(s.label)}</b><span>${s.count} bill${s.count === 1 ? '' : 's'}</span></div><b style="white-space:nowrap;font-weight:500">${dollars(s.totalCents)}</b></div>`).join('')}
+    <div class="row"><div class="main"><span style="white-space:normal">${flow.withPdf} of ${flow.total} have the invoice attached.${flow.traced.length ? ` Of the newest ${flow.traced.length}: ${who('entered with', flow.madeWith)}${who('entered under the name', flow.madeBy)}${who('approved by', flow.approvedBy) || 'no approval is recorded. '}` : ''}</span></div></div>
+    ${flow.traced.map((t) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(t.supplierName)} · ${esc(t.number)}</b><span style="white-space:normal">Dated ${esc(t.date)}${t.madeDay ? `, entered ${esc(t.madeDay)}${t.madeWith ? ` with ${esc(t.madeWith)}` : ''}${t.madeBy ? ` (${esc(t.madeBy)})` : ''}` : ''}${t.approvedBy ? `, approved by ${esc(t.approvedBy)}${t.approvedDay ? ` on ${esc(t.approvedDay)}` : ''}` : ', not approved yet'}${t.hasPdf ? '' : ', no invoice attached'}</span></div></div>`).join('')}`}</div>`).join('')}
   <p class="sub">Books does not read the bank balance yet, so it does not check there is enough in the account. Supplier credit notes are not taken off yet.</p>`;
 
 /** The price list built from invoices: what each supplier last charged for each item. */
