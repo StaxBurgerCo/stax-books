@@ -27,6 +27,7 @@ import { openApprovals } from './approvals.mjs';
 import { planPaymentsFromXero, forScreen } from './payments-from-xero.mjs';
 import { billFlow, billsToTrace } from './bill-flow.mjs';
 import { moneyOut } from './money-out.mjs';
+import { cashCheck } from './cash-check.mjs';
 import { balanceChecks, loanMirror } from './balance-checks.mjs';
 import { basWorking, taxSetup, statementPeriods, statementDue } from './bas-working.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
@@ -318,6 +319,13 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         }
         return page(res, 200, 'Payments', paymentsPage(plans, { today, payUpTo }));
       }
+      if (get && path === '/cash') {
+        // Cash facts per store from the nightly closes and Xero's recorded bankings. Nothing is read here: it uses what the runs have kept.
+        const live = (await runs?.liveData?.()) ?? null;
+        if (!live) return page(res, 503, 'Cash', `${nav('cash')}<h1>Cash check</h1><p class="sub">The nightly till closes have not been read yet.</p>`);
+        const today = live.today ?? adelaideDay(now());
+        return page(res, 200, 'Cash', cashPage(STORES.map((store) => ({ store, readAt: live.deposits?.[store]?.at ?? null, ...cashCheck({ feeds: live.closes?.[store] ?? [], deposits: live.deposits?.[store]?.deposits ?? null, depositsFrom: live.deposits?.[store]?.from ?? null, today }) }))));
+      }
       if (get && path === '/due') {
         // What each store is known to owe and when. Uses the same look-only reads as Payments and BAS; one that fails is named, not guessed.
         if (!xero) return page(res, 503, 'Due', `${nav('due')}<h1>Money going out</h1><p class="sub">This needs Xero to be connected first.</p>`);
@@ -419,7 +427,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   return server;
 }
 
-const nav = (here) => `<nav><a href="./">‹ Books</a><a href="targets" ${here === 'targets' ? 'aria-current="page"' : ''}>Targets</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="prices" ${here === 'prices' ? 'aria-current="page"' : ''}>Prices</a><a href="payments" ${here === 'payments' ? 'aria-current="page"' : ''}>Payments</a><a href="due" ${here === 'due' ? 'aria-current="page"' : ''}>Due</a><a href="bas" ${here === 'bas' ? 'aria-current="page"' : ''}>BAS</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
+const nav = (here) => `<nav><a href="./">‹ Books</a><a href="targets" ${here === 'targets' ? 'aria-current="page"' : ''}>Targets</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="prices" ${here === 'prices' ? 'aria-current="page"' : ''}>Prices</a><a href="payments" ${here === 'payments' ? 'aria-current="page"' : ''}>Payments</a><a href="cash" ${here === 'cash' ? 'aria-current="page"' : ''}>Cash</a><a href="due" ${here === 'due' ? 'aria-current="page"' : ''}>Due</a><a href="bas" ${here === 'bas' ? 'aria-current="page"' : ''}>BAS</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
 const KIND_WORD = { invoice: 'Invoice', 'credit-note': 'Credit note', unreadable: 'Could not be read', 'not-an-invoice': 'Not an invoice', 'bank-notice': 'Bank details notice', ignored: 'No invoice attached', statement: 'Statement' };
 const ACTION_WORD = { 'enter-bill': 'Enter the bill', 'enter-service-bill': 'Enter as a service bill', 'query-supplier': 'Ask the supplier', 'apply-credit': 'Apply the credit', 'reconcile-statement': 'Check the statement', 'ask-owner': 'Needs you', file: 'File, nothing to do' };
 const dollars = (cents) => (Number.isInteger(cents) ? `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '');
@@ -427,6 +435,22 @@ const codeOf = (x) => (typeof x === 'string' ? x : x?.code ?? '');
 const lineOf = (x) => (typeof x === 'string' ? x : [x?.code, x?.message].filter(Boolean).join(': '));
 /** What the invoice run has read from the store mailboxes. Shows reasons, never bank details. */
 const dayWord = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const signed = (cents) => (cents === 0 ? '$0.00' : `${cents < 0 ? '−' : '+'}${dollars(Math.abs(cents))}`);
+const TENDER_NAME = { cash: 'Cash', eftpos: 'Card (Tyro)', loke: 'Loke and app payments', doordash: 'DoorDash', uber: 'Uber Eats', menulog: 'Menulog', online: 'Online' };
+/** Cash facts: dates and amounts only. No staff names and no conclusion. */
+const cashPage = (stores) => `${nav('cash')}<h1>Cash check</h1>
+  <p class="sub">Facts from the nightly till closes in Lightspeed and the bankings recorded in Xero. A minus is cash short of what the till expected, a plus is over. The float entered at close is taken off the count first. This page shows dates and amounts only.</p>
+  ${stores.map(({ store, nights, summary: m, banking: b, tenders, readAt }) => `<div class="card"><div class="label">${esc(STORE_NAME[store])}${m.from ? ` · ${esc(dayWord(m.from))} to ${esc(dayWord(m.to))}` : ''}</div>
+    ${!m.nights ? '<div class="row"><div class="main"><span>No closed nights have been read for this store yet.</span></div></div>' : `
+    <div class="row" style="flex-wrap:nowrap"><div class="main"><b>Counted against the till, ${m.compared} night${m.compared === 1 ? '' : 's'}</b><span style="white-space:normal">${m.shortNights} short (${signed(m.shortCents)}), ${m.overNights} over (${signed(m.overCents)}), ${m.compared - m.shortNights - m.overNights} exact.${m.notCompared ? ` ${m.notCompared} night${m.notCompared === 1 ? '' : 's'} could not be compared (no count, no float entered, or money taken out at close).` : ''}${m.notClosed ? ` ${m.notClosed} night${m.notClosed === 1 ? ' was' : 's were'} not closed in Lightspeed.` : ''}</span></div><b style="white-space:nowrap">${signed(m.netCents)}</b></div>
+    ${!b ? '<div class="row"><div class="main"><span style="white-space:normal">The cash bankings in Xero have not been read yet, so cash banked cannot be shown.</span></div></div>' : `
+    <div class="row" style="flex-wrap:nowrap"><div class="main"><b>Cash the till took in these nights</b><span style="white-space:normal">Cash sales the till recorded, every closed night.</span></div><b style="white-space:nowrap">${dollars(b.tillCashCents)}</b></div>
+    <div class="row" style="flex-wrap:nowrap"><div class="main"><b>Cash banked in Xero since ${esc(dayWord(m.from))}</b><span style="white-space:normal">${b.bankings.length} banking${b.bankings.length === 1 ? '' : 's'}${b.lastBanked ? `, the last on ${esc(dayWord(b.lastBanked))}` : ''}. ${b.covers ? '' : 'Xero was not read back as far as the first night, so this may be short. '}A banking can hold cash from nights before these, and the newest bank lines may not be in Xero yet.</span></div><b style="white-space:nowrap">${dollars(b.bankedCents)}</b></div>
+    ${b.lastBanked ? `<div class="row" style="flex-wrap:nowrap"><div class="main"><b>Till cash up to the last banking, less banked</b><span style="white-space:normal">The till took ${dollars(b.tillCashToLastBankingCents)} in cash up to ${esc(dayWord(b.lastBanked))}. Another ${dollars(b.sinceLastBankingCents)} has been taken since and would not be banked yet.</span></div><b style="white-space:nowrap">${signed(b.bankedCents - b.tillCashToLastBankingCents)}</b></div>` : ''}
+    <details style="margin-top:8px"><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center">Every way of paying: till against Xero</summary>${tenders.map((t) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(TENDER_NAME[t.tender] ?? t.tender)}</b><span style="white-space:normal">Till ${dollars(t.tillCents)} · Xero ${dollars(t.xeroCents)} in ${t.deposits} deposit${t.deposits === 1 ? '' : 's'}</span></div><b style="white-space:nowrap;font-weight:500">${signed(-t.gapCents)}</b></div>`).join('')}<div class="row"><div class="main"><span style="white-space:normal">Xero less till, for deposits dated from the first night. Payouts land days later and Loke and DoorDash pay after their fees, so a gap here is not by itself money missing.</span></div></div></details>
+    <details><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center">Cash bankings in Xero</summary>${b.bankings.map((x) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><span>${esc(dayWord(x.date))}</span></div><b style="white-space:nowrap;font-weight:500">${dollars(x.amountCents)}</b></div>`).join('') || '<div class="row"><div class="main"><span>None recorded since the first night.</span></div></div>'}</details>`}
+    <details><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center">Night by night</summary>${nights.map((n) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(dayWord(n.date))}</b><span style="white-space:normal">${!n.closed ? 'Not closed in Lightspeed.' : `Till ${dollars(n.tillCents)}${n.countedCents == null ? '' : ` · counted ${dollars(n.countedCents)}`}${n.note ? ` · ${esc(n.note)}` : ''}${n.runningCents == null ? '' : ` · running ${signed(n.runningCents)}`}`}</span></div><b style="white-space:nowrap;font-weight:500">${n.differenceCents == null ? '' : signed(n.differenceCents)}</b></div>`).join('')}</details>`}
+    ${readAt ? `<div class="row"><div class="main"><span>Xero bank lines read ${esc(new Date(readAt).toLocaleString('en-AU', { timeZone: 'Australia/Adelaide', weekday: 'short', hour: 'numeric', minute: '2-digit' }))}.</span></div></div>` : ''}</div>`).join('')}`;
 /** Known money going out, by date. Real figures only: no sales forecast, so this is not a bank balance. */
 const duePage = (stores, today) => `${nav('due')}<h1>Money going out</h1>
   <p class="sub">What each store is known to owe and when: approved bills in Xero, the next pay run, super, and the activity statement. Real figures only. There is no sales forecast and Books does not read the bank balance, so this is not a cash position.</p>

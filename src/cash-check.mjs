@@ -1,0 +1,59 @@
+// The cash facts for one store, from what Books has really read: each night's till close (cash the till
+// expected, cash counted less the float, the difference), the cash bankings Xero records, and every way of
+// paying against what reached Xero. Pure. Dates and amounts only: no staff names, and no conclusion drawn.
+
+import { nightlyReport } from './nightly-close.mjs';
+
+const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+
+/**
+ * @param {object} o
+ * @param {Array} o.feeds        the store's nightly close feeds
+ * @param {Array|null} o.deposits  sales deposits from Xero ([{ date, tender, amountCents }]), or null when not read
+ * @param {string|null} o.depositsFrom  the day the Xero read starts
+ * @param {string} o.today
+ * @param {number} [o.days]
+ */
+export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, today, days = 70 }) {
+  const dates = Array.from({ length: days }, (_, i) => addDays(today, i - days));
+  const report = feeds.length ? nightlyReport({ feeds, dates, today }) : { nights: [] };
+  const nights = [], tillBy = new Map();
+  let running = 0;
+  for (const n of report.nights) {
+    if (['not-closed', 'not-read'].includes(n.status)) { if (n.status === 'not-closed') nights.push({ date: n.date, closed: false }); continue; }
+    for (const l of n.lines) tillBy.set(l.tender, (tillBy.get(l.tender) ?? 0) + (l.tillCents ?? 0));
+    const cash = n.lines.find((l) => l.tender === 'cash');
+    if (!cash) { nights.push({ date: n.date, closed: true, tillCents: 0, countedCents: null, differenceCents: null, note: 'No cash line in the close.' }); continue; }
+    const floatUnknown = n.flags.some((f) => f.startsWith('Cash float unknown')), takenOut = n.flags.some((f) => f.startsWith('Money was taken out'));
+    // A difference is only a fact when the count is clean: the float was entered and nothing was taken out at close.
+    const clean = cash.countedCents !== null && !floatUnknown && !takenOut;
+    const difference = clean ? cash.countedCents - cash.tillCents : null;
+    if (difference !== null) running += difference;
+    nights.push({ date: n.date, closed: true, tillCents: cash.tillCents, countedCents: cash.countedCents, differenceCents: difference, runningCents: difference !== null ? running : null,
+      note: cash.countedCents === null ? 'Cash was not counted at close.' : floatUnknown ? 'No float was entered at close, so the count cannot be compared.' : takenOut ? 'Money was taken out of the till at close, so the count cannot be compared.' : '' });
+  }
+  const closed = nights.filter((n) => n.closed);
+  const first = closed[0]?.date ?? null, last = closed.at(-1)?.date ?? null;
+  const counted = closed.filter((n) => n.differenceCents !== null);
+  const summary = { nights: closed.length, notClosed: nights.length - closed.length, compared: counted.length, notCompared: closed.length - counted.length,
+    shortCents: counted.filter((n) => n.differenceCents < 0).reduce((t, n) => t + n.differenceCents, 0), overCents: counted.filter((n) => n.differenceCents > 0).reduce((t, n) => t + n.differenceCents, 0),
+    netCents: running, shortNights: counted.filter((n) => n.differenceCents < 0).length, overNights: counted.filter((n) => n.differenceCents > 0).length, from: first, to: last };
+
+  // Cash the till took against cash banked. Bankings are irregular, so this is a running total, never a night to a deposit.
+  let banking = null, tenders = null;
+  const xeroCovers = deposits && depositsFrom && first && depositsFrom <= first;
+  if (deposits && first) {
+    const cashIn = deposits.filter((d) => d.tender === 'cash' && d.date >= first);
+    const tillCash = closed.reduce((t, n) => t + (n.tillCents ?? 0), 0);
+    const lastBanked = cashIn.at(-1)?.date ?? null;
+    const tillToLast = lastBanked ? closed.filter((n) => n.date <= lastBanked).reduce((t, n) => t + (n.tillCents ?? 0), 0) : 0;
+    banking = { covers: Boolean(xeroCovers), tillCashCents: tillCash, bankedCents: cashIn.reduce((t, d) => t + d.amountCents, 0), lastBanked, tillCashToLastBankingCents: tillToLast,
+      sinceLastBankingCents: tillCash - tillToLast, bankings: cashIn.map((d) => ({ date: d.date, amountCents: d.amountCents })) };
+    tenders = [...new Set([...tillBy.keys(), ...deposits.filter((d) => d.date >= first).map((d) => d.tender)])].sort().map((tender) => {
+      const rows = deposits.filter((d) => d.tender === tender && d.date >= first);
+      const till = tillBy.get(tender) ?? 0, xero = rows.reduce((t, d) => t + d.amountCents, 0);
+      return { tender, tillCents: till, xeroCents: xero, deposits: rows.length, gapCents: till - xero };
+    });
+  }
+  return { nights: nights.reverse(), summary, banking, tenders };
+}
