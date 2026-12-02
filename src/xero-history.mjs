@@ -45,7 +45,9 @@ export function supplierHistory({ bills = [], contacts = [], today }) {
 }
 
 // The only reasons history can settle. Anything else an invoice was held for stays with the owner.
-const SETTLED_BY_HISTORY = new Set(['unknown-supplier', 'new-sender', 'no-order']);
+// The per-bill cap is here too: a bill no bigger than ones already approved in Xero for this supplier is ordinary.
+// The cap on paying is separate (src/payments-from-xero.mjs) and still stands.
+const SETTLED_BY_HISTORY = new Set(['unknown-supplier', 'new-sender', 'no-order', 'over-cap']);
 const REGULAR_BILLS = 6;
 
 /**
@@ -54,13 +56,31 @@ const REGULAR_BILLS = 6;
  * @returns {null | { state: 'in-xero' | 'in-xero-differs' | 'regular' | 'over-usual', why: string }}
  *   in-xero, regular: nothing for the owner. in-xero-differs, over-usual: for the owner, with the figures.
  */
-export function settleFromHistory(result, history) {
-  if (!history || result?.kind !== 'invoice' || !result.invoice?.number) return null;
+const suppliersFor = (result, history) => {
   const abn = digits(result.issuer?.abn ?? result.supplier?.abn);
   const names = [result.supplier?.name, result.issuer?.name, result.decision?.supplier?.name, result.bill?.supplierName].map(nameKey).filter(Boolean);
   let found = abn.length === 11 ? history.suppliers.filter((s) => s.abn === abn) : [];
   // The ABN decides when both sides hold one. A name is used only where no two ABNs can disagree.
   if (!found.length) found = history.suppliers.filter((s) => names.includes(s.nameKey) && (!s.abn || abn.length !== 11));
+  return found;
+};
+
+/**
+ * For a question history could not settle: what Xero does hold about the supplier, as one plain fact for the owner.
+ * @returns {string|null}
+ */
+export function historyNote(result, history) {
+  if (!history || result?.kind !== 'invoice') return null;
+  const found = suppliersFor(result, history);
+  if (found.length > 1) return null;
+  const s = found[0];
+  if (!s || !s.bills) return "Xero has no approved bills from them at this store in the last year.";
+  return `Xero has ${s.bills} approved bill${s.bills === 1 ? '' : 's'} from them in the last year, the largest ${dollars(s.maxCents)}.`;
+}
+
+export function settleFromHistory(result, history) {
+  if (!history || result?.kind !== 'invoice' || !result.invoice?.number) return null;
+  const found = suppliersFor(result, history);
   if (!found.length) return null;
   const total = result.invoice.totalCents, number = numberKey(result.invoice.number);
   for (const s of found) {

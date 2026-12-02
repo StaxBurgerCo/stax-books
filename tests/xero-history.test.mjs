@@ -22,6 +22,8 @@ test('settle from history: Books answers what Xero already proves, and raises on
   assert.deepEqual(settleFromHistory(held('OM-90', 70000, ['unknown-supplier']), history), { state: 'in-xero-differs', why: 'Xero has this bill approved for $639.00, but the invoice says $700.00.' });
   assert.equal(settleFromHistory(held('OM-NEW', 44500, ['unknown-supplier', 'new-sender']), history).state, 'regular');
   assert.match(settleFromHistory(held('OM-BIG', 250000, ['no-order']), history).why, /\$2,500\.00 is more than any of their 8 bills in Xero in the last year \(the largest was \$800\.00\)/);
+  // Over the per-bill cap but no bigger than bills already approved for them: ordinary.
+  assert.equal(settleFromHistory(held('OM-CAP', 79000, ['over-cap']), history).state, 'regular');
   // A reason history cannot speak to, a thin history, an unknown business, or another kind of document: not settled.
   assert.equal(settleFromHistory(held('OM-NEW', 44500, ['no-order', 'price-up']), history), null);
   assert.equal(settleFromHistory(held('N-2', 5000, ['unknown-supplier'], { issuer: { name: 'New Bloke', abn: '99888777666' } }), history), null);
@@ -31,6 +33,13 @@ test('settle from history: Books answers what Xero already proves, and raises on
   assert.equal(settleFromHistory(held('OM-NEW', 100, ['no-order'], { issuer: { name: 'Sample Forest Foods', abn: '55555555555' } }), history), null);
   assert.equal(settleFromHistory({ ...held('OM-90', 63900, []), kind: 'statement' }, history), null);
   assert.equal(settleFromHistory(held('OM-90', 63900, []), null), null);
+});
+
+test('history note: a question Books could not settle says what Xero holds about the supplier', async () => {
+  const { historyNote } = await import('../src/xero-history.mjs');
+  assert.equal(historyNote(held('N-2', 5000, ['unknown-supplier'], { issuer: { name: 'New Bloke', abn: '99888777666' } }), history), 'Xero has 1 approved bill from them in the last year, the largest $80.00.');
+  assert.equal(historyNote(held('X-1', 5000, ['unknown-supplier'], { issuer: { name: 'Nobody Known', abn: '55555555555' } }), history), 'Xero has no approved bills from them at this store in the last year.');
+  assert.equal(historyNote(held('X-1', 5000, []), null), null);
 });
 
 test('live snapshot: a held invoice Xero already answers is not put to the owner; a real difference is, with the figures', async () => {

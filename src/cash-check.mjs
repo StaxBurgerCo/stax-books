@@ -4,6 +4,7 @@
 
 import { nightlyReport } from './nightly-close.mjs';
 
+const FLOAT_STEADY_CENTS = 2000;
 const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
 /**
@@ -30,6 +31,7 @@ export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, to
     const difference = clean ? cash.countedCents - cash.tillCents : null;
     if (difference !== null) running += difference;
     nights.push({ date: n.date, closed: true, tillCents: cash.tillCents, countedCents: cash.countedCents, differenceCents: difference, runningCents: difference !== null ? running : null,
+      ...(cash.countedCents !== null && floatUnknown && !takenOut ? { gapCents: cash.countedCents - cash.tillCents } : {}),
       note: cash.countedCents === null ? 'Cash was not counted at close.' : floatUnknown ? `No float was entered at close. The count is ${cash.countedCents >= cash.tillCents ? 'more' : 'less'} than the till by $${(Math.abs(cash.countedCents - cash.tillCents) / 100).toFixed(2)}, float included.` : takenOut ? 'Money was taken out of the till at close, so the count cannot be compared.' : '' });
   }
   const closed = nights.filter((n) => n.closed);
@@ -38,6 +40,20 @@ export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, to
   const summary = { nights: closed.length, notClosed: nights.length - closed.length, compared: counted.length, notCompared: closed.length - counted.length,
     shortCents: counted.filter((n) => n.differenceCents < 0).reduce((t, n) => t + n.differenceCents, 0), overCents: counted.filter((n) => n.differenceCents > 0).reduce((t, n) => t + n.differenceCents, 0),
     netCents: running, shortNights: counted.filter((n) => n.differenceCents < 0).length, overNights: counted.filter((n) => n.differenceCents > 0).length, from: first, to: last };
+
+  // Where no float is entered, the count holds the float. Books does not ask what the float is: it reads the gap between
+  // count and till on those nights. When most nights sit within $20 of the middle gap, that gap is the float left in the
+  // till, and the nights that sit away from it are listed with how far. Otherwise only the spread is shown.
+  let float = null;
+  const gaps = closed.filter((n) => n.gapCents != null);
+  if (gaps.length) {
+    const sorted = gaps.map((n) => n.gapCents).sort((a, b) => a - b), usual = sorted[Math.floor((sorted.length - 1) / 2)];
+    const off = gaps.filter((n) => Math.abs(n.gapCents - usual) > FLOAT_STEADY_CENTS);
+    const steady = usual > 0 && gaps.length >= 7 && (gaps.length - off.length) / gaps.length >= 0.7;
+    float = { nights: gaps.length, lowCents: sorted[0], highCents: sorted.at(-1), usualCents: usual, withinNights: gaps.length - off.length, steady,
+      offNights: steady ? off.map((n) => ({ date: n.date, gapCents: n.gapCents, offCents: n.gapCents - usual })) : [],
+      offShortCents: steady ? off.filter((n) => n.gapCents < usual).reduce((t, n) => t + n.gapCents - usual, 0) : null, offOverCents: steady ? off.filter((n) => n.gapCents > usual).reduce((t, n) => t + n.gapCents - usual, 0) : null };
+  }
 
   // Cash the till took against cash banked. Bankings are irregular, so this is a running total, never a night to a deposit.
   let banking = null, tenders = null;
@@ -55,5 +71,5 @@ export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, to
       return { tender, tillCents: till, xeroCents: xero, deposits: rows.length, gapCents: till - xero };
     });
   }
-  return { nights: nights.reverse(), summary, banking, tenders };
+  return { nights: nights.reverse(), summary, banking, tenders, float };
 }

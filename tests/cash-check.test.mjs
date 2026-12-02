@@ -42,3 +42,17 @@ test('server: the Cash page shows the facts per store from what the runs have ke
     for (const text of ['Counted against the till, 2 nights', '1 short (−$20.00)', 'Cash banked in Xero since Fri, 20 Nov', '$1,000.00', 'No closed nights have been read for this store yet.', 'dates and amounts only']) assert.ok(html.includes(text), text);
   } finally { server.close(); }
 });
+
+test('cash check: with no float entered, the float is read from the gap between count and till, and odd nights are listed', () => {
+  const day = (i) => `2026-11-${String(10 + i).padStart(2, '0')}`;
+  // Ten nights with a $300 float left in the till and never entered: eight within $20, one $80 under, one $50 over.
+  const offs = [0, 500, -1000, 0, -8000, 1500, 0, 5000, -500, 0];
+  const steady = cashCheck({ feeds: offs.map((o, i) => feed(day(i), 40000, 40000 + 30000 + o, { float: null })), today: '2026-12-02' });
+  assert.deepEqual([steady.float.nights, steady.float.usualCents, steady.float.withinNights, steady.float.steady, steady.float.offShortCents, steady.float.offOverCents], [10, 30000, 8, true, -8000, 5000]);
+  assert.deepEqual(steady.float.offNights, [{ date: day(4), gapCents: 22000, offCents: -8000 }, { date: day(7), gapCents: 35000, offCents: 5000 }]);
+  assert.equal(steady.summary.compared, 0, 'these nights still do not count as compared against an entered float');
+  // A gap that jumps about says nothing about a float: the spread is shown and no night is measured.
+  const loose = cashCheck({ feeds: [0, 9000, -12000, 20000, -5000, 15000, 30000, -20000].map((o, i) => feed(day(i), 40000, 70000 + o, { float: null })), today: '2026-12-02' });
+  assert.deepEqual([loose.float.steady, loose.float.offNights, loose.float.offShortCents], [false, [], null]);
+  assert.equal(cashCheck({ feeds: [feed(day(0), 40000, 40000)], today: '2026-12-02' }).float, null);
+});

@@ -8,7 +8,7 @@ import { nightlyReport, datesBetween } from './nightly-close.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { approvalKey } from './approvals.mjs';
 import { tillToBank } from './till-to-bank.mjs';
-import { settleFromHistory } from './xero-history.mjs';
+import { settleFromHistory, historyNote } from './xero-history.mjs';
 
 const NAMES = { prospect: 'Prospect', grove: 'Golden Grove' };
 const day = (v) => String(v ?? '').slice(0, 10);
@@ -147,7 +147,9 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     const ready = decided === 'approved' ? true : decided === 'set-aside' ? false : answered ? true : d ? d.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') : r.bill?.status === 'ready';
     if ((r.kind === 'invoice' || r.kind === 'credit-note') && decided !== 'set-aside') stores[store].invoices[ready ? 'queued' : 'held'] += 1;
     if (forOwner) {
-      const why = String(settled?.why ?? d?.why ?? r.summary ?? r.bill?.heldFor?.[0] ?? '').replace(/\s+/g, ' ').trim();
+      // A question history could not settle still carries what Xero holds about the supplier, so the line explains itself.
+      const fact = settled || aboutBank ? null : historyNote(r, deposits[store]?.history ?? null);
+      const why = String(settled?.why ?? [d?.why ?? r.summary ?? r.bill?.heldFor?.[0] ?? '', fact].filter(Boolean).join(' ')).replace(/\s+/g, ' ').trim();
       holds.push({ store, who, kind: short(why) || (r.kind === 'unreadable' ? 'Could not read the invoice' : r.kind === 'statement' ? 'Statement to check' : 'Held'), level: d?.urgent ? 'crit' : 'warn', cents,
         detail: why.slice(0, 400), ref: r.invoice?.number ?? null, area: 'invoices',
         ...(r.kind === 'invoice' && r.invoice?.number && !aboutBank ? { approveKey: key } : {}) });
