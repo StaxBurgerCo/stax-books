@@ -452,6 +452,14 @@ test('scheduled run: invoices held only on the payee list are forgotten when it 
   assert.deepEqual(['a', 'b', 'c', 'd'].map((id) => store.seen.has(`p@stax.example|${id}`)), [false, false, true, true]);
   assert.equal(store.lastRun().readFrom, '2026-11-19T00:00:00.000Z');
   assert.equal(store.forgetWaitingOnPayees(), 0);
+  // Emails that raised a bank notice are forgotten whole, so both of their results go and they are read again.
+  const mail = { id: 'n', mailbox: 'p@stax.example', receivedAt: '2026-11-25T00:00:00Z' };
+  store.seen.add('p@stax.example|n');
+  store.save({ kind: 'statement', message: mail, file: { name: 's.pdf', sha256: 'a'.repeat(64) }, flags: [{ code: 'bank-change-notice' }] });
+  store.save({ kind: 'bank-notice', message: mail, file: null, flags: [{ code: 'bank-change-notice' }] });
+  const before = store.list().length;
+  assert.equal(store.forgetBankNotices(Date.parse('2026-12-03T00:00:00Z')), 1);
+  assert.deepEqual([before - store.list().length, store.seen.has('p@stax.example|n'), store.lastRun().readFrom], [2, false, '2026-11-24T00:00:00.000Z']);
   // A one-off runs once for a database, ever.
   let ran = 0;
   assert.equal(store.once('x', () => { ran += 1; return 7; }), 7);
@@ -518,10 +526,35 @@ test('statement: agreeing is settled, a different amount is queried, paid-but-li
   assert.deepEqual([nothingHeld.decision.action, nothingHeld.decision.ready], ['reconcile-statement', false]);
   const stranger = checkStatement({ statement: cleanStatement(statementRaw({ supplier_name: 'Totally New Foods', supplier_abn: '10101010101' })), message: email({ from: 'bill@newfoods.example' }), file, books: books() });
   assert.deepEqual([stranger.supplier, stranger.forOwner, choose(stranger).ready], [null, true, false]);
-  // Words about new bank details on a statement go to the owner and are never raised with the sender.
+  // Words about new bank details with nothing printed to compare go to the owner and are never raised with the sender.
   const notice = at(statementRaw({ mentions_bank_change: true }), heldGreens());
   assert.deepEqual([notice.decision.action, notice.decision.urgent], ['ask-owner', true]);
   assert.equal(supplierQuery(notice.r, books().suppliers.greens).email, null);
+});
+
+test('statement: bank details that equal the confirmed payee are old news, details that stray are urgent', async () => {
+  const check = (over) => checkStatement({ statement: cleanStatement(statementRaw({ entries: statementRaw().entries.slice(0, 2), ...over })), message: email({ subject: 'Statement' }), file, books: books({ knownInvoices: heldGreens() }) });
+  // The ordinary "pay to" footer, and a standing "new bank details" notice printed with the confirmed details: nothing raised.
+  for (const mentions of [false, true]) {
+    const same = check({ mentions_bank_change: mentions, bank: { bsb: '062 000', account_number: '1234 5678' } });
+    assert.deepEqual([same.flags, same.forOwner, choose(same).action, choose(same).urgent], [[], false, 'reconcile-statement', undefined]);
+    assert.equal(JSON.stringify(same).includes('12345678') || JSON.stringify(same).includes('1234 5678'), false);
+  }
+  const strays = check({ bank: { bsb: '484-799', account_number: '55556666' } });
+  assert.deepEqual([strays.flags.map((f) => f.code), choose(strays).urgent, strays.freezeSupplier], [['bank-change-notice'], true, false]);
+  assert.equal(JSON.stringify(strays).includes('55556666'), false);
+  // The same standing wording in the covering email is not raised a second time, on a statement or an invoice.
+  const text = 'PLEASE NOTE OUR NEW BANK DETAILS EFFECTIVE 22/11/2025';
+  const pdf = { name: 's.pdf', type: 'application/pdf', data: 'JVBERi0=' };
+  const reader = { enabled: true, ask: async () => ({ raw: statementRaw({ mentions_bank_change: true, bank: { bsb: '062-000', account_number: '12345678' } }), usage: null }), read: async () => cleanRead(greensRaw({ mentions_bank_change: true })) };
+  const viaStatement = await processMessage({ message: email({ subject: 'Statement', text }), files: [pdf], reader, books: books({ knownInvoices: heldGreens() }) });
+  assert.deepEqual(viaStatement.map((r) => r.kind), ['statement']);
+  const viaInvoice = await processMessage({ message: email({ text }), files: [{ ...pdf, data: 'JVBERi1=' }], reader, books: books() });
+  assert.deepEqual([viaInvoice.map((r) => r.kind), viaInvoice[0].freezeSupplier], [['invoice'], false]);
+  // A payee held under its ABN is compared the same way.
+  const byAbn = checkStatement({ statement: cleanStatement(statementRaw({ supplier_name: 'Sample Pest Control', supplier_abn: '99888777666', mentions_bank_change: true, bank: { bsb: '065-000', account_number: '11112222' } })), message: email({ from: 'x@post.xero.com' }), file,
+    books: books({ payeesByAbn: { 99888777666: { confirmed: true, bank: { bsb: '065-000', accountNumber: '11112222' } } } }) });
+  assert.deepEqual(byAbn.flags, []);
 });
 
 test('statement: read with the short statement reading, and a document of the other kind is read again the right way', async () => {

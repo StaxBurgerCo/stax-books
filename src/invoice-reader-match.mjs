@@ -226,5 +226,5 @@ export function prepareInvoice({ reading, sender, emailText = '', mailboxStore =
     // The Workforce price list is only an agreed price once Zaynn says it is right (books.catalogueTrusted). Until then
     // nothing is compared with it, so a wrong list price can never hold a bill or send a supplier an email about price.
     catalogue: catalogueTrusted ? catalogueFor(supplier, basis) : {}, knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {} };
-  return { invoice, context, supplier, how, store, order, lines, basis, flags, catalogueTrusted };
+  return { invoice, context, supplier, how, store, order, lines, basis, flags, catalogueTrusted, standingNotice };
 }

@@ -175,8 +175,10 @@ Books holds for that supplier. It is never entered as a bill.
   the draft email asks for a copy or the right figure. The same findings are asked once, not every month.
 - An invoice Books has as paid that the supplier still lists as owing: `ask-owner`.
 - Rows dated before Books' first invoice from that supplier are not judged: Books only knows what it has read.
-- Words about new bank details on a statement go to the owner. Nothing is frozen from a statement, because
-  payments only ever use the confirmed payee list and the invoice check compares the printed details.
+- Bank details on a statement follow the invoice rule: printed details that equal the confirmed payee's raise
+  nothing, whatever the wording (suppliers print "new bank details" for a year); details that differ go to the
+  owner as urgent; wording about a change with nothing to compare also goes to the owner. Nothing is frozen from
+  a statement. The same standing wording in the covering email is not raised a second time.
 - An email whose subject says statement gets the statement reading first. If either reading finds the other
   kind of document, it is read again the right way (a second read, rare).
 - Statements skipped before this existed are forgotten once by the scheduled run and read again.
