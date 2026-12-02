@@ -26,6 +26,7 @@ import { buildLiveSnapshot, invoicedPrices } from './live-snapshot.mjs';
 import { openApprovals } from './approvals.mjs';
 import { planPaymentsFromXero, forScreen } from './payments-from-xero.mjs';
 import { billFlow, billsToTrace } from './bill-flow.mjs';
+import { basWorking, taxSetup, statementPeriods, statementDue } from './bas-working.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { samplePayroll } from '../fixtures/payroll-sample.mjs';
@@ -85,6 +86,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   const payees = env.BOOKS_KEY && access.state === 'ready' ? openPayees({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payees.sealed`, key: env.BOOKS_KEY }) : null;
   // The jobs Books runs by itself. They exist only on the hosted service with a sign-in, and start only when asked to.
   const paymentReads = new Map();
+  const basReads = new Map();
   const approvals = openApprovals({ file: `${env.BOOKS_DATA_DIR ?? './private'}/approvals.json` });
   if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, xero, payees, approvals: () => approvals.all(), audit, settings, fetcher, now });
   const stopRuns = startRuns && runs ? runs.start() : null;
@@ -269,6 +271,33 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         }
         return page(res, 200, 'Payments', paymentsPage(plans, { today, payUpTo }));
       }
+      if (get && path === '/bas') {
+        // The activity statement working for each store, on the GST basis Xero itself holds. Look-only reads, kept for thirty minutes.
+        if (!xero) return page(res, 503, 'BAS', `${nav('bas')}<h1>BAS and IAS</h1><p class="sub">This needs Xero to be connected first.</p>`);
+        const today = adelaideDay(now()), out = [];
+        for (const store of STORES) {
+          let link; try { link = xero.linkFor(store); } catch { out.push({ store, error: 'Xero is not connected for this store.' }); continue; }
+          try {
+            let read = basReads.get(store);
+            if (!read || now() - read.at > 1800000 || url.searchParams.get('fresh') === '1') {
+              const client = createXero({ ...link, settings, audit, readOnly: true, fetcher });
+              const setup = taxSetup(await client.organisation());
+              read = { at: now(), setup, periods: [] };
+              if (setup.basis && setup.cycle) {
+                const { current, last } = statementPeriods(setup.cycle, today);
+                // On a cash basis a bill paid in the period can be dated long before it: read a year further back.
+                const from = setup.basis === 'cash' ? new Date(Date.parse(`${last.from}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10) : last.from;
+                const docs = { invoices: await client.invoices({ from }), creditNotes: await client.creditNotes({ from }), moneyInAndOut: await client.moneyInAndOut({ from: last.from }), manualJournals: await client.manualJournals({ from: last.from }),
+                  payments: setup.basis === 'cash' ? await client.payments({ from: last.from }) : [], taxRates: await client.taxRates(), payRuns: await client.payRuns() };
+                read.periods = [last, current].map((p, i) => ({ ...basWorking({ basis: setup.basis, ...p, ...docs }), open: i === 1, due: statementDue({ cycle: setup.cycle, periodEnd: p.to }) }));
+              }
+              basReads.set(store, read);
+            }
+            out.push({ store, ...read });
+          } catch (error) { out.push({ store, error: String(error?.message ?? error) }); }
+        }
+        return page(res, 200, 'BAS', basPage(out, today));
+      }
       if (get && path === '/prices') return page(res, 200, 'Prices', pricesPage(invoicedPrices(runs?.invoiceResults?.(2000) ?? [])));
       if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null, (await runs?.billsEntered?.()) ?? []));
       if (get && path === '/costs') return page(res, 200, 'Costs', costsPage({ saved: costsSaved, view: url.searchParams.get('view') ?? 'both', month: url.searchParams.get('month'), reading: costsReading, canRead: connectedStores().length > 0, nav: nav('costs') }));
@@ -327,13 +356,27 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   return server;
 }
 
-const nav = (here) => `<nav><a href="./">‹ Books</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="prices" ${here === 'prices' ? 'aria-current="page"' : ''}>Prices</a><a href="payments" ${here === 'payments' ? 'aria-current="page"' : ''}>Payments</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
+const nav = (here) => `<nav><a href="./">‹ Books</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="prices" ${here === 'prices' ? 'aria-current="page"' : ''}>Prices</a><a href="payments" ${here === 'payments' ? 'aria-current="page"' : ''}>Payments</a><a href="bas" ${here === 'bas' ? 'aria-current="page"' : ''}>BAS</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
 const KIND_WORD = { invoice: 'Invoice', 'credit-note': 'Credit note', unreadable: 'Could not be read', 'not-an-invoice': 'Not an invoice', 'bank-notice': 'Bank details notice', ignored: 'No invoice attached', statement: 'Statement' };
 const ACTION_WORD = { 'enter-bill': 'Enter the bill', 'enter-service-bill': 'Enter as a service bill', 'query-supplier': 'Ask the supplier', 'apply-credit': 'Apply the credit', 'reconcile-statement': 'Check the statement', 'ask-owner': 'Needs you', file: 'File, nothing to do' };
 const dollars = (cents) => (Number.isInteger(cents) ? `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '');
 const codeOf = (x) => (typeof x === 'string' ? x : x?.code ?? '');
 const lineOf = (x) => (typeof x === 'string' ? x : [x?.code, x?.message].filter(Boolean).join(': '));
 /** What the invoice run has read from the store mailboxes. Shows reasons, never bank details. */
+const wholeDollars = (n) => `${n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString('en-AU')}`;
+const BAS_LABELS = [['G1', 'Total sales, GST included'], ['G3', 'GST-free sales'], ['G10', 'Capital purchases'], ['G11', 'Other purchases'], ['1A', 'GST on sales'], ['1B', 'GST on purchases'], ['W1', 'Wages paid'], ['W2', 'Tax withheld from wages']];
+/** The activity statement working per store. Books' own working from Xero's records: a check, not a lodgement. */
+const basPage = (stores, today) => `${nav('bas')}<h1>BAS and IAS</h1>
+  <p class="sub">Worked out from what is in each store's Xero file, on the GST basis Xero holds for that company. This is a working to check against Xero's own Activity Statement before your bookkeeper lodges. Books lodges nothing.</p>
+  ${stores.map(({ store, error, setup, periods = [], at }) => `<div class="card"><div class="label">${esc(STORE_NAME[store])}${setup?.basis ? ` · GST on ${setup.basis === 'cash' ? 'a cash' : 'an accruals'} basis, reported ${esc(setup.cycle ?? '')}` : ''}</div>
+    ${error ? `<div class="row"><div class="main"><span>${esc(error)}</span></div></div>` : !setup.basis || !setup.cycle ? `<div class="row"><div class="main"><span style="white-space:normal">Xero does not say how this company reports GST (basis: ${esc(setup.basisInXero ?? 'not set')}, period: ${esc(setup.periodInXero ?? 'not set')}), so Books will not work it out on a guess. It is set in Xero under Accounting, Advanced, Financial settings.</span></div></div>`
+      : periods.map((p) => `<h2 style="font-size:1rem;margin:14px 0 2px">${esc(p.from)} to ${esc(p.to)}${p.open ? ' · so far' : ''}</h2>
+      <div class="row"><div class="main"><span style="white-space:normal">${p.open ? `Not finished: figures up to ${esc(today)}.` : `Due ${esc(p.due)}.`} ${p.figures.net >= 0 ? `${wholeDollars(p.figures.net)} to pay` : `${wholeDollars(-p.figures.net)} refund`}${p.open ? ' so far' : ''}, from ${p.lines} lines and ${p.payRuns} pay run${p.payRuns === 1 ? '' : 's'}.</span></div></div>
+      ${BAS_LABELS.map(([k, name]) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${k}</b><span>${name}</span></div><b style="white-space:nowrap;font-weight:500">${wholeDollars(p.figures.labels[k])}</b></div>`).join('')}
+      ${p.months.length > 1 ? p.months.map((m) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(m.month)}</b><span style="white-space:normal">Wages ${dollars(m.grossCents)}, tax withheld ${dollars(m.withheldCents)}, ${m.payRuns} pay run${m.payRuns === 1 ? '' : 's'} (for a monthly IAS)</span></div></div>`).join('') : ''}
+      ${p.complete ? '' : `<div class="row"><div class="main"><span class="pill bad">Not complete</span><span style="white-space:normal;display:block">${[...p.notPlaced.map((n) => `${n.lines} line${n.lines === 1 ? '' : 's'} worth ${dollars(n.grossCents)} use the tax rate "${esc(n.taxType)}", which Books cannot place.`), ...(p.notCounted.length ? [`${p.notCounted.length} payment${p.notCounted.length === 1 ? '' : 's'} worth ${dollars(p.notCounted.reduce((t, n) => t + n.cents, 0))} are for bills or sales older than Books read, so they are not in these figures.`] : [])].join(' ')}</span></div></div>`}`).join('')
+      + `<div class="row"><div class="main"><span>Read from Xero at ${esc(new Date(at).toLocaleTimeString('en-AU', { timeZone: 'Australia/Adelaide', hour: 'numeric', minute: '2-digit' }))}. <a href="bas?fresh=1">Read again</a></span></div></div>`}</div>`).join('')}
+  <p class="sub">Not in this working yet: the fuel tax credit, PAYG instalments, and the check that sales match the bank. Sales here are what has been coded in Xero.</p>`;
 const who = (lead, tally) => (tally.length ? `${lead} ${tally.map((t) => `${esc(t.name)} (${t.count})`).join(', ')}. ` : '');
 /** This week's supplier payments, from the unpaid bills in Xero. Account numbers are never shown in full. */
 const paymentsPage = (plans, { today, payUpTo }) => `${nav('payments')}<h1>Payments</h1>

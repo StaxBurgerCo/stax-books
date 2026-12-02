@@ -138,6 +138,8 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
       transfers: ((await get('accounting', 'BankTransfers'))?.BankTransfers ?? []).filter((t) => t.FromIsReconciled === false || t.ToIsReconciled === false),
     }),
     bills: ({ modifiedSince } = {}) => pages('accounting', 'Invoices', 'Invoices', { where: 'Type=="ACCPAY"' }, { modifiedSince }),
+    /** Payments made against bills and sales, from a date: for a cash-basis activity statement. */
+    payments: ({ from } = {}) => pages('accounting', 'Payments', 'Payments', { where: from ? `Date>=${xeroDate(from)}` : undefined }),
     /** Xero's own notes on one bill: who made it, who approved it, and when. */
     billHistory: async (id) => (await get('accounting', `Invoices/${encodeURIComponent(id)}/History`))?.HistoryRecords ?? [],
     bankTransactions: ({ modifiedSince } = {}) => pages('accounting', 'BankTransactions', 'BankTransactions', {}, { modifiedSince }),
