@@ -149,6 +149,8 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
     payrollSettings: async () => (await get('payroll', 'Settings'))?.Settings ?? {},
     /** Post a draft pay run. Only after checkPayRun passes. Goes through the guard like every write. */
     postPayRun: (id, detail = {}) => write({ action: 'post-pay-run', api: 'payroll', path: `PayRuns/${encodeURIComponent(id)}`, body: [{ PayRunStatus: 'POSTED' }], detail: { payRunId: id, ...detail } }),
+    /** Enter a supplier bill as a draft. The payload comes from xeroBillFor (src/bill-entry.mjs). Goes through the guard like every write. */
+    createBill: (payload, detail = {}) => write({ action: 'enter-bill', api: 'accounting', method: 'POST', path: 'Invoices', body: { Invoices: [payload] }, detail }),
     write,
   };
 }

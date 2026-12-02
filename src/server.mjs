@@ -85,7 +85,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   // The jobs Books runs by itself. They exist only on the hosted service with a sign-in, and start only when asked to.
   const paymentReads = new Map();
   const approvals = openApprovals({ file: `${env.BOOKS_DATA_DIR ?? './private'}/approvals.json` });
-  if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, xero, payees, audit, settings, fetcher, now });
+  if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, xero, payees, approvals: () => approvals.all(), audit, settings, fetcher, now });
   const stopRuns = startRuns && runs ? runs.start() : null;
   // What each cost is, month by month (src/cost-report.mjs). Read from Xero only when the owner asks, kept on the data disk.
   const costsFile = `${env.BOOKS_DATA_DIR ?? './private'}/cost-report.json`;
@@ -263,7 +263,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         return page(res, 200, 'Payments', paymentsPage(plans, { today, payUpTo }));
       }
       if (get && path === '/prices') return page(res, 200, 'Prices', pricesPage(invoicedPrices(runs?.invoiceResults?.(2000) ?? [])));
-      if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null));
+      if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null, (await runs?.billsEntered?.()) ?? []));
       if (get && path === '/costs') return page(res, 200, 'Costs', costsPage({ saved: costsSaved, view: url.searchParams.get('view') ?? 'both', month: url.searchParams.get('month'), reading: costsReading, canRead: connectedStores().length > 0, nav: nav('costs') }));
       if (req.method === 'POST' && path === '/costs/read') {
         if (!sameSite(req)) return send(res, 403, { error: 'Not allowed.' });
@@ -343,7 +343,8 @@ const pricesPage = (suppliers) => `${nav('prices')}<h1>Prices</h1><p class="sub"
   ${suppliers.map((s) => `<div class="card"><div class="label">${esc(s.supplierName)} · ${s.items.length} item${s.items.length === 1 ? '' : 's'}</div>${s.items.map((i) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500;white-space:normal">${esc(i.item)}</b><span>${esc([i.code, i.date, i.number ? `invoice ${i.number}` : null].filter(Boolean).join(' · '))}</span></div><b style="white-space:nowrap">${dollars(i.unitCents)}<span style="font-weight:400;color:hsl(var(--muted-foreground));font-size:12px"> ${i.incGst ? 'inc GST' : 'ex GST'}</span></b></div>`).join('')}</div>`).join('')
     || '<div class="card"><div class="row"><div class="main"><span>No invoiced prices yet. They appear as invoices are matched to their supplier.</span></div></div></div>'}`;
 
-const invoicesPage = (results, job) => {
+const BILL_STATE = { entered: ['Entered in Xero', 'good'], 'in-xero': ['Already in Xero', 'good'], 'would-enter': ['Would be entered', ''], cannot: ['Not entered', 'bad'] };
+const invoicesPage = (results, job, entered = []) => {
   const tally = (values) => { const m = new Map(); for (const v of values) if (v) m.set(v, (m.get(v) ?? 0) + 1); return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(' · '); };
   const row = (r) => {
     const state = r.kind === 'invoice' ? (r.bill?.status === 'ready' ? ['Ready', 'good'] : [r.bill?.status === 'held' ? 'Held' : String(r.bill?.status ?? 'Held'), 'bad']) : r.kind === 'unreadable' ? ['Unreadable', 'bad'] : [KIND_WORD[r.kind] ?? r.kind, ''];
@@ -368,6 +369,7 @@ const invoicesPage = (results, job) => {
   return `${nav('invoices')}<h1>Invoices read</h1><p class="sub">What Books has read from the two accounts mailboxes, newest first. Test mode: nothing is entered, paid or sent.</p>
     ${job ? `<p class="sub">${esc(job.detail)}</p>` : ''}
     ${results.length ? `<div class="card"><div class="label">Totals</div><div class="row"><div class="main"><b style="font-weight:500">${results.length} read: ${esc(kinds)}</b><span>${held ? `Held for: ${esc(held)}` : 'Nothing held.'}</span>${actions ? `<span>Next steps: ${esc(actions)}</span>` : ''}</div></div></div>` : ''}
+    ${entered.length ? `<div class="card"><div class="label">Bills into Xero · ${entered.length}</div>${entered.slice(0, 60).map((b) => `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b>${esc(b.supplierName ?? 'Supplier')} · ${esc(b.number)} <span class="pill ${BILL_STATE[b.state]?.[1] ?? ''}" style="margin-left:6px;vertical-align:1px">${esc(BILL_STATE[b.state]?.[0] ?? b.state)}</span></b><span style="display:block;white-space:normal">${esc(STORE_NAME[b.store] ?? '')} · ${esc(b.why ?? '')}</span></div><b style="white-space:nowrap">${dollars(b.totalCents)}</b></div>`).join('')}</div>` : ''}
     <div class="card"><div class="label">${results.length ? 'Each one' : 'Nothing read yet'}</div>
     ${ordered.map(row).join('') || '<div class="row"><div class="main"><span>The first read happens within 15 minutes of a mailbox being connected.</span></div></div>'}</div>`;
 };

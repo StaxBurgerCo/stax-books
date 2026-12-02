@@ -11,7 +11,10 @@ import { fetchCloseFeed } from './kitchen-feed.mjs';
 import { createCloseStore } from './close-store.mjs';
 import { addDays, pullCloses } from './nightly-close.mjs';
 import { payrollJobFromEnv } from './payroll-run.mjs';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
+import { createXero } from './xero.mjs';
+import { xeroBillFor, contactFor, alreadyInXero } from './bill-entry.mjs';
+import { approvalKey } from './approvals.mjs';
 
 const SITES = ['prospect', 'grove'];
 const adelaideToday = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Adelaide' }).format(new Date(ms));
@@ -26,7 +29,7 @@ const wholeCents = (value, fallback) => (Number.isInteger(Number(value)) && Numb
  *   audit, settings  the audit log and the Books settings (mode, paused)
  * @returns {{ invoices, closes, start(): () => void, status(): Array<{ name, state: 'running'|'waiting'|'failed', detail }> }}
  */
-export function createRuns({ env = process.env, mail = null, xero = null, payees = null, audit, settings, fetcher = fetch, now = () => Date.now() }) {
+export function createRuns({ env = process.env, mail = null, xero = null, payees = null, approvals = () => ({}), invoiceStore: givenInvoiceStore = null, audit, settings, fetcher = fetch, now = () => Date.now() }) {
   const dataDir = env.BOOKS_DATA_DIR ?? './private';
   const last = { feedError: null, closes: null, closesError: null };
 
@@ -36,7 +39,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
   const loadInvoiceBooks = workforceBooksLoader({ baseUrl: env.BOOKS_WORKFORCE_URL, token: env.BOOKS_WORKFORCE_FEED_TOKEN, payees: () => payees?.forChecks() ?? {}, limits, fetcher,
     onError: (error) => { last.feedError = String(error?.message ?? error); } });
   const reader = createInvoiceReader({ apiKey: env.ANTHROPIC_API_KEY ?? '', fetcher });
-  const invoiceStore = mail ? openInvoiceStore(env.BOOKS_INVOICE_DB ?? `${dataDir}/invoices.sqlite`) : null;
+  const invoiceStore = givenInvoiceStore ?? (mail ? openInvoiceStore(env.BOOKS_INVOICE_DB ?? `${dataDir}/invoices.sqlite`) : null);
   const invoices = mail ? createInvoiceRun({ mailboxes: Object.values(mail), reader, store: invoiceStore, audit, settings, fetcher, now,
     loadInvoiceBooks: async () => { last.feedError = null; return loadInvoiceBooks(); } }) : null;
 
@@ -75,12 +78,74 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
     },
   };
 
+  // Bills into Xero: every checked invoice that is ready (or that the owner approved) becomes a draft bill in that
+  // store's Xero. Outside live mode, or on a look-only Xero link, nothing is written: Books records what it would enter.
+  const billsFile = `${dataDir}/bills-entered.json`;
+  let billsDone = null;
+  const billsLoad = async () => { if (!billsDone) { try { billsDone = JSON.parse(await readFile(billsFile, 'utf8')); } catch { billsDone = {}; } } return billsDone; };
+  const billsLast = { at: null, error: null, summary: null };
+  const bills = {
+    async runOnce() {
+      if (!xero || !invoiceStore) return { skipped: 'Xero or the mailboxes are not set up' };
+      const done = await billsLoad();
+      const decided = approvals();
+      const seen = new Set(), todo = { prospect: [], grove: [] };
+      for (const r of invoiceStore.list(600)) {
+        if (r.kind !== 'invoice' || !r.bill || !todo[r.store] || !r.invoice?.number) continue;
+        const who = r.supplier?.name ?? r.decision?.supplier?.name ?? r.issuer?.name ?? r.message?.from ?? 'Unknown sender';
+        const key = approvalKey({ store: r.store, who, number: r.invoice.number });
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const aboutBank = r.decision?.urgent === true || r.freezeSupplier === true || [...(r.flags ?? []), ...(r.check?.issues ?? [])].some((f) => /bank/.test(String(f?.code ?? f)));
+        const choice = aboutBank ? null : decided[key]?.decision ?? null;
+        const ready = choice === 'approved' || (choice !== 'set-aside' && r.bill.status === 'ready' && r.decision?.ready !== false);
+        if (!ready || ['entered', 'in-xero'].includes(done[key]?.state)) continue;
+        todo[r.store].push({ key, r });
+      }
+      const summary = { at: new Date(now()).toISOString(), entered: 0, wouldEnter: 0, inXero: 0, cannot: 0, failed: null };
+      for (const store of SITES) {
+        if (!todo[store].length) continue;
+        try {
+          const client = createXero({ ...xero.linkFor(store), settings, audit, readOnly: xero.status().readOnly !== false, fetcher });
+          const [contacts, existing] = [await client.contacts(), await client.bills({ modifiedSince: new Date(now() - 150 * 86400000).toISOString() })];
+          for (const { key, r } of todo[store].slice(0, 40)) {
+            const contact = contactFor({ abn: r.issuer?.abn ?? r.supplier?.abn ?? null, names: [r.supplier?.name, r.issuer?.name, r.bill.supplierName] }, contacts);
+            const built = xeroBillFor(r.bill, { contact });
+            const base = { at: summary.at, store, supplierName: r.bill.supplierName ?? r.supplier?.name ?? null, number: r.invoice.number, totalCents: r.bill.amountCents ?? null };
+            if (!built.ok) { done[key] = { ...base, state: 'cannot', why: built.why }; summary.cannot += 1; continue; }
+            const already = alreadyInXero(r.bill, contact, existing);
+            if (already) { done[key] = { ...base, state: 'in-xero', why: `Already in Xero (${String(already.Status ?? '').toLowerCase()}).` }; summary.inXero += 1; continue; }
+            const out = await client.createBill(built.payload, { supplier: base.supplierName, invoice: base.number, totalCents: base.totalCents, lines: built.summary.lines });
+            if (out.done) { done[key] = { ...base, state: 'entered', why: 'Entered in Xero as a draft bill.' }; summary.entered += 1; }
+            else if (out.reason === 'failed') { done[key] = { ...base, state: 'cannot', why: `Xero did not take it: ${String(out.error?.message ?? 'no reason given').slice(0, 200)}` }; summary.cannot += 1; }
+            else { done[key] = { ...base, state: 'would-enter', why: `Not entered: ${out.reason}.`, lines: built.summary.lines, gstCents: built.summary.gstCents }; summary.wouldEnter += 1; }
+          }
+        } catch (error) { summary.failed = `${store}: ${String(error?.message ?? error).slice(0, 200)}`; }
+      }
+      await mkdir(dataDir, { recursive: true });
+      await writeFile(`${billsFile}.tmp`, JSON.stringify(done));
+      await rename(`${billsFile}.tmp`, billsFile);
+      billsLast.at = summary.at; billsLast.summary = summary; billsLast.error = summary.failed;
+      return summary;
+    },
+    /** Every invoice Books has tried to enter, newest first. No bank details. */
+    async list() { return Object.values(await billsLoad()).sort((a, b) => String(b.at).localeCompare(String(a.at))); },
+    status() {
+      const s = billsLast.summary;
+      const line = !xero || !invoiceStore ? ['waiting', 'Xero and the mailboxes both need to be connected.']
+        : !s ? ['running', 'First run has not finished yet.']
+        : s.failed ? ['failed', `Could not check Xero: ${s.failed}`]
+        : ['running', `Last run: ${s.entered} entered, ${s.wouldEnter} would be entered once writing is on, ${s.inXero} already in Xero, ${s.cannot} could not be built.`];
+      return { name: 'Bills into Xero', every: 'Every 30 minutes', state: line[0], detail: line[1], at: billsLast.at };
+    },
+  };
+
   // Payroll: checks the draft pay run against Workforce, tracks super and leave. Posting stays off unless
   // BOOKS_PAYRUN_POST says otherwise, and even then goes through the write guard. See docs/payroll.md.
   const payroll = payrollJobFromEnv({ env, xeroLink: xero, audit, settings, fetcher, now });
 
   return {
-    invoices, closes, payroll,
+    invoices, closes, payroll, bills,
     /** What Books has really read, for the dashboard (src/live-snapshot.mjs). No bank details are in any of it. */
     async liveData() {
       const today = env.BOOKS_TODAY ?? adelaideToday(now());
@@ -94,6 +159,8 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
     payeesChanged: () => invoiceStore?.forgetWaitingOnPayees?.() ?? 0,
     /** What the invoice run has read so far, newest first. Bank details are never stored. */
     invoiceResults: (limit = 100) => invoiceStore?.list(limit) ?? [],
+    /** What the bills run did with each ready invoice, newest first. */
+    billsEntered: () => bills.list(),
     /** Starts both on their timers. Returns a function that stops them. */
     start({ invoiceMinutes = 15, closeHours = 3 } = {}) {
       const stops = [];
@@ -102,6 +169,13 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         const timer = setInterval(() => { closes.runOnce(); }, Math.max(1, closeHours) * 3600000);
         timer.unref?.();
         closes.runOnce();
+        stops.push(() => clearInterval(timer));
+      }
+      if (xero && invoiceStore) {
+        const run = () => { bills.runOnce().catch((error) => { billsLast.error = String(error?.message ?? error); }); };
+        const timer = setInterval(run, 30 * 60000);
+        timer.unref?.();
+        setTimeout(run, 90000).unref?.();
         stops.push(() => clearInterval(timer));
       }
       const stopPayroll = payroll.start({ everyMinutes: 30 });
@@ -129,6 +203,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         { name: 'Supplier invoices', every: 'Every 15 minutes', state: invoiceLine[0], detail: invoiceLine[1], at: run?.at ?? null },
         { name: 'Nightly till closes', every: 'Every 3 hours', state: closeLine[0], detail: closeLine[1], at: last.closes?.at ?? null },
         payroll.status(),
+        bills.status(),
       ];
     },
   };
