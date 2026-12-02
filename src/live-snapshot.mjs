@@ -4,6 +4,7 @@
 // till to bank, the payment run) is left out and the dashboard says so, rather than showing a guess.
 
 import { nightlySnapshot } from './snapshot.mjs';
+import { nightlyReport, datesBetween } from './nightly-close.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { approvalKey } from './approvals.mjs';
 
@@ -40,6 +41,29 @@ const short = (why) => { const first = String(why).split(/(?<=[.!?])\s/)[0] ?? '
 const ACTION = { 'enter-bill': 'Ready to enter as a bill', 'enter-service-bill': 'Ready to enter as a bill, no order needed', 'query-supplier': 'Query to the supplier', 'apply-credit': 'Credit to apply',
   'reconcile-statement': 'Statement to check', 'ask-owner': 'Held for you', file: 'Filed, nothing to do' };
 
+/**
+ * Each posted pay week for one store: what the till took on those days and what the pay run cost.
+ * Only read figures: sales are the till's own totals from the nightly closes, wages and super are the posted
+ * pay run's. A week is final only when every night was closed and its pay run is posted. Restaurant sales all
+ * carry GST, so sales before GST are ten elevenths of the till total.
+ * @returns {Array<{ weekStart, weekEnd, payDay, days, nightsClosed, salesIncCents, salesCents, wagesCents, superCents, labourCents, labourPct, final }>} oldest first
+ */
+export function payWeeks({ feeds = [], payrollState = null, today, toleranceCents = {}, limit = 8 }) {
+  const posted = Object.values(payrollState?.runs ?? {}).filter((r) => r.status === 'POSTED' && r.totals && r.periodStart && r.periodEnd && r.periodEnd < today)
+    .sort((a, b) => a.periodStart.localeCompare(b.periodStart)).slice(-limit);
+  return posted.map((r) => {
+    const dates = datesBetween(r.periodStart, r.periodEnd);
+    const nights = feeds.length ? nightlyReport({ feeds, dates, today, toleranceCents }).nights : [];
+    const closed = nights.filter((n) => !['not-closed', 'not-read'].includes(n.status));
+    const salesIncCents = closed.reduce((t, n) => t + n.lines.reduce((s, l) => s + (l.tillCents ?? 0), 0), 0);
+    const final = dates.length > 0 && closed.length === dates.length;
+    const salesCents = Math.round((salesIncCents * 10) / 11);
+    const wagesCents = r.totals.grossCents ?? 0, superCents = r.totals.superCents ?? r.superCents ?? 0, labourCents = wagesCents + superCents;
+    return { weekStart: r.periodStart, weekEnd: r.periodEnd, payDay: r.paymentDate, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
+      labourPct: final && salesCents > 0 ? Math.round((labourCents / salesCents) * 1000) / 10 : null, final };
+  });
+}
+
 /** Lines that say the same thing about the same supplier become one line with a count and the total. */
 function merged(holds) {
   const out = new Map();
@@ -70,7 +94,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   const holds = [], stores = {}, activity = [], prices = [], decidedList = [];
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
-    stores[key] = { name, weeks: [], takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 } };
+    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance }), takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 } };
   }
 
   // One line per invoice: the newest result for a supplier and number wins (an invoice can be read again).
@@ -134,6 +158,6 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     holds: merged(holds).sort((a, b) => (a.level === 'crit' ? 0 : 1) - (b.level === 'crit' ? 0 : 1)),
     stores, decided: decidedList, both: { weeks: [] }, prices: prices.sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent)).slice(0, 40), unpriced: [], activity, payroll: pay,
     // What the dashboard cannot show yet, in plain words, so an empty space is never read as "nothing".
-    notYet: ['Weekly profit, food cost and labour: shown once sales, bills and wages are all entered and matched for a week.', 'Till to bank: shown once the bank lines are read.', 'This week\'s payment run: shown once bills are being entered.'],
+    notYet: ['Weekly profit and food cost: shown once a week\'s bills are all entered in Xero and matched.', 'Till to bank: shown once the bank lines are read.', 'This week\'s payment run: shown once bills are being entered.'],
   };
 }

@@ -155,3 +155,20 @@ test('live snapshot: Needs you says the reason on each line, merges repeats and 
   assert.equal(sup[0].level, 'warn');
   assert.equal(sup[0].cents, 400000);
 });
+
+test('pay weeks: till sales and the posted pay run for the same days, final only when every night was closed', async () => {
+  const { payWeeks, buildLiveSnapshot } = await import('../src/live-snapshot.mjs');
+  const feed = (date, cents) => ({ schema: 'stax-books-close', version: 1, site: 'prospect', date, closed: cents != null, pulledAt: `${date}T22:00:00Z`,
+    reconciliations: cents == null ? [] : [{ id: `c-${date}`, level: 'site', createdAt: `${date}T12:45:00Z`, payments: [{ name: 'EFTPOS', sales: { recordedCents: cents, countedCents: cents } }] }] });
+  const days = (from, n) => Array.from({ length: n }, (_, i) => new Date(Date.parse(`${from}T00:00:00Z`) + i * 86400000).toISOString().slice(0, 10));
+  const feeds = [...days('2026-11-09', 7).map((d) => feed(d, 110000)), ...days('2026-11-16', 7).map((d, i) => feed(d, i === 3 ? null : 110000))];
+  const run = (id, start, end, gross, sup, status = 'POSTED') => ({ id, status, periodStart: start, periodEnd: end, paymentDate: end, superCents: sup, totals: { headCount: 9, grossCents: gross, superCents: sup, netCents: gross } });
+  const payrollState = { runs: { a: run('a', '2026-11-09', '2026-11-15', 200000, 24000), b: run('b', '2026-11-16', '2026-11-22', 210000, 25200), c: run('c', '2026-11-23', '2026-11-29', 1, 1, 'DRAFT') } };
+  const weeks = payWeeks({ feeds, payrollState, today: '2026-11-28' });
+  assert.deepEqual(weeks.map((w) => [w.weekStart, w.final, w.nightsClosed, w.salesIncCents, w.salesCents, w.labourCents, w.labourPct]), [
+    ['2026-11-09', true, 7, 770000, 700000, 224000, 32], ['2026-11-16', false, 6, 660000, 600000, 235200, null]]);
+  assert.deepEqual(payWeeks({ feeds: [], payrollState, today: '2026-11-28' }).map((w) => w.final), [false, false]);
+  const snap = buildLiveSnapshot({ today: '2026-11-28', closes: { prospect: feeds }, payroll: { version: 1, stores: { prospect: { ...payrollState, super: null, flags: [], leave: null } } } });
+  assert.equal(snap.stores.prospect.payWeeks.length, 2);
+  assert.deepEqual(snap.stores.grove.payWeeks, []);
+});

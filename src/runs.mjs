@@ -52,7 +52,18 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       try {
         const out = await pullCloses({ sites: SITES, from: addDays(today, -days), to: addDays(today, -1), today, store: closeStore,
           fetchFeed: (ask) => fetchCloseFeed({ baseUrl: env.BOOKS_KITCHEN_URL, token: env.BOOKS_FEED_TOKEN, fetcher, ...ask }) });
-        last.closes = { at: new Date(now()).toISOString(), read: out.read, failed: out.failed.length, changed: out.changed.length, firstFailure: out.failed[0]?.message ?? null };
+        // Older days Books has never read (for the weekly figures), a few each run so Kitchen is not hammered.
+        const back = Math.max(days, Math.min(70, Number(env.BOOKS_CLOSE_HISTORY_DAYS ?? 42) || 42));
+        let filled = 0;
+        for (const site of SITES) {
+          for (let n = days + 1; n <= back && filled < 24; n += 1) {
+            const date = addDays(today, -n);
+            if (await closeStore.get(site, date)) continue;
+            try { await closeStore.save(await fetchCloseFeed({ baseUrl: env.BOOKS_KITCHEN_URL, token: env.BOOKS_FEED_TOKEN, fetcher, site, date })); filled += 1; } catch { break; }
+          }
+        }
+        if (filled) await closeStore.flush();
+        last.closes = { at: new Date(now()).toISOString(), read: out.read + filled, failed: out.failed.length, changed: out.changed.length, firstFailure: out.failed[0]?.message ?? null };
         last.closesError = null;
         audit?.record({ action: 'till-closes-read', mode: settings.mode, detail: { read: out.read, failed: out.failed.length, changed: out.changed.length } });
         return last.closes;

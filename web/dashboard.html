@@ -238,7 +238,27 @@ function render() {
       <div class="bar"><i style="width:${Math.min(100, (value ?? 0) * 2)}%;background:${colour}"></i><u style="left:${target * 2}%"></u></div>
       <div class="context" style="margin-top:6px">Target ${target}% of sales</div></div>`;
 
-  const notYet = `<section class="card"><div class="label"><span>Performance</span></div><div class="strong">No closed week yet</div><div class="context">${snap.live ? (snap.notYet ?? []).map(esc).join('<br>') : 'A week shows here once its takings are matched to the bank, the pay run is posted and stock is counted.'}</div></section>`;
+  // Real weeks: the till's sales and the posted pay run, per pay week. Both stores are added only for weeks both have.
+  const payWeeks = (() => {
+    const lists = ks.map((k) => snap.stores[k].payWeeks ?? []);
+    if (!lists.length || lists.some((l) => !l.length)) return [];
+    return lists[0].map((w) => {
+      const same = lists.map((l) => l.find((x) => x.weekStart === w.weekStart && x.weekEnd === w.weekEnd));
+      if (same.some((x) => !x)) return null;
+      const t = (f) => same.reduce((a, x) => a + x[f], 0), final = same.every((x) => x.final), sales = t('salesCents'), labour = t('labourCents');
+      return { weekStart: w.weekStart, weekEnd: w.weekEnd, final, salesCents: sales, salesIncCents: t('salesIncCents'), wagesCents: t('wagesCents'), superCents: t('superCents'), labourCents: labour, nightsClosed: t('nightsClosed'), days: t('days'), labourPct: final && sales > 0 ? Math.round((labour / sales) * 1000) / 10 : null };
+    }).filter(Boolean);
+  })();
+  const lastWeek = [...payWeeks].reverse().find((w) => w.final), prevWeek = lastWeek ? [...payWeeks].reverse().find((w) => w.final && w.weekEnd < lastWeek.weekEnd) : null;
+  const weekSales = lastWeek && prevWeek && prevWeek.salesCents ? ((lastWeek.salesCents - prevWeek.salesCents) / prevWeek.salesCents) * 100 : null;
+  const liveWeeks = !payWeeks.length ? '' : `${lastWeek ? `<div class="group">Pay week to ${day(lastWeek.weekEnd)}</div>
+    <div class="tiles">
+      <div class="tile"><div class="label">Sales</div><div class="fig">${money(lastWeek.salesCents, { whole: true })}</div><div class="context">${weekSales == null ? '' : `<span class="${weekSales >= 0 ? 'good' : 'crit'}">${weekSales >= 0 ? '▲' : '▼'} ${Math.abs(weekSales).toFixed(1)}%</span> · `}before GST, from the till</div></div>
+      <div class="tile"><div class="label">Labour</div><div class="fig ${tone(lastWeek.labourPct, snap.targets.labour)}">${lastWeek.labourPct.toFixed(1)}%</div><div class="context">Target ${snap.targets.labour}% · ${money(lastWeek.labourCents, { whole: true })} wages and super</div></div>
+    </div>` : ''}
+    ${fold('weeks', 'Week by week', lastWeek ? `${payWeeks.filter((w) => w.final).length} final` : '<span class="warn">None final yet</span>', [...payWeeks].reverse().map((w) => `<div class="row"><div class="main"><b>${day(w.weekStart)} to ${day(w.weekEnd)}</b><span style="white-space:normal">${w.final ? `Sales ${money(w.salesCents, { whole: true })} before GST · wages ${plain(w.wagesCents)} · super ${plain(w.superCents)}` : `${w.nightsClosed} of ${w.days} nights closed in the till, so the week is not final · wages and super ${plain(w.labourCents)}`}</span></div><div class="fig ${w.final ? tone(w.labourPct, snap.targets.labour) : 'warn'}">${w.final ? `${w.labourPct.toFixed(1)}%<span>labour</span>` : 'Open'}</div></div>`).join('')
+      + `<div class="row"><div class="main"><span style="white-space:normal">Sales are the till's own totals for each night, less GST. Wages and super are the posted pay run for the same days. A week is final once every night is closed in the till.</span></div></div>`)}`;
+  const notYet = `${liveWeeks}<section class="card"><div class="label"><span>${lastWeek ? 'Profit and food cost' : 'Performance'}</span></div><div class="strong">${lastWeek ? 'Not shown yet' : 'No closed week yet'}</div><div class="context">${snap.live ? (snap.notYet ?? []).map(esc).join('<br>') : 'A week shows here once its takings are matched to the bank, the pay run is posted and stock is counted.'}</div></section>`;
   const up = last && prev ? last.profitCents - prev.profitCents : 0;
   const salesPct = last && prev ? ((last.salesCents - prev.salesCents) / prev.salesCents) * 100 : 0;
 
