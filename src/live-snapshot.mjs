@@ -49,7 +49,7 @@ const ACTION = { 'enter-bill': 'Ready to enter as a bill', 'enter-service-bill':
  * carry GST, so sales before GST are ten elevenths of the till total.
  * @returns {Array<{ weekStart, weekEnd, payDay, days, nightsClosed, salesIncCents, salesCents, wagesCents, superCents, labourCents, labourPct, final }>} oldest first
  */
-export function payWeeks({ feeds = [], payrollState = null, today, toleranceCents = {}, limit = 8 }) {
+export function payWeeks({ feeds = [], payrollState = null, today, toleranceCents = {}, limit = 8, costs = null, costsFrom = null }) {
   const posted = Object.values(payrollState?.runs ?? {}).filter((r) => r.status === 'POSTED' && r.totals && r.periodStart && r.periodEnd && r.periodEnd < today)
     .sort((a, b) => a.periodStart.localeCompare(b.periodStart)).slice(-limit);
   return posted.map((r) => {
@@ -60,8 +60,13 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
     const final = dates.length > 0 && closed.length === dates.length;
     const salesCents = Math.round((salesIncCents * 10) / 11);
     const wagesCents = r.totals.grossCents ?? 0, superCents = r.totals.superCents ?? r.superCents ?? 0, labourCents = wagesCents + superCents;
+    // The week's costs as Xero holds them today: only when the read reaches back to the start of the week.
+    const read = Array.isArray(costs) && costsFrom && costsFrom <= r.periodStart;
+    const cost = (group) => (read ? costs.filter((c) => c.group === group && c.date >= r.periodStart && c.date <= r.periodEnd).reduce((t, c) => t + c.netCents, 0) : null);
+    const cosCents = cost('cos'), otherCents = cost('other');
     return { weekStart: r.periodStart, weekEnd: r.periodEnd, payDay: r.paymentDate, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
-      labourPct: final && salesCents > 0 ? Math.round((labourCents / salesCents) * 1000) / 10 : null, final };
+      labourPct: final && salesCents > 0 ? Math.round((labourCents / salesCents) * 1000) / 10 : null, final,
+      cosCents, otherCents, cosPct: final && read && salesCents > 0 ? Math.round((cosCents / salesCents) * 1000) / 10 : null, resultCents: final && read ? salesCents - cosCents - otherCents - labourCents : null };
   });
 }
 
@@ -95,7 +100,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   const holds = [], stores = {}, activity = [], prices = [], decidedList = [];
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
-    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance }), takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
+    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: deposits[key]?.costs ?? null, costsFrom: deposits[key]?.from ?? null }), takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
       // Card takings against the sales deposits Xero holds: only when both have been read.
       cardBank: deposits[key]?.deposits && (closes[key] ?? []).length ? { ...tillToBank({ feeds: closes[key], deposits: deposits[key].deposits, today }), readAt: deposits[key].at } : null };
   }
@@ -161,6 +166,6 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     holds: merged(holds).sort((a, b) => (a.level === 'crit' ? 0 : 1) - (b.level === 'crit' ? 0 : 1)),
     stores, decided: decidedList, both: { weeks: [] }, prices: prices.sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent)).slice(0, 40), unpriced: [], activity, payroll: pay,
     // What the dashboard cannot show yet, in plain words, so an empty space is never read as "nothing".
-    notYet: ['Weekly profit and food cost: shown once a week\'s bills are all entered in Xero and matched.', ...(Object.values(stores).some((s) => s.cardBank) ? ['Cash, Loke and delivery app money is banked in batches, so those are listed, not matched night by night.'] : ['Till to bank: shown once the bank lines are read.']), 'This week\'s payment run: shown once bills are being entered.'],
+    notYet: [...(Object.values(stores).some((s) => s.payWeeks.some((w) => w.resultCents !== null)) ? ['The weekly result counts the bills and bank spending dated in that week that are in Xero today. A bill that reaches Xero later changes it, and a monthly bill lands whole in its own week.'] : ['Weekly result: shown once the week\'s bills are read from Xero.']), ...(Object.values(stores).some((s) => s.cardBank) ? ['Cash, Loke and delivery app money is banked in batches, so those are listed, not matched night by night.'] : ['Till to bank: shown once the bank lines are read.']), 'This week\'s payment run: shown once bills are being entered.'],
   };
 }

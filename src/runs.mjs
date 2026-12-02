@@ -14,6 +14,7 @@ import { payrollJobFromEnv } from './payroll-run.mjs';
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { createXero } from './xero.mjs';
 import { salesDeposits } from './till-to-bank.mjs';
+import { dailyCosts } from './week-costs.mjs';
 import { xeroBillFor, contactFor, alreadyInXero } from './bill-entry.mjs';
 import { approvalKey } from './approvals.mjs';
 
@@ -155,8 +156,11 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         try {
           const client = createXero({ ...xero.linkFor(store), settings, audit, readOnly: true, fetcher });
           const from = new Date(now() - 75 * 86400000).toISOString().slice(0, 10);
-          const rows = salesDeposits(await client.moneyInAndOut({ from }), await client.accounts());
+          const money = await client.moneyInAndOut({ from }), accounts = await client.accounts();
+          const rows = salesDeposits(money, accounts);
           saved[store] = { at, from, deposits: rows };
+          // The same read gives what each day cost (bills and bank spending, before GST), for the weekly result. A fault here keeps the deposits.
+          try { saved[store].costs = dailyCosts({ invoices: await client.invoices({ from }), creditNotes: await client.creditNotes({ from }), moneyInAndOut: money, accounts }); } catch (error) { failed.push(`${store} costs: ${String(error?.message ?? error).slice(0, 160)}`); }
           counts[store] = rows.length;
         } catch (error) { failed.push(`${store}: ${String(error?.message ?? error).slice(0, 160)}`); }
       }
