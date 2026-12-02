@@ -32,6 +32,8 @@ import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { samplePayroll } from '../fixtures/payroll-sample.mjs';
 import { costsPage, readCostReport } from './cost-report.mjs';
+import { openTargets, buildTargets, targetsFeed, targetsPage, feedAccess } from './targets.mjs';
+import { payWeeks } from './live-snapshot.mjs';
 
 const webDir = fileURLToPath(new URL('../web/', import.meta.url));
 const STORE_NAME = { prospect: 'Prospect', grove: 'Golden Grove' };
@@ -144,6 +146,16 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       audit.record({ store, action: 'failed:costs-read', mode: settings.mode, actor: 'owner', detail: { error: String(error?.message ?? error) } });
     }
   };
+  // The targets Books sets, and what they sit beside (src/targets.mjs). Workforce reads them through /api/targets/feed.
+  const targets = openTargets({ file: `${env.BOOKS_DATA_DIR ?? './private'}/targets.json` });
+  const targetsNow = async () => {
+    const payWeeksBy = {};
+    try {
+      const live = runs?.liveData ? await runs.liveData() : null;
+      if (live) for (const store of STORES) payWeeksBy[store] = payWeeks({ feeds: live.closes?.[store] ?? [], payrollState: live.payroll?.stores?.[store] ?? null, today: live.today, toleranceCents: { cash: 500 } });
+    } catch { /* the targets still show without the pay weeks */ }
+    return buildTargets({ targets, reports: costsSaved?.reports ?? {}, payWeeksBy });
+  };
   const addressOf = (req) => String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? 'unknown').split(',')[0].trim();
 
   // Books pages load nothing from anywhere else: their own inline style and script, and their own address for data.
@@ -190,6 +202,14 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       const path = url.pathname.replace(/\/+$/, '') || '/';
       const get = req.method === 'GET';
       if (get && path === '/api/health' || get && path === '/health') return send(res, 200, { ok: true, mode: settings.mode });
+
+      if (path === '/api/targets/feed') {
+        // Look-only, for Workforce, by the secret the two already share. Shares and supplier names only.
+        if (!get) return send(res, 405, { error: 'Read only.' });
+        const allowed = feedAccess(env.BOOKS_TARGETS_FEED_TOKEN || env.BOOKS_WORKFORCE_FEED_TOKEN, req.headers.authorization);
+        if (allowed !== 'ok') return send(res, allowed === 'off' ? 503 : 401, { error: allowed === 'off' ? 'The targets feed is not switched on.' : 'Not authorised.' });
+        return send(res, 200, targetsFeed(await targetsNow(), { now: now() }));
+      }
 
       if (access.state === 'shut') return page(res, 503, 'Books is not set up', '<h1>Books is not set up yet</h1><p class="sub">The owner password and key have not been set on the server, so every page stays shut.</p>');
       if (path === '/login') {
@@ -324,6 +344,19 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       }
       if (get && path === '/prices') return page(res, 200, 'Prices', pricesPage(invoicedPrices(runs?.invoiceResults?.(2000) ?? [])));
       if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null, (await runs?.billsEntered?.()) ?? []));
+      if (path === '/targets') {
+        const feedOn = feedAccess(env.BOOKS_TARGETS_FEED_TOKEN || env.BOOKS_WORKFORCE_FEED_TOKEN, '') !== 'off';
+        if (get) return page(res, 200, 'Targets', targetsPage({ stores: await targetsNow(), nav: nav('targets'), note: url.searchParams.get('note') ?? '', ok: url.searchParams.get('ok') === '1', feedOn }));
+        if (req.method === 'POST') {
+          if (!sameSite(req) || (hosted && access.state !== 'ready')) return send(res, 403, { error: 'Not allowed.' });
+          const body = await form(req), store = body.get('store');
+          try {
+            const saved = targets.set(store, { wages: body.get('wages'), purchases: body.get('purchases') }, new Date(now()).toISOString());
+            audit.record({ store, action: 'targets-set', mode: settings.mode, actor: 'owner', detail: { wagesBp: saved.wagesBp, purchasesBp: saved.purchasesBp } });
+            return redirect(res, `targets?ok=1&note=${encodeURIComponent(`${STORE_NAME[store]}: wages ${saved.wagesBp / 100}%, food, drinks and packaging ${saved.purchasesBp / 100}%. Workforce picks this up within the hour.`)}`);
+          } catch (error) { return redirect(res, `targets?note=${encodeURIComponent(error.message)}`); }
+        }
+      }
       if (get && path === '/costs') return page(res, 200, 'Costs', costsPage({ saved: costsSaved, view: url.searchParams.get('view') ?? 'both', month: url.searchParams.get('month'), reading: costsReading, canRead: connectedStores().length > 0, nav: nav('costs') }));
       if (req.method === 'POST' && path === '/costs/read') {
         if (!sameSite(req)) return send(res, 403, { error: 'Not allowed.' });
@@ -380,7 +413,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   return server;
 }
 
-const nav = (here) => `<nav><a href="./">‹ Books</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="prices" ${here === 'prices' ? 'aria-current="page"' : ''}>Prices</a><a href="payments" ${here === 'payments' ? 'aria-current="page"' : ''}>Payments</a><a href="due" ${here === 'due' ? 'aria-current="page"' : ''}>Due</a><a href="bas" ${here === 'bas' ? 'aria-current="page"' : ''}>BAS</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
+const nav = (here) => `<nav><a href="./">‹ Books</a><a href="targets" ${here === 'targets' ? 'aria-current="page"' : ''}>Targets</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="prices" ${here === 'prices' ? 'aria-current="page"' : ''}>Prices</a><a href="payments" ${here === 'payments' ? 'aria-current="page"' : ''}>Payments</a><a href="due" ${here === 'due' ? 'aria-current="page"' : ''}>Due</a><a href="bas" ${here === 'bas' ? 'aria-current="page"' : ''}>BAS</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Connections</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
 const KIND_WORD = { invoice: 'Invoice', 'credit-note': 'Credit note', unreadable: 'Could not be read', 'not-an-invoice': 'Not an invoice', 'bank-notice': 'Bank details notice', ignored: 'No invoice attached', statement: 'Statement' };
 const ACTION_WORD = { 'enter-bill': 'Enter the bill', 'enter-service-bill': 'Enter as a service bill', 'query-supplier': 'Ask the supplier', 'apply-credit': 'Apply the credit', 'reconcile-statement': 'Check the statement', 'ask-owner': 'Needs you', file: 'File, nothing to do' };
 const dollars = (cents) => (Number.isInteger(cents) ? `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '');

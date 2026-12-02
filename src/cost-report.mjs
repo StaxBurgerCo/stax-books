@@ -10,6 +10,7 @@ import { SHARED_LINES, GROUPS, detailedPnl } from './chart-of-accounts.mjs';
 import { documentLines } from './xero-audit.mjs';
 import { lastWholeMonths, monthRange } from './xero.mjs';
 import { formatCents } from './money.mjs';
+import { foodBySupplier } from './targets.mjs';
 
 export const STORE_NAMES = { prospect: 'Prospect', grove: 'Golden Grove' };
 const GROUP_NAMES = { sales: 'Sales', otherIncome: 'Other income', foodCost: 'Food, drinks and packaging', labour: 'Labour', runningCosts: 'Running costs' };
@@ -91,7 +92,8 @@ export async function readCostReport({ xero, store, today, monthsBack = 12 }) {
     manualJournals: await xero.manualJournals({ from }),
     creditNotes: await xero.creditNotes({ from }),
   }).filter((l) => l.date && l.date >= from && l.date <= to);
-  return costReport({ store, accounts, months: pnl, lines });
+  // What was bought from each supplier on the food, drinks and packaging lines, for the Targets page (src/targets.mjs).
+  return { ...costReport({ store, accounts, months: pnl, lines }), foodBySupplier: foodBySupplier(store, lines) };
 }
 
 // ---------------------------------------------------------------------------------------------

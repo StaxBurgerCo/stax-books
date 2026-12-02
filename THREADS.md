@@ -18,6 +18,7 @@ The code lives in the private GitHub repo `StaxBurgerCo/stax-books` (since 29 No
 | One set of profit and loss lines for both stores | Unify the Xero accounts across both stores | `src/chart-of-accounts.mjs`, `tests/chart-of-accounts.test.mjs`, `docs/chart-of-accounts.md`, the Costs page `src/cost-report.mjs`, `tests/cost-report.test.mjs` (wired in `src/server.mjs` at `/costs`) |
 | Supplier invoices, one mailbox per store (`BOOKS_MAIL_PROSPECT`, `BOOKS_MAIL_GROVE`) | Read supplier invoices from accounts inbox | `src/mailbox*.mjs`, `src/invoice-reader*.mjs`, `scripts/read-invoice.mjs`, `tests/invoices.test.mjs`, `docs/accounts-mailbox.md`; output fits `checkInvoice(invoice, …)` in `src/invoice-checks.mjs` |
 | Payroll: pay run checks against Workforce, posting, super, leave, award rates | Automate pay runs and super in Books | `src/{xero-payroll,payroll-feed,payroll-match,payroll-run,super-tracker,leave-owed,award-rates}.mjs`, `scripts/payroll.mjs`, `tests/payroll.test.mjs`, `fixtures/payroll-sample.mjs`, `docs/payroll.md`; Workforce side `server/books-payroll-feed.mjs` |
+| Targets for wages and purchases, and the feed Workforce holds the roster and orders to | Set Books targets and enforce them in Workforce | `src/targets.mjs`, `tests/targets.test.mjs`, `docs/targets.md` (wired in `src/server.mjs` at `/targets` and `/api/targets/feed`); Workforce side `server/books-targets.mjs` |
 
 ## How the pieces meet
 - Invoice reader → `checkInvoice` → `planPaymentRun` → `buildAba`.
