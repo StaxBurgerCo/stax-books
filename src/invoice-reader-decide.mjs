@@ -92,6 +92,8 @@ export function decide(result, { register = [], knownInvoices = [], limits = {},
     const payee = result.supplier || held?.confirmed ? null : 'They are not on the confirmed payee list yet.';
     return { ...d('enter-service-bill', `${who} (${known.entry.what}) invoice ${result.invoice.number} for ${formatCents(total)}. ${service ? 'No order is expected for this supplier.' : 'They are not ordered from in Workforce, so there is no order to match.'}`, { ...tag, amountCents: total }), ...(payee ? { ready: false, waitingOn: payee } : {}) };
   }
+  // A second copy of an invoice Books already holds is filed. Nobody is asked anything.
+  if (toSupplier.length && !toOwner.length && toSupplier.every((i) => i.code === 'duplicate')) return d('file', `${who} invoice ${result.invoice.number}: a second copy of an invoice Books already holds.`, tag);
   if (toSupplier.length && !toOwner.length) {
     const held = result.check?.heldCents ?? 0;
     return d('query-supplier', `${who} invoice ${result.invoice.number}: ${toSupplier.map((i) => i.message).join(' ')}${held ? ` ${formatCents(held)} is held until they answer; the rest can be paid.` : ''}`, { ...tag, amountCents: held, reasons: toSupplier.map((i) => i.code) });

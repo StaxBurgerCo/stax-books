@@ -230,33 +230,36 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     }
     // Price changes are against what the same supplier last invoiced for the item (the price list is built from invoices).
     for (const c of r.priceChanges ?? []) {
+      // Three times the price or a third of it is a pack size read differently (each against a carton), not a price change.
+      if (c.toCents >= c.fromCents * 3 || c.toCents * 3 <= c.fromCents) continue;
       if (!(c.fromCents > 0) || !Number.isInteger(c.toCents) || prices.some((p) => p.supplierName === who && p.sku === c.sku)) continue;
       const qty = r.bill?.lines?.find((l) => l.sku === c.sku)?.qty;
       const again = invoiceResults.filter((x) => x !== r && (x.supplier?.name ?? null) === who && (x.bill?.lines ?? []).some((l) => l.sku === c.sku && l.unitCents === c.toCents)).length;
       prices.push({ sku: c.sku, item: c.name ?? c.sku, supplierName: who, direction: c.direction, percent: c.percent, fromCents: c.fromCents, toCents: c.toCents, lastSeen: day(r.invoice?.date ?? r.at),
         likelyPermanent: again > 0, lastCents: Number.isFinite(qty) ? Math.round((c.toCents - c.fromCents) * qty) : 0 });
     }
-    if (activity.length < 12) activity.push({ store, at: day(r.at), what: `${who}${r.invoice?.number ? ` invoice ${r.invoice.number}` : r.kind === 'statement' ? ' statement' : ''}${d?.why ? `: ${String(d.why).slice(0, 160)}` : ''}`,
+    if (activity.length < 12) activity.push({ store, at: day(r.at), what: `${who}${r.invoice?.number ? ` invoice ${r.invoice.number}` : r.kind === 'statement' ? ' statement' : ''}${d?.why ? `: ${String(d.why).replace(new RegExp(`^${who.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( invoice \\S+| statement)?:\\s*`), '').slice(0, 160)}` : ''}`,
       result: decided === 'approved' ? 'Approved by you' : decided === 'set-aside' ? 'Set aside by you' : answered ? settled.why : d ? ACTION[d.action] ?? d.action : ready ? 'Ready' : 'Held' });
   }
 
   const pay = payroll ? payrollSnapshot(payroll, { today }) : null;
-  // Payroll: one line per store for super, however many pay runs it covers.
+  // Payroll: one line per store for super, whatever the checks found and however many pay runs it covers.
+  // Xero's own figure for super still owed is the one shown when Xero gives it; otherwise the late pay runs.
   const superBy = new Map();
   for (const h of pay?.holds ?? []) {
     if (h.who !== 'Super') { holds.push(h); continue; }
-    const list = superBy.get(`${h.store}|${h.kind}`) ?? [];
-    list.push(h);
-    superBy.set(`${h.store}|${h.kind}`, list);
+    superBy.set(h.store, [...(superBy.get(h.store) ?? []), h]);
   }
   for (const list of superBy.values()) {
-    const first = list[0], total = list.reduce((t, h) => t + (h.cents ?? 0), 0);
-    const unseen = list.filter((h) => /no payment has been seen/.test(h.detail ?? '')).length;
-    if (list.length === 1) holds.push(first);
-    // Many pay runs in a row with no payment seen: Books cannot say whether super was paid another way or is owed, so it says only that.
-    else if (first.kind === 'Late' && unseen >= 3) holds.push({ ...first, kind: `Books cannot see the super payments for ${unseen} pay runs`, level: 'warn', cents: total,
-      detail: `Books looks in Xero for the money leaving the bank for each pay run's super and found none for ${unseen} pay runs in a row. Books cannot tell from that whether they were paid another way or are still owed. Check Xero, Payroll, Superannuation.` });
-    else holds.push({ ...first, kind: `${first.kind}, ${list.length} pay runs`, cents: total, detail: list.slice(0, 4).map((h) => h.detail).join(' ') + (list.length > 4 ? ` And ${list.length - 4} more.` : '') });
+    const owed = list.find((h) => h.kind === 'Xero shows super still owed'), late = list.filter((h) => h.kind === 'Late');
+    const unseen = late.filter((h) => /no payment has been seen/.test(h.detail ?? '')).length;
+    const first = owed ?? late[0] ?? list[0];
+    const said = [...new Set((owed ? [owed, ...list.filter((h) => h !== owed && h.kind !== 'Late')] : list).map((h) => String(h.detail ?? '').trim()).filter(Boolean))];
+    const lateNote = late.length ? `${late.length} pay run${late.length === 1 ? ' is' : 's are'} past the date super was due.` : '';
+    holds.push({ ...first, level: !owed && unseen >= 3 ? 'warn' : list.some((h) => h.level === 'crit') ? 'crit' : first.level,
+      kind: owed ? owed.kind : late.length > 1 ? (unseen >= 3 ? `Books cannot see the super payments for ${unseen} pay runs` : `Late, ${late.length} pay runs`) : first.kind,
+      cents: owed ? owed.cents : late.length ? late.reduce((t, h) => t + (h.cents ?? 0), 0) : first.cents,
+      detail: [...(owed ? [said[0], lateNote, ...said.slice(1, 3)] : said.slice(0, 3))].filter(Boolean).join(' ').slice(0, 600) });
   }
 
   return {

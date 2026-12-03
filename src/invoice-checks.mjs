@@ -64,7 +64,7 @@ export function checkInvoice(invoice, context) {
 
   // Duplicates: same supplier and number, or same supplier, date and total.
   const dup = knownInvoices.find((k) => k.supplierId === invoice.supplierId &&
-    (norm(k.number) === norm(invoice.number) || (k.date === invoice.date && k.totalCents === invoice.totalCents)));
+    (norm(k.number) === norm(invoice.number) || ((!norm(k.number) || !norm(invoice.number)) && k.date === invoice.date && k.totalCents === invoice.totalCents)));
   if (dup) {
     issues.push(issue('duplicate', TO_SUPPLIER, `Looks like a copy of invoice ${dup.number}, already entered.`, { blocksEntry: true }));
   }
@@ -78,7 +78,8 @@ export function checkInvoice(invoice, context) {
     // sumChecked: the reader already proved quantity x price = line amount exactly (prices with part cents).
     if (!line.sumChecked && line.qty != null && line.unitCents != null) {
       const expected = Math.round(line.qty * line.unitCents);
-      if (Math.abs(expected - line.lineCents) > 1) {
+      const weighed = line.qty === 1 && line.unitCents > 0 && line.lineCents >= line.unitCents * 2 && line.lineCents <= line.unitCents * 400;
+      if (Math.abs(expected - line.lineCents) > 1 && !weighed) {
         issues.push(issue('line-sum', TO_SUPPLIER,
           `"${line.description ?? line.sku}": ${line.qty} at ${line.unitCents} cents is not ${line.lineCents} cents.`, { sku: line.sku }));
       }

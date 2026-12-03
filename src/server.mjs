@@ -24,6 +24,7 @@ import { withLedger, ledgerHealth } from './xero-ledger.mjs';
 import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
 import { buildLiveSnapshot, invoicedPrices } from './live-snapshot.mjs';
+import { settleFromHistory } from './xero-history.mjs';
 import { openApprovals } from './approvals.mjs';
 import { planPaymentsFromXero, forScreen } from './payments-from-xero.mjs';
 import { billFlow, billsToTrace } from './bill-flow.mjs';
@@ -456,7 +457,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       }
       if (get && path === '/bank') { const d = (await runs?.liveData?.())?.deposits ?? {}; return page(res, 200, 'Bank lines', bankPage(STORES.map((store) => ({ store, readAt: d[store]?.at ?? null, why: runs?.status?.().find((j) => j.name === 'Sales money in the bank')?.detail ?? null, ...(d[store]?.allocation ?? { payees: null }) })))); }
       if (get && path === '/prices') return page(res, 200, 'Prices', pricesPage(invoicedPrices(runs?.invoiceResults?.(2000) ?? [])));
-      if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null, (await runs?.billsEntered?.()) ?? []));
+      if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null, (await runs?.billsEntered?.()) ?? [], Object.fromEntries(Object.entries((await runs?.liveData?.())?.deposits ?? {}).map(([k, v]) => [k, v?.history ?? null]))));
       if (path === '/targets') {
         const feedOn = feedAccess(env.BOOKS_TARGETS_FEED_TOKEN || env.BOOKS_WORKFORCE_FEED_TOKEN, '') !== 'off';
         if (get) return page(res, 200, 'Targets', targetsPage({ stores: await targetsNow(), nav: nav('targets'), note: url.searchParams.get('note') ?? '', ok: url.searchParams.get('ok') === '1', feedOn }));
@@ -609,7 +610,7 @@ const pricesPage = (suppliers) => `${nav('prices')}<h1>Prices</h1><details class
     || '<div class="card"><div class="row"><div class="main"><span>No invoiced prices yet. They appear as invoices are matched to their supplier.</span></div></div></div>'}</div>`;
 
 const BILL_STATE = { entered: ['Entered in Xero', 'good'], 'in-xero': ['Already in Xero', 'good'], 'would-enter': ['Would be entered', ''], cannot: ['Not entered', 'bad'] };
-const invoicesPage = (results, job, entered = []) => {
+const invoicesPage = (results, job, entered = [], history = {}) => {
   const tally = (values) => { const m = new Map(); for (const v of values) if (v) m.set(v, (m.get(v) ?? 0) + 1); return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(' · '); };
   const row = (r) => {
     const state = r.kind === 'invoice' ? (r.bill?.status === 'ready' ? ['Ready', 'good'] : [r.bill?.status === 'held' ? 'Held' : String(r.bill?.status ?? 'Held'), 'bad']) : r.kind === 'unreadable' ? ['Unreadable', 'bad'] : [KIND_WORD[r.kind] ?? r.kind, ''];
@@ -617,7 +618,12 @@ const invoicesPage = (results, job, entered = []) => {
       .filter(Boolean).map(String).filter((v, i, all) => all.indexOf(v) === i).slice(0, 8);
     const who = r.supplier?.name ?? r.decision?.supplier?.name ?? r.issuer?.name ?? 'No supplier matched';
     const d = r.decision ?? null;
-    const next = d ? `${d.urgent ? 'Urgent. ' : ''}${ACTION_WORD[d.action] ?? d.action}${d.action === 'file' || d.action === 'ask-owner' ? '' : d.ready ? ' (ready)' : ' (not ready yet)'}${d.waitingOn ? `, waiting on ${d.waitingOn}` : ''}. ${d.why ?? ''}`.trim() : null;
+    // The same answer the overview gives: a question the store's own Xero file settles is not asked here either.
+    const settled = d?.action === 'ask-owner' && !d.urgent && history[r.store] ? settleFromHistory(r, history[r.store]) : null;
+    const answered = settled && ['in-xero', 'regular', 'statement-agrees'].includes(settled.state);
+    if (answered) state.splice(0, 2, 'Settled from Xero', 'good');
+    else if (d?.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') && r.kind === 'invoice') state.splice(0, 2, 'Ready', 'good');
+    const next = answered ? settled.why : d ? `${d.urgent ? 'Urgent. ' : ''}${ACTION_WORD[d.action] ?? d.action}${d.action === 'file' || d.action === 'ask-owner' ? '' : d.ready ? ' (ready)' : ' (not ready yet)'}${d.waitingOn ? `, waiting on: ${String(d.waitingOn).replace(/\.$/, '')}` : ''}. ${d.why ?? ''}`.trim() : null;
     const owing = r.kind === 'statement' && Number.isInteger(r.statement?.owingCents) ? r.statement.owingCents : d?.amountCents;
     const weighed = (r.invoice?.lines ?? []).filter((l) => l.byWeight === true).length;
     const facts = [STORE_NAME[r.store] ?? null, String(r.invoice?.date ?? r.at ?? '').slice(0, 10), r.supplier?.matchedBy ? `matched by ${r.supplier.matchedBy}` : null, r.order?.id ? `order ${r.order.id}` : r.kind === 'invoice' ? 'no order' : null, weighed ? `${weighed} line${weighed === 1 ? '' : 's'} by weight` : null];
