@@ -85,7 +85,7 @@ test('server: the BAS page works each store out on the basis Xero holds, look-on
     const signIn = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password: PASSWORD }) });
     const cookie = signIn.headers.get('set-cookie').split(';')[0];
     const html = await (await fetch(`${base}/bas`, { headers: { cookie } })).text();
-    for (const text of ['Prospect · GST on an accruals basis, reported quarterly', '$11,000', '$1,000 to pay so far', 'Books will not work it out on a guess', 'Books lodges nothing', 'Balances in Xero today', 'GST owed <span class="pill">Agrees</span>', 'Loan between the two companies', '$50.00 apart']) assert.ok(html.includes(text), text);
+    for (const text of ['Prospect · GST on an accruals basis, reported quarterly', '$11,000', 'To pay so far', '$1,000', 'No GST basis or period is set in Xero', 'Books lodges nothing', 'Balances in Xero today', 'GST owed <span class="pill">Agrees</span>', 'Loan between the two companies', '$50.00 apart']) assert.ok(html.includes(text), text);
     assert.ok(calls.every((c) => c.startsWith('GET ')));
   } finally { server.close(); }
 });
