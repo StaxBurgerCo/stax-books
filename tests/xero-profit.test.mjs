@@ -26,7 +26,11 @@ test('xero profit: the last whole Monday to Sunday weeks and the month to date',
 test('xero profit: what Xero holds that is not matched to a bank line, as counts and totals', () => {
   const u = unreconciledSummary({ moneyInAndOut: [{ Type: 'SPEND', Status: 'AUTHORISED', Total: 12.5, DateString: '2026-11-20T00:00:00' }, { Type: 'RECEIVE', Status: 'AUTHORISED', Total: 100, DateString: '2026-11-25T00:00:00' }, { Type: 'SPEND', Status: 'DELETED', Total: 9 }],
     payments: [{ Amount: 40, DateString: '2026-11-18T00:00:00' }], transfers: [{}] });
-  assert.deepEqual(u, { spend: { count: 1, cents: 1250 }, receive: { count: 1, cents: 10000 }, payments: { count: 1, cents: 4000 }, transfers: { count: 1 }, count: 4, oldest: '2026-11-18' });
+  assert.deepEqual(u, { spend: { count: 1, cents: 1250 }, receive: { count: 1, cents: 10000 }, payments: { count: 1, cents: 4000 }, notThroughBank: { count: 0 }, transfers: { count: 1 }, count: 4, oldest: '2026-11-18' });
+  // With the chart of accounts: a payment through a clearing account is never waiting on a bank line, and Xero's own date form is read.
+  const accounts = [{ AccountID: 'bank-1', Type: 'BANK' }, { AccountID: 'clear-1', Type: 'CURRLIAB' }];
+  const v = unreconciledSummary({ payments: [{ Amount: 40, Date: '/Date(1795651200000+0000)/', Account: { AccountID: 'bank-1' } }, { Amount: 9000, Date: '/Date(1790000000000+0000)/', Account: { AccountID: 'clear-1' } }] }, accounts);
+  assert.deepEqual([v.payments, v.notThroughBank, v.count, v.oldest], [{ count: 1, cents: 4000 }, { count: 1 }, 1, new Date(1795651200000).toISOString().slice(0, 10)]);
 });
 
 test('live snapshot: a pay week carries Xero\'s profit only for exactly its dates and only when proven', async () => {

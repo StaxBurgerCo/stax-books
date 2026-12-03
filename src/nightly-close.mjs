@@ -144,7 +144,8 @@ export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, to
     let status;
     if (closes.length === 0) status = readDates.has(night.date) ? 'not-closed' : 'not-read';
     else if (rows.mixedLevels || rows.unmapped.length || flags.some((f) => f.startsWith('Cash float unknown') || f.startsWith('Money was taken out'))) status = 'check';
-    else status = lines.every((l) => l.status === 'ok' || l.status === 'bank-only') ? 'ok' : 'variance';
+    // A night whose only gap is something nobody counted is a night to look at, not money over or short.
+    else status = lines.every((l) => l.status === 'ok' || l.status === 'bank-only') ? 'ok' : lines.every((l) => ['ok', 'bank-only', 'not-counted'].includes(l.status)) ? 'check' : 'variance';
 
     const bankState = takings ? (takings.days[night.date] ?? (closes.length ? 'matched' : null)) : null;
     const varianceCents = lines.reduce((t, l) => t + (l.status === 'short' || l.status === 'over' ? l.varianceCents : 0), 0);

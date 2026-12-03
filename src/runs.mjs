@@ -211,7 +211,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
             saved[store].profit = read;
           });
           // What is in Xero but not matched to a bank line yet. Until those are matched, Xero's profit can still move.
-          await part('unreconciled', async () => { saved[store].unreconciled = unreconciledSummary(await client.unreconciled()); });
+          await part('unreconciled', async () => { saved[store].unreconciled = unreconciledSummary(await client.unreconciled(), accounts); });
         } catch (error) { failed.push(`${store}: ${why(error)}`); if (error?.dailyLimit) until = Math.max(until ?? 0, error.until); }
       }
       await keep();

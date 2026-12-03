@@ -31,7 +31,7 @@ export function nightlySnapshot(key, feeds, today, toleranceCents, holds) {
   for (const n of nights) {
     if (n.status === 'variance') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: `${formatCents(Math.abs(n.varianceCents))} ${n.varianceCents < 0 ? 'short' : 'over'} at close`, level: 'warn', cents: 0, ref: n.date, area: 'close', detail: 'The cash counted at close did not match the till. Check the count with the store.' });
     else if (n.status === 'not-closed') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: 'Till was not closed in Lightspeed', level: 'warn', cents: 0, ref: n.date, area: 'close', detail: 'Nobody closed the till in Lightspeed that night, so that day cannot be proven yet.' });
-    else if (n.status === 'check') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: n.flags[0] ?? 'Needs a look', level: 'warn', cents: 0, ref: n.date, area: 'close' });
+    else if (n.status === 'check') holds.push({ store: key, who: `Till count, ${label(n.date)}`, kind: /^Not counted: cash/.test(n.flags[0] ?? '') ? 'Cash was not counted at close' : n.flags[0] ?? 'Needs a look', level: 'warn', cents: 0, ref: n.date, area: 'close' });
   }
   return { nights, countedNights: nights.filter((n) => n.status === 'ok').length, totalNights: nights.length, varianceCents: report.varianceCents };
 }

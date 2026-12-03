@@ -43,12 +43,16 @@ export function profitPeriods(today, count = 8) {
 }
 
 /** What Xero holds that is not matched to a bank line yet: a count and a total per kind. Amounts only. */
-export function unreconciledSummary({ moneyInAndOut = [], payments = [], transfers = [] } = {}) {
+export function unreconciledSummary({ moneyInAndOut = [], payments: everyPayment = [], transfers = [] } = {}, accounts = null) {
   const cents = (v) => Math.round(Number(v ?? 0) * 100);
+  // Only a payment through a bank account can ever be matched to a bank line. One made through a clearing or loan account never will be, so it is not waiting on anything.
+  const banks = Array.isArray(accounts) ? new Set(accounts.filter((a) => a.Type === 'BANK').map((a) => a.AccountID)) : null;
+  const payments = banks ? everyPayment.filter((p) => banks.has(p.Account?.AccountID)) : everyPayment;
+  const day = (x) => { const s = String(x.DateString ?? ''); if (s) return s.slice(0, 10); const ms = Number(/\((-?\d+)/.exec(String(x.Date ?? ''))?.[1]); return Number.isFinite(ms) && ms ? new Date(ms).toISOString().slice(0, 10) : ''; };
   const live = moneyInAndOut.filter((b) => b.Status !== 'DELETED' && b.Status !== 'VOIDED');
   const out = live.filter((b) => String(b.Type ?? '').startsWith('SPEND')), inn = live.filter((b) => String(b.Type ?? '').startsWith('RECEIVE'));
-  const dates = [...live, ...payments].map((x) => String(x.DateString ?? '').slice(0, 10)).filter(Boolean).sort();
+  const dates = [...live, ...payments].map(day).filter(Boolean).sort();
   return { spend: { count: out.length, cents: out.reduce((t, b) => t + cents(b.Total), 0) }, receive: { count: inn.length, cents: inn.reduce((t, b) => t + cents(b.Total), 0) },
-    payments: { count: payments.length, cents: payments.reduce((t, p) => t + cents(p.Amount), 0) }, transfers: { count: transfers.length },
+    payments: { count: payments.length, cents: payments.reduce((t, p) => t + cents(p.Amount), 0) }, notThroughBank: { count: everyPayment.length - payments.length }, transfers: { count: transfers.length },
     count: live.length + payments.length + transfers.length, oldest: dates[0] ?? null };
 }
