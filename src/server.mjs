@@ -23,7 +23,7 @@ import { createXero, xeroHealth, keepXeroLimits, xeroCallsLeft } from './xero.mj
 import { withLedger, ledgerHealth } from './xero-ledger.mjs';
 import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
-import { buildLiveSnapshot, invoicedPrices } from './live-snapshot.mjs';
+import { buildLiveSnapshot, invoicedPrices, rejudge } from './live-snapshot.mjs';
 import { settleFromHistory } from './xero-history.mjs';
 import { openApprovals } from './approvals.mjs';
 import { planPaymentsFromXero, forScreen } from './payments-from-xero.mjs';
@@ -457,7 +457,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       }
       if (get && path === '/bank') { const d = (await runs?.liveData?.())?.deposits ?? {}; return page(res, 200, 'Bank lines', bankPage(STORES.map((store) => ({ store, readAt: d[store]?.at ?? null, why: runs?.status?.().find((j) => j.name === 'Sales money in the bank')?.detail ?? null, ...(d[store]?.allocation ?? { payees: null }) })))); }
       if (get && path === '/prices') return page(res, 200, 'Prices', pricesPage(invoicedPrices(runs?.invoiceResults?.(2000) ?? [])));
-      if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null, (await runs?.billsEntered?.()) ?? [], Object.fromEntries(Object.entries((await runs?.liveData?.())?.deposits ?? {}).map(([k, v]) => [k, v?.history ?? null]))));
+      if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage((runs?.invoiceResults?.(100) ?? []).map(rejudge), runs?.status?.()[0] ?? null, (await runs?.billsEntered?.()) ?? [], Object.fromEntries(Object.entries((await runs?.liveData?.())?.deposits ?? {}).map(([k, v]) => [k, v?.history ?? null]))));
       if (path === '/targets') {
         const feedOn = feedAccess(env.BOOKS_TARGETS_FEED_TOKEN || env.BOOKS_WORKFORCE_FEED_TOKEN, '') !== 'off';
         if (get) return page(res, 200, 'Targets', targetsPage({ stores: await targetsNow(), nav: nav('targets'), note: url.searchParams.get('note') ?? '', ok: url.searchParams.get('ok') === '1', feedOn }));

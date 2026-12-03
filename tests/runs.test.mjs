@@ -228,3 +228,16 @@ test('pay weeks: fixed costs take an even share of the weeks read, with what was
   assert.deepEqual(weeks.map((w) => [w.piles.fixedCents, w.piles.fixedPaidCents]), [[100000, 400000], [100000, 0], [100000, 0], [100000, 0]]);
   assert.deepEqual(weeks.map((w) => w.trueCents), [500000, 500000, 500000, 500000]);
 });
+
+test('an invoice read under an old rule gets today\'s answer: by-weight lines and copies are not supplier queries', async () => {
+  const { rejudge } = await import('../src/live-snapshot.mjs');
+  const base = (issues, lines = []) => ({ kind: 'invoice', invoice: { number: 'A-10', lines }, check: { issues }, decision: { action: 'query-supplier', ready: true, why: 'old', reasons: issues.map((i) => i.code) } });
+  const weight = base([{ code: 'line-sum', to: 'supplier', sku: 'CH1', message: '"Sample chicken R.W": 1 at 1200 cents is not 63601 cents.' }], [{ sku: 'CH1', qty: 1, unitCents: 1200, lineCents: 63601 }]);
+  assert.equal(rejudge(weight).decision.action, 'file');
+  assert.match(rejudge(weight).decision.why, /by weight/);
+  assert.match(rejudge(base([{ code: 'duplicate', to: 'supplier', message: 'Looks like a copy of invoice A-10, already entered.' }])).decision.why, /second copy/);
+  assert.equal(rejudge(base([{ code: 'duplicate', to: 'supplier', message: 'Looks like a copy of invoice A-08, already entered.' }])).decision.action, 'file');
+  // A real sum error and a real short delivery still go to the supplier.
+  const wrong = base([{ code: 'line-sum', to: 'supplier', sku: 'B1', message: '"Sample buns": 4 at 500 cents is not 2500 cents.' }], [{ sku: 'B1', qty: 4, unitCents: 500, lineCents: 2500 }]);
+  assert.equal(rejudge(wrong).decision.action, 'query-supplier');
+});

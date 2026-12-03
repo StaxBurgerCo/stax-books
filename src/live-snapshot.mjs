@@ -145,6 +145,27 @@ function merged(holds) {
  * @param {object} o.approvals         the owner's decisions on held invoices, from openApprovals().all()
  * @param {object} o.settings          { mode, paused }
  */
+/**
+ * An invoice read before a rule was mended keeps the old answer in its saved result. This gives it today's answer for the two
+ * questions that were never real: a line billed by weight (one of something at a price per kilo) and a "copy" of an invoice.
+ * A second copy of the same number is filed; a different number is not a copy at all. Nothing else about the result changes.
+ */
+export function rejudge(r) {
+  const d = r?.decision;
+  if (r?.kind !== 'invoice' || d?.action !== 'query-supplier') return r;
+  const lines = r.invoice?.lines ?? [], number = String(r.invoice?.number ?? '').replace(/\s+/g, '').toLowerCase();
+  const weighed = (i) => { const l = lines.find((x) => x.sku === i.sku && x.qty === 1 && x.unitCents > 0) ?? lines.find((x) => x.qty === 1 && x.unitCents > 0 && String(i.message ?? '').includes(` at ${x.unitCents} cents is not ${x.lineCents} cents`)); return Boolean(l && l.lineCents >= l.unitCents * 2 && l.lineCents <= l.unitCents * 400); };
+  let copy = false;
+  const real = (r.check?.issues ?? []).filter((i) => {
+    if (i.to !== 'supplier') return false;
+    if (i.code === 'line-sum' && weighed(i)) return false;
+    if (i.code === 'duplicate') { if (String(/copy of invoice (\S+?),/.exec(i.message ?? '')?.[1] ?? '').toLowerCase() === number) copy = true; return false; }
+    return true;
+  });
+  if (real.length) return r;
+  return { ...r, decision: { ...d, action: 'file', ready: true, amountCents: 0, reasons: [], why: copy ? 'A second copy of an invoice Books already holds.' : 'Billed by weight and the sums are right. Nothing to ask the supplier.' } };
+}
+
 const OTHER_STAX = /\bstax\b/i;
 /**
  * Money one store pays the other for costs is a reimbursement: a cost of the store that pays (in the pile its Xero coding puts it in),
@@ -198,7 +219,8 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
 
   // One line per invoice: the newest result for a supplier and number wins (an invoice can be read again).
   const seen = new Set();
-  for (const r of invoiceResults) {
+  for (const saved of invoiceResults) {
+    const r = rejudge(saved);
     const store = NAMES[r.store] ? r.store : null;
     if (!store || !['invoice', 'credit-note', 'statement', 'unreadable', 'bank-notice'].includes(r.kind)) continue;
     const who = r.supplier?.name ?? r.decision?.supplier?.name ?? r.issuer?.name ?? r.message?.from ?? 'Unknown sender';
@@ -234,7 +256,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
       if (c.toCents >= c.fromCents * 3 || c.toCents * 3 <= c.fromCents) continue;
       if (!(c.fromCents > 0) || !Number.isInteger(c.toCents) || prices.some((p) => p.supplierName === who && p.sku === c.sku)) continue;
       const qty = r.bill?.lines?.find((l) => l.sku === c.sku)?.qty;
-      const again = invoiceResults.filter((x) => x !== r && (x.supplier?.name ?? null) === who && (x.bill?.lines ?? []).some((l) => l.sku === c.sku && l.unitCents === c.toCents)).length;
+      const again = invoiceResults.filter((x) => x !== saved && (x.supplier?.name ?? null) === who && (x.bill?.lines ?? []).some((l) => l.sku === c.sku && l.unitCents === c.toCents)).length;
       prices.push({ sku: c.sku, item: c.name ?? c.sku, supplierName: who, direction: c.direction, percent: c.percent, fromCents: c.fromCents, toCents: c.toCents, lastSeen: day(r.invoice?.date ?? r.at),
         likelyPermanent: again > 0, lastCents: Number.isFinite(qty) ? Math.round((c.toCents - c.fromCents) * qty) : 0 });
     }
