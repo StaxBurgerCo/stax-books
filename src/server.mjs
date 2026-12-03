@@ -19,8 +19,8 @@ import { createXeroLink, openTokenStore, xeroSettings, STORES } from './xero-lin
 import { createMailbox, storeMailboxes } from './mailbox.mjs';
 import { openPayees } from './payees.mjs';
 import { planPayeesFromXero } from './payees-from-xero.mjs';
-import { createXero } from './xero.mjs';
-import { withLedger } from './xero-ledger.mjs';
+import { createXero, xeroHealth } from './xero.mjs';
+import { withLedger, ledgerHealth } from './xero-ledger.mjs';
 import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
 import { buildLiveSnapshot, invoicedPrices } from './live-snapshot.mjs';
@@ -262,6 +262,32 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       const path = url.pathname.replace(/\/+$/, '') || '/';
       const get = req.method === 'GET';
       if (get && path === '/api/health' || get && path === '/health') return send(res, 200, { ok: true, mode: settings.mode });
+
+      if (path === '/api/health/feed') {
+        // Look-only, by the secret Books and Workforce already share: whether each read is arriving, and why not. Counts, dates and
+        // error text only. No money, no names, no bank details.
+        if (!get) return send(res, 405, { error: 'Read only.' });
+        const allowed = feedAccess(env.BOOKS_TARGETS_FEED_TOKEN || env.BOOKS_WORKFORCE_FEED_TOKEN, req.headers.authorization);
+        if (allowed !== 'ok') return send(res, allowed === 'off' ? 503 : 401, { error: allowed === 'off' ? 'The feed is not switched on.' : 'Not authorised.' });
+        const live = (await runs?.liveData?.().catch(() => null)) ?? {}, links = xero ? linksNow() : {}, dir = env.BOOKS_DATA_DIR ?? './private';
+        const count = (v) => (Array.isArray(v) ? v.length : v == null ? null : true);
+        const stores = Object.fromEntries(STORES.map((store) => {
+          const d = live.deposits?.[store] ?? {}, pay = live.payroll?.stores?.[store] ?? {}, feeds = live.closes?.[store] ?? [], tenantId = links[store]?.tenantId ?? null;
+          const recent = feeds.filter((f) => f.date >= new Date(now() - 30 * 86400000).toISOString().slice(0, 10));
+          return [store, {
+            xero: { connected: Boolean(links[store]), ...(tenantId ? xeroHealth(tenantId) ?? {} : {}) },
+            ledger: tenantId ? ledgerHealth({ dir, tenantId }) : null,
+            bank: { at: d.at ?? null, from: d.from ?? null, deposits: count(d.deposits), costs: count(d.costs), bankOut: count(d.bankOut), payees: count(d.payees), regular: count(d.regular), regularFrom: d.regularFrom ?? null, allocation: count(d.allocation?.payees), history: count(d.history), profitWeeks: count(d.profit?.weeks), unreconciled: count(d.unreconciled) },
+            payroll: { error: pay.error ?? null, checkedAt: pay.checkedAt ?? null, leaveReadOn: pay.leaveReadOn ?? null, workedNote: pay.workedNote ?? null, worked: Object.entries(pay.worked ?? {}).map(([week, w]) => ({ week, at: w.at, days: w.days?.length ?? 0, people: w.people?.length ?? 0 })),
+              runs: Object.values(pay.runs ?? {}).filter((r) => r.paymentDate >= new Date(now() - 60 * 86400000).toISOString().slice(0, 10)).map((r) => ({ periodStart: r.periodStart, periodEnd: r.periodEnd, paymentDate: r.paymentDate, status: r.status, state: r.state ?? null, postedBy: r.postedBy ?? null, headCount: r.totals?.headCount ?? null, zero: r.totals ? r.totals.grossCents === 0 : null })).sort((a, b) => String(a.paymentDate).localeCompare(String(b.paymentDate))) },
+            closes: { nights: feeds.length, last: feeds.map((f) => f.date).sort().at(-1) ?? null, notClosed: recent.filter((f) => f.closed === false).map((f) => f.date).sort() },
+            pages: { payments: { at: paymentReads.get(store).read?.at ?? null, error: paymentReads.get(store).error ?? null, reading: Boolean(paymentReads.get(store).pending) }, bas: { at: basReads.get(store).read?.at ?? null, error: basReads.get(store).error ?? null, reading: Boolean(basReads.get(store).pending) } },
+            costs: { has: Boolean(costsSaved?.reports?.[store]), reading: costsReading[store] ?? null },
+          }];
+        }));
+        return send(res, 200, { schema: 'stax-books-health', version: 1, at: new Date(now()).toISOString(), commit: String(env.RENDER_GIT_COMMIT ?? '').slice(0, 7) || null, mode: settings.mode, upSeconds: Math.round(process.uptime()), today: live.today ?? null, costsReadAt: costsSaved?.readAt ?? null,
+          jobs: (runs?.status?.() ?? []).map((j) => ({ name: j.name, state: j.state, detail: String(j.detail ?? '').slice(0, 600), at: j.at ?? null })), stores });
+      }
 
       if (path === '/api/targets/feed') {
         // Look-only, for Workforce, by the secret the two already share. Shares and supplier names only.

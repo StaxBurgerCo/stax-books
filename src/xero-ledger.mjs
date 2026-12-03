@@ -53,7 +53,7 @@ export function withLedger(client, { dir, tenantId, store, now = () => Date.now(
         if (full || got.length) {
           try { await mkdir(dir, { recursive: true }); await writeFile(`${file(kind)}.tmp`, JSON.stringify({ tenantId, syncAt: e.syncAt, fullAt: e.fullAt, rows: [...e.rows.values()] })); await rename(`${file(kind)}.tmp`, file(kind)); } catch { /* the copy still serves from memory */ }
         }
-      })().finally(() => { e.pending = null; });
+      })().then(() => { e.lastError = null; }, (error) => { e.lastError = String(error?.message ?? error).slice(0, 200); throw error; }).finally(() => { e.pending = null; });
       await e.pending;
     }
     return { list: [...e.rows.values()], from: new Date(e.fullAt - (K.days - 2) * DAY).toISOString().slice(0, 10) };
@@ -89,4 +89,10 @@ export function withLedger(client, { dir, tenantId, store, now = () => Date.now(
     taxRates: memo('taxRates', client.taxRates),
     organisation: memo('organisation', client.organisation),
   };
+}
+
+/** How full and how fresh the shared copy is for one store, for the health read. Counts and times only. */
+export function ledgerHealth({ dir, tenantId }) {
+  const L = ledgers.get(`${dir}|${tenantId}`);
+  return L ? Object.fromEntries(Object.entries(L.kinds).map(([kind, e]) => [kind, { rows: e.rows?.size ?? null, syncAt: e.syncAt ? new Date(e.syncAt).toISOString() : null, fullAt: e.fullAt ? new Date(e.fullAt).toISOString() : null, reading: Boolean(e.pending), lastError: e.lastError ?? null }])) : null;
 }

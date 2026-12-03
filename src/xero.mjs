@@ -38,6 +38,10 @@ export async function refreshAccessToken({ clientId, clientSecret, refreshToken,
  */
 // Xero allows each organisation 60 calls a minute and 5,000 a day. Once the day's allowance is gone, no call is made until it is back.
 const dayLimitUntil = new Map();
+// What Xero last said about each organisation's allowance, and the last refusal, for the health read. No figures from the books.
+const seen = new Map();
+/** { dayRemaining, minuteRemaining, at, dayLimitUntil, lastError: { path, status, at } } for one organisation, or null. */
+export function xeroHealth(tenantId) { const h = seen.get(tenantId); return h || dayLimitUntil.get(tenantId) ? { ...(h ?? {}), dayLimitUntil: dayLimitUntil.get(tenantId) > Date.now() ? new Date(dayLimitUntil.get(tenantId)).toISOString() : null } : null; }
 
 export function createXero({ store, tenantId, expected, getAccessToken, settings, audit, readOnly = true, fetcher = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   if (!store || !tenantId) throw new Error('A Xero link needs a store and its organisation id.');
@@ -53,6 +57,12 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
       if (modifiedSince) headers['if-modified-since'] = new Date(modifiedSince).toUTCString();
       if (body !== undefined) headers['content-type'] = 'application/json';
       const response = await fetcher(url, { method, headers, redirect: 'error', signal: AbortSignal.timeout(60000), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+      if (tenant) {
+        const h = seen.get(tenantId) ?? {}, n = (name) => { const v = response.headers.get(name); return v === null || v === '' || Number.isNaN(Number(v)) ? undefined : Number(v); };
+        h.dayRemaining = n('x-daylimit-remaining') ?? h.dayRemaining; h.minuteRemaining = n('x-minlimit-remaining') ?? h.minuteRemaining; h.at = new Date().toISOString();
+        if (!response.ok && response.status !== 304) h.lastError = { path: new URL(url).pathname, status: response.status, problem: response.headers.get('x-rate-limit-problem') ?? undefined, at: h.at };
+        seen.set(tenantId, h);
+      }
       if (response.status === 429) {
         const wait = Number(response.headers.get('retry-after')) || 5;
         if (/day/i.test(response.headers.get('x-rate-limit-problem') ?? '') || wait > 120) { const until = Date.now() + wait * 1000; if (tenant) dayLimitUntil.set(tenantId, until); throw dailyLimit(until); }

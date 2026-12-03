@@ -108,6 +108,11 @@ test('server: Workforce reads the feed with the shared secret; everyone else is 
     assert.equal((await fetch(`${base}/api/targets/feed`, { headers: { authorization: 'Bearer wrong' } })).status, 401);
     assert.equal((await fetch(`${base}/api/targets/feed`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } })).status, 405);
     const feed = await (await fetch(`${base}/api/targets/feed`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    assert.equal((await fetch(`${base}/api/health/feed`)).status, 401);
+    const health = await (await fetch(`${base}/api/health/feed`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    assert.equal(health.schema, 'stax-books-health');
+    assert.deepEqual(Object.keys(health.stores), ['prospect', 'grove']);
+    assert.doesNotMatch(JSON.stringify(health), /Cents|"name":"Sample|"who"/);
     assert.equal(feed.stores.prospect.wages.targetBp, 2500);
     assert.equal(feed.stores.grove.purchases.targetBp, 3500);
 

@@ -166,7 +166,7 @@ test('pay weeks: till sales and the posted pay run for the same days, final only
   const payrollState = { runs: { a: run('a', '2026-11-09', '2026-11-15', 200000, 24000), b: run('b', '2026-11-16', '2026-11-22', 210000, 25200), c: run('c', '2026-11-23', '2026-11-29', 1, 1, 'DRAFT') } };
   const weeks = payWeeks({ feeds, payrollState, today: '2026-11-28' });
   assert.deepEqual(weeks.map((w) => [w.weekStart, w.final, w.nightsClosed, w.salesIncCents, w.salesCents, w.labourCents, w.labourPct]), [
-    ['2026-11-09', true, 7, 770000, 700000, 224000, 32], ['2026-11-16', false, 6, 660000, 600000, 235200, null]]);
+    ['2026-11-09', true, 7, 770000, 700000, 224000, 32], ['2026-11-16', true, 6, 660000, 600000, 235200, 39.2]]);
   assert.deepEqual(payWeeks({ feeds: [], payrollState, today: '2026-11-28' }).map((w) => w.final), [false, false]);
   const snap = buildLiveSnapshot({ today: '2026-11-28', closes: { prospect: feeds }, payroll: { version: 1, stores: { prospect: { ...payrollState, super: null, flags: [], leave: null } } } });
   assert.equal(snap.stores.prospect.payWeeks.length, 2);

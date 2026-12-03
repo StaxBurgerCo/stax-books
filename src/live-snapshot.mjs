@@ -67,7 +67,8 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
     const nights = feeds.length ? nightlyReport({ feeds, dates, today, toleranceCents }).nights : [];
     const closed = nights.filter((n) => !['not-closed', 'not-read'].includes(n.status));
     const salesIncCents = closed.reduce((t, n) => t + n.lines.reduce((s, l) => s + (l.tillCents ?? 0), 0), 0);
-    const final = dates.length > 0 && closed.length === dates.length;
+    // A week is shown once it has ended and at most one night was not closed at the till. That night's sales are missing, and the week says so.
+    const nightsMissing = dates.length - closed.length, final = dates.length > 0 && nightsMissing <= 1;
     const salesCents = Math.round((salesIncCents * 10) / 11);
     const wagesCents = r.totals.grossCents ?? 0, superCents = r.totals.superCents ?? r.superCents ?? 0, labourCents = wagesCents + superCents;
     // The week's costs as Xero holds them today: only when the read reaches back to the start of the week.
@@ -82,7 +83,7 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
     // Xero's own profit and loss for exactly these dates, when it was read and its parts add up to Xero's net profit line.
     const x = (profit?.weeks ?? []).find((w) => w.from === r.periodStart && w.to === r.periodEnd && w.proven) ?? null;
     return { weekStart: r.periodStart, weekEnd: r.periodEnd, payDay: r.paymentDate, runs: r.parts,
-      daySales: closed.map((n) => ({ date: n.date, salesCents: Math.round((n.lines.reduce((s, l) => s + (l.tillCents ?? 0), 0) * 10) / 11) })), worked: payrollState?.worked?.[r.periodStart] ?? null, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
+      nightsMissing, daySales: closed.map((n) => ({ date: n.date, salesCents: Math.round((n.lines.reduce((s, l) => s + (l.tillCents ?? 0), 0) * 10) / 11) })), worked: payrollState?.worked?.[r.periodStart] ?? null, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
       labourPct: final && salesCents > 0 ? Math.round((labourCents / salesCents) * 1000) / 10 : null, final,
       cosCents, otherCents, cosPct: final && read && salesCents > 0 ? Math.round((cosCents / salesCents) * 1000) / 10 : null, resultCents: final && read ? salesCents - cosCents - otherCents - labourCents : null,
       bankOutCents, trueCents: final && read && bankOutCents !== null ? salesCents - cosCents - otherCents - labourCents - bankOutCents : null,
