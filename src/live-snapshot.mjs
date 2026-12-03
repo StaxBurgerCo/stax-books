@@ -62,7 +62,7 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
     byPeriod.set(k, !had ? { ...r, parts: [part], totals: { ...r.totals, superCents: r.totals.superCents ?? r.superCents ?? 0 } } : { ...had, parts: [...had.parts, part].sort((a, b) => a.payDay.localeCompare(b.payDay)), paymentDate: had.paymentDate > r.paymentDate ? had.paymentDate : r.paymentDate, totals: { ...had.totals, grossCents: add('grossCents'), superCents: add('superCents'), taxCents: add('taxCents'), netCents: add('netCents') } });
   }
   const posted = [...byPeriod.values()].sort((a, b) => a.periodStart.localeCompare(b.periodStart)).slice(-limit);
-  return posted.map((r) => {
+  const weeks = posted.map((r) => {
     const dates = datesBetween(r.periodStart, r.periodEnd);
     const nights = feeds.length ? nightlyReport({ feeds, dates, today, toleranceCents }).nights : [];
     const closed = nights.filter((n) => !['not-closed', 'not-read'].includes(n.status));
@@ -100,6 +100,14 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
       top: read && Array.isArray(payees) ? Object.fromEntries(['cos', 'other', 'bank'].map((g) => { const m = new Map(); for (const p of payees) if (p.group === g && p.date >= r.periodStart && p.date <= r.periodEnd) m.set(p.who, (m.get(p.who) ?? 0) + p.netCents); return [g, [...m].map(([who, cents]) => ({ who, cents })).sort((a, b) => b.cents - a.cents).slice(0, 40)]; })) : null,
       xero: x ? { incomeCents: x.incomeCents, costOfSalesCents: x.costOfSalesCents, expensesCents: x.expensesCents, netCents: x.netCents, feesCents: x.feesCents } : null };
   });
+  // Fixed costs are paid monthly or quarterly, so the week a bill is dated in would carry all of it. Each week takes an even share instead:
+  // the average of what was actually paid to regular payees over the final weeks read (four or more). What was paid in the week is kept beside it.
+  const full = weeks.filter((w) => w.piles);
+  if (full.length >= 4) {
+    const even = Math.round(full.reduce((t, w) => t + w.piles.fixedCents, 0) / full.length);
+    for (const w of full) { w.piles.fixedPaidCents = w.piles.fixedCents; w.piles.fixedCents = even; w.piles.fixedWeeks = full.length; if (w.trueCents !== null) w.trueCents += w.piles.fixedPaidCents - even; }
+  }
+  return weeks;
 }
 
 /** Lines that say the same thing about the same supplier become one line with a count and the total. */

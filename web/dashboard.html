@@ -324,7 +324,7 @@ function render() {
       const t = (f) => same.reduce((a, x) => a + x[f], 0), final = same.every((x) => x.final), sales = t('salesCents'), labour = t('labourCents');
       return { weekStart: w.weekStart, weekEnd: w.weekEnd, final, salesCents: sales, salesIncCents: t('salesIncCents'), wagesCents: t('wagesCents'), superCents: t('superCents'), runs: same.flatMap((x, n) => (x.runs ?? []).map((r) => ({ ...r, store: ks[n] }))), byStore: same.map((x, n) => ({ store: ks[n], wagesCents: x.wagesCents, superCents: x.superCents, worked: x.worked ?? null, daySales: x.daySales ?? [] })), labourCents: labour, nightsClosed: t('nightsClosed'), days: t('days'), labourPct: final && sales > 0 ? Math.round((labour / sales) * 1000) / 10 : null,
         top: same.every((x) => x.top) ? Object.fromEntries(['cos', 'other', 'bank'].map((g) => { const m = new Map(); for (const x of same) for (const p of x.top[g]) m.set(p.who, (m.get(p.who) ?? 0) + p.cents); return [g, [...m].map(([who, cents]) => ({ who, cents })).sort((a, b) => b.cents - a.cents).slice(0, 40)]; })) : null,
-        piles: same.every((x) => x.piles) ? { cosCents: same.reduce((a, x) => a + x.piles.cosCents, 0), fixedCents: same.reduce((a, x) => a + x.piles.fixedCents, 0), extrasCents: same.reduce((a, x) => a + x.piles.extrasCents, 0), top: Object.fromEntries(['cos', 'fixed', 'extras'].map((g) => { const m = new Map(); for (const x of same) for (const q of x.piles.top[g]) m.set(q.who, (m.get(q.who) ?? 0) + q.cents); return [g, [...m].map(([who, cents]) => ({ who, cents })).sort((a, b) => b.cents - a.cents)]; })) } : null,
+        piles: same.every((x) => x.piles) ? { cosCents: same.reduce((a, x) => a + x.piles.cosCents, 0), fixedCents: same.reduce((a, x) => a + x.piles.fixedCents, 0), fixedPaidCents: same.every((x) => x.piles.fixedPaidCents != null) ? same.reduce((a, x) => a + x.piles.fixedPaidCents, 0) : null, fixedWeeks: same[0].piles.fixedWeeks ?? null, extrasCents: same.reduce((a, x) => a + x.piles.extrasCents, 0), top: Object.fromEntries(['cos', 'fixed', 'extras'].map((g) => { const m = new Map(); for (const x of same) for (const q of x.piles.top[g]) m.set(q.who, (m.get(q.who) ?? 0) + q.cents); return [g, [...m].map(([who, cents]) => ({ who, cents })).sort((a, b) => b.cents - a.cents)]; })) } : null,
         xero: same.every((x) => x.xero) ? Object.fromEntries(['incomeCents', 'costOfSalesCents', 'expensesCents', 'netCents', 'feesCents'].map((f) => [f, same.reduce((a, x) => a + x.xero[f], 0)])) : null,
         ...(final && same.every((x) => x.resultCents != null) ? { cosCents: t('cosCents'), otherCents: t('otherCents'), resultCents: t('resultCents'), trueCents: same.every((x) => x.trueCents != null) ? t('trueCents') : null, bankOutCents: same.every((x) => x.bankOutCents != null) ? t('bankOutCents') : null, taxAsideCents: same.every((x) => x.taxAside) ? same.reduce((a, x) => a + x.taxAside.totalCents, 0) : null, taxParts: same.every((x) => x.taxAside) ? ['gstCents', 'withheldCents', 'superCents'].map((f) => same.reduce((a, x) => a + x.taxAside[f], 0)) : null, cosPct: sales > 0 ? Math.round((t('cosCents') / sales) * 1000) / 10 : null } : { resultCents: null }) };
     }).filter(Boolean);
@@ -359,7 +359,7 @@ function render() {
     const pt = tops((w) => w.piles?.top, ['cos', 'fixed', 'extras']);
     return { weekStart: ws[0].weekStart, weekEnd: ws.at(-1).weekEnd, final: true, salesCents: sales, wagesCents: t('wagesCents'), superCents: t('superCents'), labourCents: t('labourCents'), labourPct: pct(t('labourCents')), cosCents: t('cosCents'), cosPct: pct(t('cosCents')),
       otherCents: t('otherCents'), bankOutCents: t('bankOutCents'), trueCents: t('trueCents'), resultCents: t('resultCents'), taxAsideCents: t('taxAsideCents'), taxParts: ws.every((w) => w.taxParts) ? [0, 1, 2].map((n) => ws.reduce((a, w) => a + w.taxParts[n], 0)) : null, runs: ws.flatMap((w) => w.runs ?? []),
-      top: tops((w) => w.top, ['cos', 'other', 'bank']), piles: pt ? { cosCents: ws.reduce((a, w) => a + w.piles.cosCents, 0), fixedCents: ws.reduce((a, w) => a + w.piles.fixedCents, 0), extrasCents: ws.reduce((a, w) => a + w.piles.extrasCents, 0), top: pt } : null };
+      top: tops((w) => w.top, ['cos', 'other', 'bank']), piles: pt ? { cosCents: ws.reduce((a, w) => a + w.piles.cosCents, 0), fixedCents: ws.reduce((a, w) => a + w.piles.fixedCents, 0), fixedPaidCents: ws.every((w) => w.piles.fixedPaidCents != null) ? ws.reduce((a, w) => a + w.piles.fixedPaidCents, 0) : null, fixedWeeks: ws[0].piles.fixedWeeks ?? null, extrasCents: ws.reduce((a, w) => a + w.piles.extrasCents, 0), top: pt } : null };
   };
   const many = span > 1 && block.length > 1;
   const sel = !one ? null : many ? sumWeeks(block) : one;
@@ -391,6 +391,7 @@ function render() {
     for (const [key, label] of hasPiles ? [['fixed', 'Fixed costs'], ['extras', 'Extras']] : [['other', 'Other bills']]) {
       const c = val(sel, key); if (c == null) continue;
       const d = against(key);
+      if (key === 'fixed' && sel.piles?.fixedPaidCents != null) { out.push({ key, label, cents: c, tone: '', context: `Even share of the last ${sel.piles.fixedWeeks} weeks · ${W(sel.piles.fixedPaidCents)} paid ${many ? 'in these weeks' : 'this week'}` }); continue; }
       out.push({ key, label, cents: c, upCents: d, tone: key === 'extras' && c > 0 ? 'warn' : '', context: many ? `${share(c)} of sales` : d == null ? `${share(c)} of sales` : d === 0 ? `Same as ${priorWord}` : `${d > 0 ? '▲' : '▼'} ${W(Math.abs(d))} on ${priorWord}` });
     }
     return out;
@@ -413,7 +414,7 @@ function render() {
     const paidRows = stores.map((st) => {
       const w = st.worked, runs = (sel.runs ?? []).filter((r) => r.store === st.store);
       const sub = `${runs.length} pay run${runs.length === 1 ? '' : 's'} dated here${runs.length > 1 ? `: ${runs.map((r) => W(r.grossCents)).join(' + ')}` : ''}`;
-      if (!w) return row(`${esc(snap.stores[st.store]?.name)} paid ${W(st.wagesCents)}`, `${sub} · hours worked not read from Workforce yet`, '', '', tag(st.store));
+      if (!w) return row(`${esc(snap.stores[st.store]?.name)} paid ${W(st.wagesCents)}`, `${sub} · hours worked not read from Workforce yet${snap.reads?.worked?.[st.store] ? `: ${esc(snap.reads.worked[st.store])}` : ''}`, '', '', tag(st.store));
       const extra = st.wagesCents - w.grossCents, big = Math.abs(extra) > Math.max(5000, w.grossCents * 0.03);
       return row(`${esc(snap.stores[st.store]?.name)} paid ${W(st.wagesCents)}, worked ${W(w.grossCents)}`, `${sub}${big ? extra > 0 ? ' · the extra is pay that was not worked this week' : ' · less was paid than the hours worked' : ''}`, big ? `${extra > 0 ? '+' : '−'}${W(Math.abs(extra))}` : 'Agrees', big ? 'crit' : 'good', tag(st.store));
     }).join('');
@@ -446,7 +447,7 @@ function render() {
   const heroBlock = !sel ? '' : `<section class="card feature" id="hero">
       <div class="label"><span>${sel.trueCents != null ? 'Left' : 'Left before loans'} · ${period}</span></div>
       <div class="strong ${resultCents >= 0 ? 'good' : 'crit'}">${W(resultCents)}</div>
-      <div class="context">${[many ? `${W(Math.round(resultCents / block.length))} a week` : uResult == null ? '' : `${resultCents >= uResult ? '▲' : '▼'} ${W(Math.abs(resultCents - uResult))} on ${priorWord}`, sel.taxAsideCents == null ? '' : `${W(sel.taxAsideCents)} of it is owed in GST, PAYG and super`, hasPiles ? '' : 'Fixed costs and extras show once the payees are read from Xero'].filter(Boolean).join(' · ')}</div>
+      <div class="context">${[many ? `${W(Math.round(resultCents / block.length))} a week` : uResult == null ? '' : `${resultCents >= uResult ? '▲' : '▼'} ${W(Math.abs(resultCents - uResult))} on ${priorWord}`, sel.taxAsideCents == null ? '' : `${W(sel.taxAsideCents)} of it is owed in GST, PAYG and super`, hasPiles ? '' : `Fixed costs and extras not read from Xero yet${snap.reads?.bank?.state === 'failed' ? `: ${esc(snap.reads.bank.detail)}` : ''}`].filter(Boolean).join(' · ')}</div>
     </section>
     <div class="sum" style="--n:${tiles.length}">${tiles.map((t, n) => `<div class="tile pick ${openLine === t.key ? 'on' : ''}" data-line="${t.key}" tabindex="0" role="button" aria-expanded="${openLine === t.key}"><div class="label"><span>${n ? '− ' : ''}${t.label}</span></div><div class="fig ${t.tone === 'warn' && t.key === 'extras' ? '' : t.tone}">${W(t.cents)}</div><div class="context">${t.context}</div></div>`).join('')}</div>
     ${openTile ? `<section class="card"><div class="label"><span>${openTile.label} · ${WHO[openTile.key]} · ${period}</span><span>${W(openTile.cents)}</span></div>${detail(openTile)}</section>` : ''}`;
@@ -458,7 +459,7 @@ function render() {
     if (by.cos?.overCents > 0) { const m = movers('cos'); out.push({ key: 'cos', cents: by.cos.overCents, title: 'COGS', text: `Over the ${snap.targets.food}% target.${m.length ? ` Up on their usual week: ${names(m)}.` : ''}` }); }
     if (hasPiles) {
       const m = movers('fixed'), up = m.reduce((t, x) => t + x.upCents, 0);
-      if (up > 0) out.push({ key: 'fixed', cents: up, title: 'Fixed costs', text: `Up on their usual week: ${names(m)}.` });
+      if (up > 0 && sel.piles?.fixedPaidCents == null) out.push({ key: 'fixed', cents: up, title: 'Fixed costs', text: `Up on their usual week: ${names(m)}.` });
       const ex = paid(sel, 'extras') ?? [];
       if (by.extras?.cents > 0) out.push({ key: 'extras', cents: by.extras.cents, title: 'Extras', text: `Not regular costs: ${names(ex)}${ex.length > 3 ? ` and ${ex.length - 3} more` : ''}.` });
     } else if (!many && by.other?.upCents > 0) out.push({ key: 'other', cents: by.other.upCents, title: 'Other bills', text: `Above ${priorWord}. Monthly and one-off bills dated in this week are part of that.` });

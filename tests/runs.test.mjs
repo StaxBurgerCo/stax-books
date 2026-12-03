@@ -215,3 +215,16 @@ test('runs: when the year of bank lines cannot be read, the last 75 days still f
   assert.equal(kept.regularFrom, 'recent');
   assert.equal(kept.allocation, undefined);
 });
+
+test('pay weeks: fixed costs take an even share of the weeks read, with what was paid in the week kept beside it', async () => {
+  const { payWeeks } = await import('../src/live-snapshot.mjs');
+  const feed = (date) => ({ schema: 'stax-books-close', version: 1, site: 'prospect', date, closed: true, pulledAt: `${date}T22:00:00Z`, reconciliations: [{ id: `c-${date}`, level: 'site', createdAt: `${date}T12:45:00Z`, payments: [{ name: 'EFTPOS', sales: { recordedCents: 110000, countedCents: 110000 } }] }] });
+  const days = (from, n) => Array.from({ length: n }, (_, i) => new Date(Date.parse(`${from}T00:00:00Z`) + i * 86400000).toISOString().slice(0, 10));
+  const starts = ['2026-10-26', '2026-11-02', '2026-11-09', '2026-11-16'];
+  const runs = Object.fromEntries(starts.map((s, i) => [`r${i}`, { id: `r${i}`, status: 'POSTED', periodStart: s, periodEnd: days(s, 7)[6], paymentDate: days(s, 7)[6], superCents: 0, totals: { grossCents: 100000, superCents: 0, taxCents: 0 } }]));
+  // The landlord is paid once, in the first week: $4,000.
+  const payees = [{ date: '2026-10-27', group: 'other', who: 'Made Up Landlord', netCents: 400000 }];
+  const weeks = payWeeks({ feeds: starts.flatMap((s) => days(s, 7).map(feed)), payrollState: { runs }, today: '2026-11-28', costs: [{ date: '2026-10-27', group: 'other', netCents: 400000 }], costsFrom: '2026-10-01', bankOut: [], payees, regular: ['made up landlord'] });
+  assert.deepEqual(weeks.map((w) => [w.piles.fixedCents, w.piles.fixedPaidCents]), [[100000, 400000], [100000, 0], [100000, 0], [100000, 0]]);
+  assert.deepEqual(weeks.map((w) => w.trueCents), [500000, 500000, 500000, 500000]);
+});

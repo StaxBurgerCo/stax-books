@@ -200,18 +200,6 @@ export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, en
         summary.stores += 1;
         try {
           const state = await runStore(site, xero, data, today);
-          // What each recent pay week cost as it was worked (by day, kind of hour and person), from Workforce. A week still open to edits is read again every six hours.
-          try {
-            state.worked ??= {};
-            const weeks = [...new Set(Object.values(state.runs).filter((r) => r.periodStart && r.paymentDate >= addDays(today, -70)).map((r) => r.periodStart))].sort().slice(-9);
-            for (const week of weeks) {
-              const had = state.worked[week];
-              if (had && (had.end < addDays(today, -10) || now() - Date.parse(had.at) < 6 * 3600000)) continue;
-              const feed = await loadFeed(site, week);
-              if (feed) state.worked[week] = { ...workedFromFeed(feed), at: new Date(now()).toISOString() };
-            }
-            for (const week of Object.keys(state.worked)) if (week < addDays(today, -120)) delete state.worked[week];
-          } catch { /* the pay run checks stand without it */ }
           for (const r of Object.values(state.runs)) { if (r.status === 'DRAFT') summary.drafts += 1; if (r.state === 'held') summary.held += 1; if (r.postedBy === 'books' && r.postedAt?.slice(0, 10) === summary.at.slice(0, 10)) summary.posted += 1; }
         } catch (error) {
           const message = error?.notAllowed ? 'Xero has not given Books permission to read payroll. Connect Xero again with the payroll permissions.' : String(error?.message ?? error);
@@ -219,6 +207,22 @@ export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, en
           summary.failed.push({ site, message });
           record(site, 'failed:payroll-check', { error: message });
         }
+        // What each recent pay week cost as it was worked (by day, kind of hour and person), from Workforce. It does not need Xero to answer,
+        // so it runs even when the pay run check above failed. A week still open to edits is read again every six hours.
+        try {
+          const state = (data.stores[site] ??= blank());
+          state.worked ??= {};
+          const weeks = [...new Set(Object.values(state.runs ?? {}).filter((r) => r.periodStart && r.paymentDate >= addDays(today, -70)).map((r) => r.periodStart))].sort().slice(-9);
+          let missed = 0;
+          for (const week of weeks) {
+            const had = state.worked[week];
+            if (had && (had.end < addDays(today, -10) || now() - Date.parse(had.at) < 6 * 3600000)) continue;
+            const feed = await loadFeed(site, week);
+            if (feed) state.worked[week] = { ...workedFromFeed(feed), at: new Date(now()).toISOString() }; else missed += 1;
+          }
+          for (const week of Object.keys(state.worked)) if (week < addDays(today, -120)) delete state.worked[week];
+          state.workedNote = missed ? String(loadFeed.lastError ?? 'The Workforce pay week link is not set up.').slice(0, 200) : null;
+        } catch (error) { (data.stores[site] ??= blank()).workedNote = String(error?.message ?? error).slice(0, 200); }
       }
       await store.flush();
       last.at = summary.at; last.summary = summary; last.error = summary.failed[0]?.message ?? null;
@@ -261,9 +265,9 @@ export function payrollJobFromEnv({ env = process.env, xeroLink = null, audit, s
   };
   const feedSet = Boolean(env.BOOKS_WORKFORCE_URL && env.BOOKS_WORKFORCE_PAYROLL_TOKEN);
   const loadFeed = async (site, week) => {
-    if (!feedSet) return null;
+    if (!feedSet) { loadFeed.lastError = 'The Workforce pay week link is not set up.'; return null; }
     try { return await fetchPayrollFeed({ baseUrl: env.BOOKS_WORKFORCE_URL, token: env.BOOKS_WORKFORCE_PAYROLL_TOKEN, site, week, fetcher }); }
-    catch (error) { audit?.record({ store: site, action: 'failed:payroll-feed', mode: settings.mode, detail: { error: String(error?.message ?? error) } }); return null; }
+    catch (error) { loadFeed.lastError = String(error?.message ?? error); audit?.record({ store: site, action: 'failed:payroll-feed', mode: settings.mode, detail: { error: String(error?.message ?? error) } }); return null; }
   };
   return createPayrollJob({ linkFor, loadFeed, store: createPayrollStore({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payroll.json` }), audit, settings, env, now });
 }
