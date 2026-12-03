@@ -30,11 +30,11 @@ test('live snapshot: till count faults are one line per store and kind, with the
   const { buildLiveSnapshot } = await import('../src/live-snapshot.mjs');
   const night = (date, counted, float) => ({ schema: 'stax-books-close', version: 1, site: 'prospect', date, closed: true, pulledAt: `${date}T22:00:00Z`, reconciliations: [{ id: `c-${date}`, level: 'site', createdAt: `${date}T12:45:00Z`,
     payments: [{ name: 'Cash', sales: { recordedCents: 50000, countedCents: counted }, moneyInCents: float, moneyOutCents: null }] }] });
-  const feeds = [night('2026-11-25', 105000, null), night('2026-11-26', 105000, null), night('2026-11-27', 105000, null), night('2026-11-28', 78000, 30000), night('2026-11-29', 79000, 30000), night('2026-11-30', 80000, 30000), night('2026-12-01', 80000, 30000)];
+  const feeds = [night('2026-11-25', 105000, null), night('2026-11-26', 105000, null), night('2026-11-27', 105000, null), night('2026-11-28', 73000, 30000), night('2026-11-29', 74000, 30000), night('2026-11-30', 80000, 30000), night('2026-12-01', 80000, 30000)];
   const holds = buildLiveSnapshot({ today: '2026-12-02', closes: { prospect: feeds } }).holds.filter((h) => h.area === 'close');
   // Nights with no float entered are measured against the standing $550 float; these three match to the cent.
   assert.deepEqual(holds.map((h) => [h.who, h.kind]), [['Till count · 2 nights', 'Cash did not match the till at close']]);
-  assert.match(holds.find((h) => /match/.test(h.kind)).detail, /Sat, 28 Nov: \$20\.00 short at close\. Sun, 29 Nov: \$10\.00 short at close/);
+  assert.match(holds.find((h) => /match/.test(h.kind)).detail, /Sat, 28 Nov: \$70\.00 short at close\. Sun, 29 Nov: \$60\.00 short at close/);
 });
 
 test('true profit: the week less loan repayments and other payments that are not costs; tax, super and wage payments are never counted twice', async () => {

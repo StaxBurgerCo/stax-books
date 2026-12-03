@@ -114,6 +114,8 @@ export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, to
     // No float entered at close: the count still holds the standing float, so that comes off instead. A count of nothing is no count.
     if (cash?.moneyInCents == null && floatCents != null) rows.counted = rows.counted.filter((c) => !(c.tender === 'cash' && c.countedCents === 0 && rows.pos.some((p) => p.tender === 'cash' && p.grossCents > 0))).map((c) => (c.tender === 'cash' ? { ...c, countedCents: c.countedCents - floatCents } : c));
     if (cash?.moneyInCents != null) rows.counted = rows.counted.map((c) => (c.tender === 'cash' ? { ...c, countedCents: c.countedCents - cash.moneyInCents } : c));
+    // What nobody can count at the till (delivery apps, online) is never a count, whatever was typed in its box at close.
+    rows.counted = rows.counted.filter((c) => !uncounted.includes(c.tender));
     pos.push(...rows.pos);
     counted.push(...rows.counted);
     // What should reach the bank is what was counted; where nothing can be counted, what the till recorded.

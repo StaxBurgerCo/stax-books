@@ -192,7 +192,7 @@ export function withReimbursements(deposits, names = NAMES) {
   return out;
 }
 
-export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, deposits = {}, approvals = {}, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 500 } }) {
+export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, deposits = {}, approvals = {}, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 5000 } }) {
   const holds = [], stores = {}, activity = [], prices = [], decidedList = [];
   const paidBack = withReimbursements(deposits);
   for (const [key, name] of Object.entries(NAMES)) {

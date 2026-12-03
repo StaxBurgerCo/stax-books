@@ -218,7 +218,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
     const payWeeksBy = {};
     try {
       const live = runs?.liveData ? await runs.liveData() : null;
-      if (live) for (const store of STORES) payWeeksBy[store] = payWeeks({ feeds: live.closes?.[store] ?? [], payrollState: live.payroll?.stores?.[store] ?? null, today: live.today, toleranceCents: { cash: 500 } });
+      if (live) for (const store of STORES) payWeeksBy[store] = payWeeks({ feeds: live.closes?.[store] ?? [], payrollState: live.payroll?.stores?.[store] ?? null, today: live.today, toleranceCents: { cash: 5000 } });
     } catch { /* the targets still show without the pay weeks */ }
     return buildTargets({ targets, reports: costsSaved?.reports ?? {}, payWeeksBy });
   };
