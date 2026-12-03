@@ -64,12 +64,13 @@ export function trackSuper({ runs, payments = [], today, holidays = [], clearing
 
   // Xero's own books settle the unseen ones where they can: the super payable balance is what Xero says is still
   // owed. If it is no more than the pay runs not yet due, the older ones were paid, however Xero recorded it.
-  const unseen = out.filter((r) => r.status === 'unseen');
+  // The same goes for one Books called late because a payment it saw did not match: the balance is the last word.
+  const unseen = out.filter((r) => r.status === 'unseen' || r.status === 'late');
   const sumOf = (list) => list.reduce((t, r) => t + r.superCents, 0);
   let overdueInXeroCents = null;
-  if (unseen.length && owedCents !== null) {
-    overdueInXeroCents = Math.max(0, assertCents(owedCents, 'super owed') - sumOf(out.filter((r) => ['late', 'urgent', 'due', 'waiting'].includes(r.status))));
-    // Newest first: whatever is owed beyond the pay runs not yet due belongs to the newest unseen ones.
+  if (owedCents !== null) {
+    overdueInXeroCents = Math.max(0, assertCents(owedCents, 'super owed') - sumOf(out.filter((r) => ['urgent', 'due', 'waiting'].includes(r.status))));
+    // Newest first: whatever is owed beyond the pay runs not yet due belongs to the newest overdue ones.
     let left = overdueInXeroCents;
     for (const r of [...unseen].reverse()) {
       if (left <= 0) r.status = 'paid-in-xero';
@@ -86,10 +87,11 @@ export function trackSuper({ runs, payments = [], today, holidays = [], clearing
     const n = stillUnseen.length;
     const runsText = `${n} pay run${n === 1 ? '' : 's'} (${stillUnseen[0].payDay}${n > 1 ? ` to ${stillUnseen[n - 1].payDay}` : ''})`;
     const since = lastSeen ? `since ${lastSeen}` : 'at all';
-    if (overdueInXeroCents !== null) alerts.push({ code: 'super-owing-in-xero', level: 'warn', cents: overdueInXeroCents, message: `Xero's super payable account shows ${dollars(overdueInXeroCents)} owed beyond the pay runs not yet due, which reaches back over ${runsText}. Books has seen no super payment in Xero ${since}. Either that super is unpaid, or the payments have not been reconciled in Xero yet.` });
-    else alerts.push({ code: 'super-not-seen', level: 'warn', cents: sumOf(stillUnseen), message: `Books has seen no super payment in Xero ${since}, so it cannot tell whether super for ${runsText} was paid. This is about how the payments are recorded in Xero, not proof that super is unpaid.` });
+    if (overdueInXeroCents !== null && overdueInXeroCents > 0) alerts.push({ code: 'super-owing-in-xero', level: 'warn', cents: overdueInXeroCents, message: `Xero's super payable account shows ${dollars(overdueInXeroCents)} owed beyond the pay runs not yet due, which reaches back over ${runsText}. Books has seen no super payment in Xero ${since}. Either that super is unpaid, or the payments have not been reconciled in Xero yet.` });
+    else if (overdueInXeroCents === null) alerts.push({ code: 'super-not-seen', level: 'warn', cents: sumOf(stillUnseen), message: `Books has seen no super payment in Xero ${since}, so it cannot tell whether super for ${runsText} was paid. This is about how the payments are recorded in Xero, not proof that super is unpaid.` });
   }
-  for (const p of unmatched) alerts.push({ code: 'super-payment-unmatched', level: 'warn', cents: p.cents, message: `A super payment on ${p.date} does not equal any pay run's super, alone or together.` });
+  // A payment that fits no pay run is a question only while Xero still shows super overdue: a lump that clears the balance explains itself.
+  if (overdueInXeroCents !== 0) for (const p of unmatched) alerts.push({ code: 'super-payment-unmatched', level: 'warn', cents: p.cents, message: `A super payment on ${p.date} does not equal any pay run's super, alone or together.` });
 
   const unpaid = out.filter((r) => !r.sentOn && r.status !== 'paid-in-xero');
   return { runs: out, unmatchedPayments: unmatched, owingCents: sumOf(unpaid), nextDue: unpaid[0] ?? null, alerts, lastPaymentSeen: lastSeen || null, owedInXeroCents: owedCents, unseen: stillUnseen.length };

@@ -289,7 +289,9 @@ export function payrollSnapshot(data, { today }) {
       flags,
     };
 
-    if (state.error) out.holds.push({ store: site, who: 'Payroll', kind: 'Could not be checked', level: 'warn', cents: 0, area: 'payroll', detail: state.error });
+    // One failed read mends itself on the next try. It is the owner's only when Xero refuses permission, or nothing has been read for a day.
+    const stale = !state.checkedAt || state.checkedAt.slice(0, 10) < addDays(today, -1);
+    if (state.error && (stale || /permission/i.test(state.error))) out.holds.push({ store: site, who: 'Payroll', kind: 'Could not be checked', level: 'warn', cents: 0, area: 'payroll', detail: state.error });
     if (next?.state === 'held') {
       const groups = new Map();
       for (const h of next.holds) { const g = groups.get(h.code) ?? []; g.push(h); groups.set(h.code, g); }
@@ -300,7 +302,8 @@ export function payrollSnapshot(data, { today }) {
       }
     }
     for (const a of state.super?.alerts ?? []) out.holds.push({ store: site, who: 'Super', kind: a.code === 'super-late' ? 'Late' : a.code === 'super-payment-unmatched' ? 'Payment does not match a pay run' : a.code === 'super-not-seen' ? 'Books cannot see the super payments' : a.code === 'super-owing-in-xero' ? 'Xero shows super still owed' : 'Needs approving in Xero', level: a.level, cents: a.cents ?? 0, area: 'payroll', detail: a.message });
-    for (const f of flags.filter((x) => x.level === 'warn')) out.holds.push({ store: site, who: f.code.startsWith('leave') ? 'Leave' : 'Award rates', kind: f.message, level: 'warn', cents: 0, area: 'payroll' });
+    // Leave that only reads oddly (a negative balance, a large balance) stays in the payroll block; what needs a fix in Xero comes here.
+    for (const f of flags.filter((x) => x.level === 'warn' && !['leave-negative', 'leave-excess'].includes(x.code))) out.holds.push({ store: site, who: f.code.startsWith('leave') ? 'Leave' : 'Award rates', kind: f.message, level: 'warn', cents: 0, area: 'payroll' });
 
     // The steps only a person can do, for the newest posted pay run.
     if (lastPosted && lastPosted.paymentDate >= addDays(today, -7)) {

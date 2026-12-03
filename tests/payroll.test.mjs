@@ -207,6 +207,14 @@ test('super: due 7 business days after pay day, matched to payments, with warnin
   assert.deepEqual(settled.runs.map((r) => r.status), ['paid-in-xero', 'paid-in-xero', 'urgent']);
   assert.equal(settled.owingCents, 51000);
   assert.deepEqual(settled.alerts.map((a) => a.code), ['super-urgent']);
+  // A lump payment that fits no pay run, with Xero's balance down to the pay run not yet due: paid, and no question about the lump.
+  const lump = trackSuper({ runs, payments: [{ date: '2026-12-02', cents: 3454200 }], today: '2026-12-08', owedCents: 51000 });
+  assert.deepEqual(lump.runs.map((r) => r.status), ['paid-in-xero', 'paid-in-xero', 'urgent']);
+  assert.deepEqual(lump.alerts.map((a) => a.code), ['super-urgent']);
+  // The same lump while Xero still shows one old pay run owed: that one stays late and the lump is still a question.
+  const short = trackSuper({ runs, payments: [{ date: '2026-12-02', cents: 3454200 }], today: '2026-12-08', owedCents: 103000 });
+  assert.deepEqual(short.runs.map((r) => r.status), ['paid-in-xero', 'late', 'urgent']);
+  assert.deepEqual(short.alerts.map((a) => a.code), ['super-late', 'super-urgent', 'super-payment-unmatched']);
   // The balance is bigger than that by one pay run: the newest unseen one is still owed in Xero's books.
   const owing = trackSuper({ runs, today: '2026-12-08', owedCents: 103000 });
   assert.deepEqual(owing.runs.map((r) => r.status), ['paid-in-xero', 'unseen', 'urgent']);
@@ -391,4 +399,14 @@ test('sample payroll: the made-up figures draw a full dashboard block', () => {
   assert.ok(snap.stores.grove.leave.annualCents > 0);
   assert.ok(snap.holds.length >= 2);
   assert.ok(snap.byHand.some((b) => b.step === 'super'));
+});
+
+test('payroll: one failed read is not the owner\'s job, a day without a read or a refused permission is', () => {
+  const holds = (state, today = '2026-12-03') => payrollSnapshot({ stores: { prospect: { runs: {}, ...state } } }, { today }).holds.map((h) => [h.who, h.kind]);
+  assert.deepEqual(holds({ error: 'Xero answered 429', checkedAt: '2026-12-03T01:00:00.000Z' }), []);
+  assert.deepEqual(holds({ error: 'Xero answered 429', checkedAt: '2026-12-01T01:00:00.000Z' }), [['Payroll', 'Could not be checked']]);
+  assert.deepEqual(holds({ error: 'Xero has not given Books permission to read payroll. Connect Xero again with the payroll permissions.', checkedAt: '2026-12-03T01:00:00.000Z' }), [['Payroll', 'Could not be checked']]);
+  const leave = { flags: [{ code: 'leave-negative', level: 'warn', message: 'n' }, { code: 'leave-excess', level: 'warn', message: 'e' }, { code: 'leave-casual', level: 'warn', message: 'c' }] };
+  assert.deepEqual(holds({ leave }), [['Leave', 'c']]);
+  assert.equal(payrollSnapshot({ stores: { prospect: { runs: {}, leave } } }, { today: '2026-12-03' }).stores.prospect.flags.length, 3);
 });
