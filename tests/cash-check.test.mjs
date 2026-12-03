@@ -18,6 +18,10 @@ test('cash check: each night the till, the count less the float and the differen
     ['2026-11-23', true, null, null], ['2026-11-24', false, null, null], ['2026-11-25', true, null, null], ['2026-11-26', true, -1000, -2500]]);
   assert.deepEqual(out.summary, { nights: 6, notClosed: 1, compared: 4, notCompared: 2, shortCents: -3000, overCents: 500, netCents: -2500, shortNights: 2, overNights: 1, from: '2026-11-20', to: '2026-11-26' });
   assert.deepEqual([out.banking.covers, out.banking.tillCashCents, out.banking.bankedCents, out.banking.lastBanked, out.banking.tillCashToLastBankingCents, out.banking.sinceLastBankingCents], [true, 245000, 150000, '2026-11-23', 180000, 65000]);
+  // Week by week, newest first: till cash, the count, what was banked in the week, and what should still be on hand.
+  assert.deepEqual(out.banking.weeks.map((w) => [w.weekStart, w.weekEnd, w.nights, w.notClosed, w.tillCents, w.countCents, w.notCompared, w.bankedCents, w.bankings, w.onHandCents]),
+    [['2026-11-23', '2026-11-29', 3, 1, 95000, -1000, 2, 150000, 1, 95000], ['2026-11-16', '2026-11-22', 3, 0, 150000, -1500, 0, 0, 0, 150000]]);
+  assert.equal(out.banking.onHandCents, 95000);
   assert.deepEqual(out.tenders, [{ tender: 'cash', tillCents: 245000, xeroCents: 150000, deposits: 1, gapCents: 95000 }, { tender: 'eftpos', tillCents: 1200000, xeroCents: 400000, deposits: 1, gapCents: 800000 }]);
   const none = cashCheck({ feeds, today: '2026-12-02' });
   assert.deepEqual([none.banking, none.tenders], [null, null]);
@@ -39,7 +43,7 @@ test('server: the Cash page shows the facts per store from what the runs have ke
     const signIn = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password: PASSWORD }) });
     const cookie = signIn.headers.get('set-cookie').split(';')[0];
     const html = await (await fetch(`${base}/cash`, { headers: { cookie } })).text();
-    for (const text of ['Nights compared with the till', '2 compared · 1 short −$20.00', 'Cash banked in Xero', '$1,000.00', 'No closed nights have been read for this store yet.', 'dates and amounts only']) assert.ok(html.includes(text), text);
+    for (const text of ['Nights compared with the till', '2 compared · 1 short −$20.00', 'Cash not yet banked', 'Not yet banked</th>', '$1,000.00', 'No closed nights have been read for this store yet.', 'dates and amounts only']) assert.ok(html.includes(text), text);
   } finally { server.close(); }
 });
 

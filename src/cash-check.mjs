@@ -65,6 +65,20 @@ export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, to
     const tillToLast = lastBanked ? closed.filter((n) => n.date <= lastBanked).reduce((t, n) => t + (n.tillCents ?? 0), 0) : 0;
     banking = { covers: Boolean(xeroCovers), tillCashCents: tillCash, bankedCents: cashIn.reduce((t, d) => t + d.amountCents, 0), lastBanked, tillCashToLastBankingCents: tillToLast,
       sinceLastBankingCents: tillCash - tillToLast, bankings: cashIn.map((d) => ({ date: d.date, amountCents: d.amountCents })) };
+    // Week by week (Monday to Sunday): the cash the till took, what was banked in that week, and what should still be on hand.
+    const monday = (date) => addDays(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
+    const weekOf = new Map();
+    const week = (date) => { const start = monday(date); if (!weekOf.has(start)) weekOf.set(start, { weekStart: start, weekEnd: addDays(start, 6), nights: 0, notClosed: 0, tillCents: 0, countCents: 0, notCompared: 0, bankedCents: 0, bankings: 0 }); return weekOf.get(start); };
+    for (const n of nights) {
+      const w = week(n.date);
+      if (!n.closed) { w.notClosed += 1; continue; }
+      w.nights += 1; w.tillCents += n.tillCents ?? 0;
+      if (n.differenceCents === null || n.differenceCents === undefined) w.notCompared += 1; else w.countCents += n.differenceCents;
+    }
+    for (const d of cashIn) { const w = week(d.date); w.bankedCents += d.amountCents; w.bankings += 1; }
+    let onHand = 0;
+    banking.weeks = [...weekOf.values()].sort((x, y) => x.weekStart.localeCompare(y.weekStart)).map((w) => { onHand += w.tillCents - w.bankedCents; return { ...w, onHandCents: onHand }; }).reverse();
+    banking.onHandCents = tillCash - banking.bankedCents;
     tenders = [...new Set([...tillBy.keys(), ...deposits.filter((d) => d.date >= first).map((d) => d.tender)])].sort().map((tender) => {
       const rows = deposits.filter((d) => d.tender === tender && d.date >= first);
       const till = tillBy.get(tender) ?? 0, xero = rows.reduce((t, d) => t + d.amountCents, 0);
