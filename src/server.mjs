@@ -142,7 +142,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   };
   const READING = 'Reading this from Xero now. The first read can take a few minutes. This page refreshes itself.';
   const again = (to) => ({ Refresh: `8; url=${to}` });
-  const paymentReads = behind(1800000, async (store, link, today) => {
+  const billNotes = new Map();
+  const paymentReads = behind(2 * 3600000, async (store, link, today) => {
     const from = new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
     let read;
     {
@@ -151,7 +152,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       // How bills reach Xero today (drafts included), with Xero's own notes on the newest few. A fault here never hides the payments.
       try {
         const all = await client.bills({ modifiedSince: now() - 90 * 86400000 }), histories = {};
-        for (const b of billsToTrace(all, 8)) histories[b.InvoiceID] = await client.billHistory(b.InvoiceID);
+        // Xero's notes on a bill only change when the bill does, so each is asked for once per change, not on every read.
+        for (const b of billsToTrace(all, 8)) { const k = `${b.InvoiceID}|${b.UpdatedDateUTC ?? ''}`; if (!billNotes.has(k)) { if (billNotes.size > 400) billNotes.clear(); billNotes.set(k, await client.billHistory(b.InvoiceID)); } histories[b.InvoiceID] = billNotes.get(k); }
         read.flow = billFlow({ bills: all, histories, today });
       } catch (error) { read.flowError = String(error?.message ?? error); }
     }

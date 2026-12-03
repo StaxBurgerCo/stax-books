@@ -49,7 +49,10 @@ export function moneyOut({ today, bills = null, payroll = null, bas = null, week
     else for (const r of payroll.super.runs ?? []) {
       if (!['waiting', 'due', 'urgent', 'late', 'unseen'].includes(r.status) || !(r.superCents > 0)) continue;
       const late = r.dueOn < today;
-      items.push({ date: late ? today : r.sendBy && r.sendBy >= today ? r.sendBy : today, kind: 'super', what: `Super for the pay day of ${nice(r.payDay)}`, detail: late ? `Was due in the funds by ${nice(r.dueOn)} and Books has not seen it paid.` : `Due in the funds by ${nice(r.dueOn)}; send it by ${nice(r.sendBy)}.`, cents: r.superCents, overdue: late, firm: true });
+      // Two pay runs paid on the same day are one super payment to make.
+      const twin = items.find((i) => i.kind === 'super' && i.payDay === r.payDay && i.overdue === late);
+      if (twin) { twin.cents += r.superCents; continue; }
+      items.push({ payDay: r.payDay, date: late ? today : r.sendBy && r.sendBy >= today ? r.sendBy : today, kind: 'super', what: `Super for the pay day of ${nice(r.payDay)}`, detail: late ? `Was due in the funds by ${nice(r.dueOn)} and Books has not seen it paid.` : `Due in the funds by ${nice(r.dueOn)}; send it by ${nice(r.sendBy)}.`, cents: r.superCents, overdue: late, firm: true });
     }
   }
 

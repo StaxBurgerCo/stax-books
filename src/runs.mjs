@@ -261,7 +261,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       }
       if (xero && invoiceStore) {
         const run = () => { bills.runOnce().catch((error) => { billsLast.error = String(error?.message ?? error); }); };
-        const timer = setInterval(run, 30 * 60000);
+        const timer = setInterval(run, 60 * 60000);
         timer.unref?.();
         setTimeout(run, 90000).unref?.();
         stops.push(() => clearInterval(timer));
@@ -283,7 +283,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         setTimeout(() => { boot().catch(() => run()); }, 150000).unref?.();
         stops.push(() => clearInterval(timer));
       }
-      const stopPayroll = payroll.start({ everyMinutes: 30 });
+      const stopPayroll = payroll.start({ everyMinutes: 60 });
       if (typeof stopPayroll === 'function') stops.push(stopPayroll);
       return () => stops.forEach((stop) => stop());
     },
