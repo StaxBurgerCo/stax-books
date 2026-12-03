@@ -12,17 +12,19 @@ const money = [
   ...months.map((m, i) => spend(`tax-${i}`, `${m}-21`, 'ATO', '800', 3000)),
   ...months.map((m, i) => spend(`food-${i}`, `${m}-03`, 'Sample Packaging', '310', 800)),
   spend('pack-x', '2026-10-04', 'Sample Packaging', '450', 100),
+  spend('job-1', '2026-10-14', 'Sample Painter', '420', 900),
+  ...months.map((m, i) => spend(`ic-${i}`, `${m}-15`, 'Stax (Made Up) Pty Ltd', '900', 3000)),
 ];
 
 test('fixed costs: steady regular payees and fixed kinds of account are fixed; shops, the tax office and food suppliers are not', () => {
   const payees = costsByPayee({ moneyInAndOut: money, accounts });
-  assert.ok(!payees.some((p) => p.who === 'ATO'));
+  assert.ok(!payees.some((p) => p.who === 'ATO' || /Stax/.test(p.who)));
   assert.ok(!dailyBankOut({ moneyInAndOut: money, accounts }).some((r) => r.group === 'bank' && r.netCents === 300000));
   const regular = new Set(regularPayees({ payees, today: '2026-12-02' })), cosHeavy = new Set(cosHeavyPayees(payees));
   assert.deepEqual([...regular], ['made up finance', 'made up landlord']);
   assert.deepEqual([...cosHeavy], ['sample packaging']);
   const pile = (who) => { const p = payees.find((x) => x.who === who && x.group !== 'cos'); return pileOf(p.group, p.who, regular, { fixedKind: p.fixedKind, cosHeavy }); };
-  assert.deepEqual(['Made Up Finance', 'Made Up Landlord', 'Sample Hardware', 'Sample Packaging'].map(pile), ['fixed', 'fixed', 'extras', 'cos']);
+  assert.deepEqual(['Made Up Finance', 'Made Up Landlord', 'Sample Hardware', 'Sample Packaging', 'Sample Painter'].map(pile), ['fixed', 'fixed', 'extras', 'cos', 'extras']);
 });
 
 test('fixed costs: each fixed cost has one weekly share over the year, the same every week', () => {
