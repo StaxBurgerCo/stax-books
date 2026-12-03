@@ -12,7 +12,7 @@ import { createCloseStore } from './close-store.mjs';
 import { addDays, pullCloses } from './nightly-close.mjs';
 import { payrollJobFromEnv } from './payroll-run.mjs';
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
-import { createXero } from './xero.mjs';
+import { createXero, xeroDay } from './xero.mjs';
 import { salesDeposits } from './till-to-bank.mjs';
 import { dailyCosts, dailyBankOut, costsByPayee } from './week-costs.mjs';
 import { supplierHistory } from './xero-history.mjs';
@@ -159,12 +159,14 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         try {
           const client = createXero({ ...xero.linkFor(store), settings, audit, readOnly: true, fetcher });
           const from = new Date(now() - 75 * 86400000).toISOString().slice(0, 10);
-          const money = await client.moneyInAndOut({ from }), accounts = await client.accounts();
+          // One read of a year of bank lines serves everything below: the last 75 days are taken from it.
+          const yearMoney = await client.moneyInAndOut({ from: new Date(now() - 370 * 86400000).toISOString().slice(0, 10) }), accounts = await client.accounts();
+          const money = yearMoney.filter((d) => { const day = xeroDay(d.DateString ?? d.Date); return day && day >= from; });
           const rows = salesDeposits(money, accounts);
-          saved[store] = { at, from, deposits: rows };
+          // A part that fails below keeps what the last good read held for it.
+          saved[store] = { ...(saved[store] ?? {}), at, from, deposits: rows };
           // What Xero already holds about each supplier and bill (a year of history, every bill number), so Books can settle its own questions.
           try {
-            const yearMoney = await client.moneyInAndOut({ from: new Date(now() - 370 * 86400000).toISOString().slice(0, 10) });
             // Which account each bank payee belongs to, from a year of coded bank lines.
             saved[store].allocation = bankAllocation({ moneyInAndOut: yearMoney, accounts, today: env.BOOKS_TODAY ?? adelaideToday(now()) });
             saved[store].history = supplierHistory({ bills: await client.bills({ modifiedSince: new Date(now() - 400 * 86400000).toISOString() }), contacts: await client.contacts(), moneyInAndOut: yearMoney, today: env.BOOKS_TODAY ?? adelaideToday(now()) });
@@ -239,10 +241,14 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         stops.push(() => clearInterval(timer));
       }
       if (xero) {
-        const run = () => { deposits.runOnce().catch((error) => { depositsLast.error = String(error?.message ?? error); }); };
+        // A read that fails is tried again in 15 minutes, up to three times, instead of waiting three hours.
+        let tries = 0;
+        const run = () => { deposits.runOnce().then((r) => { if (r?.failed?.length && tries < 3) { tries += 1; setTimeout(run, 15 * 60000).unref?.(); } else tries = 0; }).catch((error) => { depositsLast.error = String(error?.message ?? error); }); };
         const timer = setInterval(run, 3 * 3600000);
         timer.unref?.();
-        setTimeout(run, 150000).unref?.();
+        // After a restart the read is skipped when every store was read in full within the last two and a half hours: a deploy should not spend Xero's daily allowance.
+        const boot = async () => { const had = await deposits.all(); const fresh = SITES.every((k) => had[k]?.at && now() - Date.parse(had[k].at) < 150 * 60000 && had[k].payees && had[k].history && had[k].allocation); if (fresh) { depositsLast.at = had[SITES[0]].at; depositsLast.counts = Object.fromEntries(SITES.map((k) => [k, had[k].deposits?.length ?? 0])); } else run(); };
+        setTimeout(() => { boot().catch(run); }, 150000).unref?.();
         stops.push(() => clearInterval(timer));
       }
       const stopPayroll = payroll.start({ everyMinutes: 30 });
