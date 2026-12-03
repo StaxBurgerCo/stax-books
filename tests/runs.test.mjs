@@ -236,7 +236,7 @@ test('an invoice read under an old rule gets today\'s answer: by-weight lines an
   assert.equal(rejudge(weight).decision.action, 'enter-bill');
   assert.match(rejudge(weight).decision.why, /by weight/);
   assert.match(rejudge(base([{ code: 'duplicate', to: 'supplier', message: 'Looks like a copy of invoice A-10, already entered.' }])).decision.why, /second copy/);
-  assert.equal(rejudge(base([{ code: 'duplicate', to: 'supplier', message: 'Looks like a copy of invoice A-08, already entered.' }])).decision.action, 'file');
+  assert.equal(rejudge(base([{ code: 'duplicate', to: 'supplier', message: 'Looks like a copy of invoice A-08, already entered.' }])).decision.action, 'enter-bill');
   // A real sum error and a real short delivery still go to the supplier.
   const wrong = base([{ code: 'line-sum', to: 'supplier', sku: 'B1', message: '"Sample buns": 4 at 500 cents is not 2500 cents.' }], [{ sku: 'B1', qty: 4, unitCents: 500, lineCents: 2500 }]);
   assert.equal(rejudge(wrong).decision.action, 'query-supplier');

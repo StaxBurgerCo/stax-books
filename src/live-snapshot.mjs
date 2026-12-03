@@ -155,17 +155,17 @@ export function rejudge(r) {
   if (r?.kind !== 'invoice' || d?.action !== 'query-supplier') return r;
   const lines = r.invoice?.lines ?? [], number = String(r.invoice?.number ?? '').replace(/\s+/g, '').toLowerCase();
   const weighed = (i) => { const l = lines.find((x) => x.sku === i.sku && x.qty === 1 && x.unitCents > 0) ?? lines.find((x) => x.qty === 1 && x.unitCents > 0 && String(i.message ?? '').includes(` at ${x.unitCents} cents is not ${x.lineCents} cents`)); return Boolean(l && l.lineCents >= l.unitCents * 2 && l.lineCents <= l.unitCents * 400); };
-  let copy = false;
+  let copy = false, byWeight = false;
   const real = (r.check?.issues ?? []).filter((i) => {
     if (i.to !== 'supplier') return false;
-    if (i.code === 'line-sum' && weighed(i)) return false;
+    if (i.code === 'line-sum' && weighed(i)) { byWeight = true; return false; }
     if (i.code === 'duplicate') { if (String(/copy of invoice (\S+?),/.exec(i.message ?? '')?.[1] ?? '').toLowerCase() === number) copy = true; return false; }
     return true;
   });
   if (real.length) return r;
   // A copy is filed. A correct invoice is still a bill: ready, like any other.
   return { ...r, decision: copy ? { ...d, action: 'file', ready: true, amountCents: 0, reasons: [], why: 'A second copy of an invoice Books already holds.' }
-    : { ...d, action: 'enter-bill', ready: true, amountCents: r.invoice?.totalCents ?? d.amountCents ?? 0, reasons: [], why: 'Billed by weight and the sums are right. Nothing to ask the supplier.' } };
+    : { ...d, action: 'enter-bill', ready: true, amountCents: r.invoice?.totalCents ?? d.amountCents ?? 0, reasons: [], why: byWeight ? 'Billed by weight and the sums are right. Nothing to ask the supplier.' : 'Its own invoice number, so not a copy of another invoice. Nothing to ask the supplier.' } };
 }
 
 const OTHER_STAX = /\bstax\b/i;
