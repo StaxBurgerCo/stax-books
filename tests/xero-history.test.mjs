@@ -38,8 +38,17 @@ test('settle from history: Books answers what Xero already proves, and raises on
 test('history note: a question Books could not settle says what Xero holds about the supplier', async () => {
   const { historyNote } = await import('../src/xero-history.mjs');
   assert.equal(historyNote(held('N-2', 5000, ['unknown-supplier'], { issuer: { name: 'New Bloke', abn: '99888777666' } }), history), 'Xero has 1 approved bill from them in the last year, the largest $80.00.');
-  assert.equal(historyNote(held('X-1', 5000, ['unknown-supplier'], { issuer: { name: 'Nobody Known', abn: '55555555555' } }), history), 'Xero has no approved bills from them at this store in the last year.');
+  assert.equal(historyNote(held('X-1', 5000, ['unknown-supplier'], { issuer: { name: 'Nobody Known', abn: '55555555555' } }), history), 'Xero has no bills from them or payments to them at this store in the last year.');
   assert.equal(historyNote(held('X-1', 5000, []), null), null);
+});
+
+test('supplier history: someone paid straight from the bank each month is known, with no bill in Xero', () => {
+  const rent = Array.from({ length: 6 }, (_, i) => ({ Type: 'SPEND', Status: 'AUTHORISED', DateString: `2026-0${i + 4}-01T00:00:00`, Total: 7746.77, Contact: { ContactID: 'c-l', Name: 'Made Up Landlord Pty Ltd ATF Sample Family Trust' } }));
+  const h = supplierHistory({ bills: [], contacts: [], moneyInAndOut: [...rent, { Type: 'RECEIVE', Status: 'AUTHORISED', DateString: '2026-05-01T00:00:00', Total: 9, Contact: { ContactID: 'c-l', Name: 'x' } }], today: '2026-12-03' });
+  assert.deepEqual([h.suppliers[0].bills, h.suppliers[0].paid, h.suppliers[0].maxCents], [6, 6, 774677]);
+  const r = held('2612777', 774677, ['unknown-supplier'], { issuer: { name: 'MADE UP LANDLORD PTY LTD ATF SAMPLE FAMILY TRUST' } });
+  assert.deepEqual(settleFromHistory(r, h), { state: 'regular', why: 'A regular supplier in Xero (6 bills and bank payments in the last year, the largest $7,746.77), and this one is within that.' });
+  assert.equal(settleFromHistory({ ...r, invoice: { number: '2612778', totalCents: 900000 } }, h).state, 'over-usual');
 });
 
 test('live snapshot: a held invoice Xero already answers is not put to the owner; a real difference is, with the figures', async () => {
