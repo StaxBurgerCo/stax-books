@@ -41,7 +41,7 @@
 
   .grid { display: grid; gap: 12px; grid-template-columns: repeat(12, 1fr); }
   .card { grid-column: span 12; background: hsl(var(--card) / .5); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); border: 1px solid var(--hair); border-radius: 12px; padding: 16px 20px; min-width: 0; }
-  .card.urgent { border-color: hsl(var(--critical) / .55); box-shadow: 0 0 28px hsl(var(--critical) / .18); background-image: radial-gradient(420px 160px at 0 0, hsl(var(--critical) / .12), transparent 70%); }
+  .card.urgent { border-color: hsl(var(--critical) / .45); }
   .card.feature { border-color: hsl(var(--brand) / .35); background-image: radial-gradient(520px 200px at 0 0, hsl(var(--brand) / .10), transparent 70%); }
   .label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: hsl(var(--muted-foreground)); font-weight: 600; display: flex; justify-content: space-between; gap: 8px; }
   .strong { font-size: 30px; font-weight: 700; margin: 4px 0 2px; letter-spacing: -.01em; }
@@ -114,6 +114,22 @@
   .fold > .rows { margin: 0 20px 16px; padding-top: 4px; }
   .fold .score { margin-top: 12px; }
   .scroll { overflow-x: auto; }
+  .card.hero { padding: 24px; }
+  .hero-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px 40px; }
+  .hero-fig { font-size: 56px; line-height: 1.05; font-weight: 700; letter-spacing: -.02em; margin: 8px 0 6px; }
+  .hero-side { text-align: right; } .hero-side .label { justify-content: flex-end; } .side-fig { font-size: 24px; font-weight: 700; margin: 4px 0 2px; }
+  .lines { margin-top: 20px; border-top: 1px solid var(--hair); }
+  .line { display: grid; grid-template-columns: 16px minmax(150px, 1.2fr) minmax(60px, 1.4fr) 84px 52px minmax(190px, 1.8fr); align-items: center; gap: 12px; min-height: 48px; padding: 0 4px; border-bottom: 1px solid var(--hair); cursor: pointer; }
+  .line:hover, .line.on { background: hsl(var(--muted) / .35); } .line:focus-visible, .lever:focus-visible { outline: 2px solid hsl(var(--brand)); outline-offset: -2px; }
+  .line .tick { color: hsl(var(--muted-foreground)); transition: transform .15s; } .line.on .tick { transform: rotate(90deg); }
+  .line .name { font-weight: 600; } .line .amt { text-align: right; font-weight: 600; } .line .pct { text-align: right; font-weight: 600; } .line .gap { font-size: 12px; color: hsl(var(--muted-foreground)); } .line .gap.crit { color: hsl(var(--critical)); } .line .gap.warn { color: hsl(var(--warn)); } .line .gap.good { color: hsl(var(--good)); }
+  .line .track { height: 8px; border-radius: 4px; background: hsl(var(--muted) / .6); overflow: hidden; } .line .track i { display: block; height: 100%; border-radius: 4px; background: hsl(var(--muted-foreground) / .6); }
+  .line .track i.sales { background: hsl(var(--foreground) / .85); } .line .track i.good { background: hsl(var(--good)); } .line .track i.warn { background: hsl(var(--warn)); } .line .track i.crit { background: hsl(var(--critical)); }
+  .line-detail { padding: 8px 4px 20px 32px; border-bottom: 1px solid var(--hair); background: hsl(var(--muted) / .2); }
+  table.who { width: 100%; max-width: 720px; border-collapse: collapse; font-size: 13px; } table.who th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; color: hsl(var(--muted-foreground)); text-align: right; padding: 8px 0 6px 16px; }
+  table.who td { text-align: right; padding: 7px 0 7px 16px; border-top: 1px solid var(--hair); white-space: nowrap; } table.who th:first-child, table.who td:first-child { text-align: left; padding-left: 0; white-space: normal; } table.who td.crit { color: hsl(var(--critical)); } table.who td.good { color: hsl(var(--good)); }
+  .lever { cursor: pointer; } .lever:hover { background: hsl(var(--muted) / .3); } .lever .rank { flex: none; width: 24px; height: 24px; border-radius: 50%; background: hsl(var(--muted)); font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+  @media (max-width: 767px) { .hero-fig { font-size: 40px; } .hero-side { text-align: left; } .hero-side .label { justify-content: flex-start; } .line { grid-template-columns: 16px 1fr auto auto; row-gap: 2px; padding: 8px 4px; } .line .track { display: none; } .line .gap { grid-column: 2 / -1; } }
   .pick { cursor: pointer; } .tile.pick:hover { border-color: hsl(var(--border)); } .pick:focus-visible { outline: 2px solid hsl(var(--brand)); outline-offset: 2px; }
   table.weeks tr.pick:hover td { background: hsl(var(--muted) / .35); } table.weeks tr.pick.on td { background: hsl(var(--muted) / .5); }
   table.weeks tr.pick td:first-child { padding-left: 8px; } table.weeks tr.pick td:last-child { padding-right: 8px; }
@@ -189,6 +205,8 @@ if (matchMedia('(min-width: 1100px)').matches) opened.add('weeks');
 const openNeeds = new Set();
 // The week whose breakdown is open in the week by week table. Nothing is open until a row or a tile is clicked.
 let openWeek = null;
+// The line of the week that is opened up (sales, labour, cos, other, bank).
+let openLine = null;
 const $ = (id) => document.getElementById(id);
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -302,7 +320,7 @@ function render() {
       const same = lists.map((l) => l.find((x) => x.weekStart === w.weekStart && x.weekEnd === w.weekEnd));
       if (same.some((x) => !x)) return null;
       const t = (f) => same.reduce((a, x) => a + x[f], 0), final = same.every((x) => x.final), sales = t('salesCents'), labour = t('labourCents');
-      return { weekStart: w.weekStart, weekEnd: w.weekEnd, final, salesCents: sales, salesIncCents: t('salesIncCents'), wagesCents: t('wagesCents'), superCents: t('superCents'), labourCents: labour, nightsClosed: t('nightsClosed'), days: t('days'), labourPct: final && sales > 0 ? Math.round((labour / sales) * 1000) / 10 : null,
+      return { weekStart: w.weekStart, weekEnd: w.weekEnd, final, salesCents: sales, salesIncCents: t('salesIncCents'), wagesCents: t('wagesCents'), superCents: t('superCents'), runs: same.flatMap((x, n) => (x.runs ?? []).map((r) => ({ ...r, store: ks[n] }))), labourCents: labour, nightsClosed: t('nightsClosed'), days: t('days'), labourPct: final && sales > 0 ? Math.round((labour / sales) * 1000) / 10 : null,
         top: same.every((x) => x.top) ? Object.fromEntries(['cos', 'other', 'bank'].map((g) => { const m = new Map(); for (const x of same) for (const p of x.top[g]) m.set(p.who, (m.get(p.who) ?? 0) + p.cents); return [g, [...m].map(([who, cents]) => ({ who, cents })).sort((a, b) => b.cents - a.cents).slice(0, 40)]; })) : null,
         xero: same.every((x) => x.xero) ? Object.fromEntries(['incomeCents', 'costOfSalesCents', 'expensesCents', 'netCents', 'feesCents'].map((f) => [f, same.reduce((a, x) => a + x.xero[f], 0)])) : null,
         ...(final && same.every((x) => x.resultCents != null) ? { cosCents: t('cosCents'), otherCents: t('otherCents'), resultCents: t('resultCents'), trueCents: same.every((x) => x.trueCents != null) ? t('trueCents') : null, bankOutCents: same.every((x) => x.bankOutCents != null) ? t('bankOutCents') : null, taxAsideCents: same.every((x) => x.taxAside) ? same.reduce((a, x) => a + x.taxAside.totalCents, 0) : null, taxParts: same.every((x) => x.taxAside) ? ['gstCents', 'withheldCents', 'superCents'].map((f) => same.reduce((a, x) => a + x.taxAside[f], 0)) : null, cosPct: sales > 0 ? Math.round((t('cosCents') / sales) * 1000) / 10 : null } : { resultCents: null }) };
@@ -325,19 +343,69 @@ function render() {
     unrec.map((k) => { const u = snap.stores[k].unreconciled; return `<div class="row">${tag(k)}<div class="main"><b>${u.count} item${u.count === 1 ? '' : 's'}${u.oldest ? ` · oldest ${day(u.oldest)}` : ''}</b><span style="white-space:normal">Spent ${u.spend.count} · ${plain(u.spend.cents)} · received ${u.receive.count} · ${plain(u.receive.cents)} · payments ${u.payments.count} · ${plain(u.payments.cents)}${u.transfers.count ? ` · transfers ${u.transfers.count}` : ''}</span></div></div>`; }).join(''));
   const topRow = (p) => `<div class="row"><div class="main"><b style="font-weight:500">${esc(p.who)}</b></div><div class="fig">${money(p.cents, { whole: true })}</div></div>`;
   const topList = (title, list, total) => (!list?.length ? '' : `<div><div class="label" style="display:flex;justify-content:space-between"><span>${title}</span><span>${total == null ? '' : money(total, { whole: true })}</span></div>${list.slice(0, 8).map(topRow).join('')}${list.length > 8 ? `<details class="more"><summary>${list.length - 8} more · ${money(list.slice(8).reduce((t, p) => t + p.cents, 0), { whole: true })}</summary>${list.slice(8).map(topRow).join('')}</details>` : ''}</div>`);
-  const liveWeeks = !payWeeks.length ? '' : `${lastWeek ? `<div class="group">Pay week to ${day(lastWeek.weekEnd)}</div>
-    <div class="tiles ${lastWeek.trueCents == null ? '' : 'true'}">
-      <div class="tile pick" data-week="${lastWeek.weekEnd}" tabindex="0" role="button"><div class="label">Sales</div><div class="fig">${money(lastWeek.salesCents, { whole: true })}</div><div class="context">${weekSales == null ? '' : `<span class="${weekSales >= 0 ? 'good' : 'crit'}">${weekSales >= 0 ? '▲' : '▼'} ${Math.abs(weekSales).toFixed(1)}% on last week</span>`}</div></div>
-      <div class="tile pick" data-week="${lastWeek.weekEnd}" tabindex="0" role="button"><div class="label">Labour</div><div class="fig ${tone(lastWeek.labourPct, snap.targets.labour)}">${lastWeek.labourPct.toFixed(1)}%</div><div class="context">Target ${snap.targets.labour}% · ${money(lastWeek.labourCents, { whole: true })}</div></div>
-      ${lastWeek.resultCents == null ? '' : `<div class="tile pick" data-week="${lastWeek.weekEnd}" tabindex="0" role="button"><div class="label">Food, drinks, packaging</div><div class="fig ${tone(lastWeek.cosPct, snap.targets.food)}">${lastWeek.cosPct == null ? '–' : lastWeek.cosPct.toFixed(1) + '%'}</div><div class="context">Target ${snap.targets.food}% · ${money(lastWeek.cosCents, { whole: true })}</div></div>
-      ${lastWeek.trueCents == null ? `<div class="tile pick" data-week="${lastWeek.weekEnd}" tabindex="0" role="button"><div class="label">Left after costs</div><div class="fig ${lastWeek.resultCents >= 0 ? 'good' : 'crit'}">${money(lastWeek.resultCents, { whole: true })}</div><div class="context">Other bills ${money(lastWeek.otherCents, { whole: true })}</div></div>`
-        : `<div class="tile feature pick" data-week="${lastWeek.weekEnd}" tabindex="0" role="button"><div class="label">True profit</div><div class="fig ${lastWeek.trueCents >= 0 ? 'good' : 'crit'}">${money(lastWeek.trueCents, { whole: true })}</div><div class="context">After bills ${money(lastWeek.otherCents, { whole: true })} · loans ${money(lastWeek.bankOutCents, { whole: true })}</div></div>`}`}
-      ${lastWeek.taxAsideCents == null ? '' : `<div class="tile tax pick" data-week="${lastWeek.weekEnd}" tabindex="0" role="button"><div class="label">Owed in tax and super</div><div class="fig">${money(lastWeek.taxAsideCents, { whole: true })}</div><div class="context">GST ${money(lastWeek.taxParts[0], { whole: true })} · PAYG ${money(lastWeek.taxParts[1], { whole: true })} · super ${money(lastWeek.taxParts[2], { whole: true })}</div></div>`}
-    </div>` : ''}
-    ${fold('weeks', 'Week by week', lastWeek ? `${payWeeks.filter((w) => w.final).length} final` : '<span class="warn">None final yet</span>', `<div class="scroll"><table class="weeks"><thead><tr><th>Week</th><th>Sales</th><th>Labour</th><th>Food</th><th class="wide">Other bills</th><th class="wide">Loans</th><th>True profit</th></tr></thead><tbody>${[...payWeeks].reverse().map((w) => w.final
-      ? `<tr class="pick ${openWeek === w.weekEnd ? 'on' : ''}" data-week="${w.weekEnd}" tabindex="0" role="button" aria-expanded="${openWeek === w.weekEnd}"><td><span class="tick">›</span>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td>${money(w.salesCents, { whole: true })}</td><td class="${tone(w.labourPct, snap.targets.labour)}">${w.labourPct.toFixed(1)}%</td><td class="${w.cosPct == null ? '' : tone(w.cosPct, snap.targets.food)}">${w.cosPct == null ? '' : `${w.cosPct.toFixed(1)}%`}</td><td class="wide">${w.otherCents == null ? '' : money(w.otherCents, { whole: true })}</td><td class="wide">${w.bankOutCents == null ? '' : money(w.bankOutCents, { whole: true })}</td><td class="${(w.trueCents ?? w.resultCents) == null ? '' : (w.trueCents ?? w.resultCents) < 0 ? 'crit' : 'good'}">${(w.trueCents ?? w.resultCents) == null ? '' : money(w.trueCents ?? w.resultCents, { whole: true })}</td></tr>${openWeek === w.weekEnd ? `<tr class="why"><td colspan="7">${w.top ? `<div class="tops">${topList('Food, drinks, packaging', w.top.cos, w.cosCents)}${topList('Other bills', w.top.other, w.otherCents)}${topList('Loans and other payments', w.top.bank, w.bankOutCents)}${topList('Wages and super', [{ who: 'Wages', cents: w.wagesCents }, { who: 'Super', cents: w.superCents }], w.labourCents)}</div>` : '<span class="context">The breakdown for this week has not been read from Xero yet.</span>'}</td></tr>` : ''}`
-      : `<tr class="open"><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td colspan="6">Open · ${w.nightsClosed} of ${w.days} nights closed</td></tr>`).join('')}</tbody></table></div>`
-      + ``)}`;
+  // One week is in view at a time: the newest final week until another is picked in the table.
+  const finals = payWeeks.filter((w) => w.final);
+  const sel = finals.find((w) => w.weekEnd === openWeek) ?? lastWeek ?? null;
+  const prior = sel ? finals.filter((w) => w.weekEnd < sel.weekEnd).slice(-4) : [];
+  const W = (n) => money(n, { whole: true });
+  const usual = (f) => { const v = prior.map((w) => w[f]).filter((x) => x != null); return v.length === prior.length && v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null; };
+  const priorWord = prior.length === 1 ? 'the week before' : `the ${prior.length} weeks before`;
+  // What each payee usually takes in a week, from the weeks before, so this week's movers can be named.
+  const usualBy = (g) => { if (!prior.length || !prior.every((w) => w.top)) return null; const m = new Map(); for (const w of prior) for (const x of w.top[g]) m.set(x.who, (m.get(x.who) ?? 0) + x.cents); return new Map([...m].map(([k, v]) => [k, Math.round(v / prior.length)])); };
+  const movers = (g) => { const u = usualBy(g); if (!u || !sel?.top) return []; return sel.top[g].map((x) => ({ who: x.who, cents: x.cents, upCents: x.cents - (u.get(x.who) ?? 0), isNew: !u.has(x.who) })).filter((x) => x.upCents > 0).sort((a, b) => b.upCents - a.upCents); };
+  const lines = !sel ? [] : (() => {
+    const sales = sel.salesCents, out = [];
+    const target = (pct) => Math.round((sales * pct) / 100);
+    const uSales = usual('salesCents');
+    out.push({ key: 'sales', name: 'Sales', cents: sales, share: 100, gapCents: uSales == null ? null : uSales - sales, gapWord: uSales == null ? '' : sales >= uSales ? `${W(sales - uSales)} above ${priorWord}` : `${W(uSales - sales)} below ${priorWord}`, tone: uSales == null ? '' : sales >= uSales ? 'good' : 'crit' });
+    const lab = sel.labourCents - target(snap.targets.labour);
+    out.push({ key: 'labour', name: 'Wages and super', cents: sel.labourCents, pct: sel.labourPct, gapCents: lab, gapWord: lab > 0 ? `${W(lab)} over ${snap.targets.labour}% target` : `${W(-lab)} under ${snap.targets.labour}% target`, tone: tone(sel.labourPct, snap.targets.labour) });
+    if (sel.cosCents != null) { const g = sel.cosCents - target(snap.targets.food); out.push({ key: 'cos', name: 'Food, drinks, packaging', cents: sel.cosCents, pct: sel.cosPct, gapCents: g, gapWord: g > 0 ? `${W(g)} over ${snap.targets.food}% target` : `${W(-g)} under ${snap.targets.food}% target`, tone: tone(sel.cosPct, snap.targets.food) }); }
+    for (const [key, name, f] of [['other', 'Other bills', 'otherCents'], ['bank', 'Loans and other payments', 'bankOutCents']]) {
+      if (sel[f] == null) continue;
+      const u = usual(f), g = u == null ? null : sel[f] - u;
+      out.push({ key, name, cents: sel[f], pct: sales > 0 ? Math.round((sel[f] / sales) * 1000) / 10 : null, gapCents: g, gapWord: g == null ? '' : g > 0 ? `${W(g)} above ${priorWord}` : g < 0 ? `${W(-g)} below ${priorWord}` : `same as ${priorWord}`, tone: g == null ? '' : g > Math.max(50000, u * 0.1) ? 'warn' : '' });
+    }
+    return out;
+  })();
+  const resultCents = sel ? sel.trueCents ?? sel.resultCents : null, isTrue = sel?.trueCents != null;
+  const uResult = sel ? (isTrue ? usual('trueCents') : usual('resultCents')) : null;
+  const payeeRows = (g) => { const u = usualBy(g), list = sel?.top?.[g] ?? []; return list.length ? `<table class="who"><tr><th>Paid to</th><th>This week</th>${u ? '<th>Usual week</th><th>Difference</th>' : ''}</tr>${list.slice(0, 25).map((x) => { const was = u?.get(x.who) ?? 0, d = x.cents - was; return `<tr><td>${esc(x.who)}</td><td>${W(x.cents)}</td>${u ? `<td>${u.has(x.who) ? W(was) : 'not paid'}</td><td class="${d > 0 ? 'crit' : d < 0 ? 'good' : ''}">${d > 0 ? '+' : ''}${d === 0 ? '' : W(d)}</td>` : ''}</tr>`; }).join('')}</table>` : '<div class="context">Not read from Xero yet.</div>'; };
+  const lineDetail = (l) => l.key === 'sales' ? `<table class="who"><tr><th>Week</th><th>Sales before GST</th></tr>${[sel, ...[...prior].reverse()].map((w) => `<tr><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td>${W(w.salesCents)}</td></tr>`).join('')}</table>`
+    : l.key === 'labour' ? `<table class="who"><tr><th></th><th>This week</th></tr><tr><td>Wages</td><td>${W(sel.wagesCents)}</td></tr><tr><td>Super</td><td>${W(sel.superCents)}</td></tr>${(sel.runs ?? []).length > ks.length ? sel.runs.map((r) => `<tr><td>${esc(snap.stores[r.store]?.name)} pay run paid ${day(r.payDay)}</td><td>${W(r.grossCents + r.superCents)}</td></tr>`).join('') : ''}<tr><td>${snap.targets.labour}% of these sales</td><td>${W(Math.round((sel.salesCents * snap.targets.labour) / 100))}</td></tr>${[...prior].reverse().map((w) => `<tr><td>${day(w.weekStart, { short: true })} to ${day(w.weekEnd, { short: true })}</td><td>${W(w.labourCents)} · ${w.labourPct.toFixed(1)}%</td></tr>`).join('')}</table>`
+    : payeeRows(l.key);
+  const scale = sel ? Math.max(1, sel.salesCents) : 1;
+  const heroBlock = !sel ? '' : `<section class="card hero" id="hero">
+      <div class="hero-head">
+        <div><div class="label"><span>${isTrue ? 'True profit' : 'Left after bills and wages'} · week to ${day(sel.weekEnd)}</span></div>
+          <div class="hero-fig ${resultCents >= 0 ? 'good' : 'crit'}">${W(resultCents)}</div>
+          <div class="context">${[uResult == null ? '' : resultCents >= uResult ? `${W(resultCents - uResult)} better than ${priorWord}` : `${W(uResult - resultCents)} worse than ${priorWord}`, isTrue ? '' : 'loans not read from Xero yet'].filter(Boolean).join(' · ')}</div></div>
+        ${sel.taxAsideCents == null ? '' : `<div class="hero-side"><div class="label"><span>Owed in tax and super</span></div><div class="side-fig">${W(sel.taxAsideCents)}</div><div class="context">GST ${W(sel.taxParts[0])} · PAYG ${W(sel.taxParts[1])} · super ${W(sel.taxParts[2])}</div></div>`}
+      </div>
+      <div class="lines">${lines.map((l) => `<div class="line ${openLine === l.key ? 'on' : ''}" data-line="${l.key}" tabindex="0" role="button" aria-expanded="${openLine === l.key}">
+          <span class="tick">›</span><span class="name">${l.name}</span>
+          <span class="track"><i class="${l.key === 'sales' ? 'sales' : l.tone || 'plain'}" style="width:${Math.min(100, Math.max(1, (l.cents / scale) * 100)).toFixed(1)}%"></i></span>
+          <span class="amt">${W(l.cents)}</span><span class="pct ${l.tone}">${l.key === 'sales' || l.pct == null ? '' : `${l.pct.toFixed(1)}%`}</span><span class="gap ${l.tone}">${l.gapWord}</span>
+        </div>${openLine === l.key ? `<div class="line-detail">${lineDetail(l)}</div>` : ''}`).join('')}</div>
+    </section>`;
+  // What to move, biggest dollars first. Every figure is this week's own or the average of the weeks before it.
+  const levers = !sel ? [] : (() => {
+    const out = [], names = (list) => list.slice(0, 3).map((x) => `${esc(x.who)} +${W(x.upCents)}${x.isNew ? ' (not in the weeks before)' : ''}`).join(', ');
+    const by = Object.fromEntries(lines.map((l) => [l.key, l]));
+    if (by.labour?.gapCents > 0) out.push({ key: 'labour', cents: by.labour.gapCents, title: 'Roster', text: `Wages and super ran ${W(by.labour.gapCents)} over ${snap.targets.labour}% of sales. At these sales the week had ${W(sel.labourCents - by.labour.gapCents)} to spend on labour.${(sel.runs ?? []).length > ks.length ? ` ${sel.runs.length} pay runs are dated in this week, not ${ks.length}.` : ''}` });
+    if (by.cos?.gapCents > 0) { const m = movers('cos'); out.push({ key: 'cos', cents: by.cos.gapCents, title: 'Food, drinks, packaging', text: `${W(by.cos.gapCents)} over ${snap.targets.food}% of sales.${m.length ? ` Up on their usual week: ${names(m)}.` : ''}` }); }
+    if (by.other?.gapCents > 0) { const m = movers('other'); out.push({ key: 'other', cents: by.other.gapCents, title: 'Other bills', text: `${W(by.other.gapCents)} above ${priorWord}.${m.length ? ` Biggest rises: ${names(m)}.` : ''}` }); }
+    if (by.bank?.gapCents > 0) { const m = movers('bank'); out.push({ key: 'bank', cents: by.bank.gapCents, title: 'Loans and other payments', text: `${W(by.bank.gapCents)} above ${priorWord}.${m.length ? ` Biggest rises: ${names(m)}.` : ''}` }); }
+    if (by.sales?.gapCents > 0) out.push({ key: 'sales', cents: by.sales.gapCents, title: 'Sales', text: `${W(by.sales.gapCents)} below ${priorWord}. Costs that do not move with sales weigh more in a week like this.` });
+    return out.sort((a, b) => b.cents - a.cents);
+  })();
+  const leverBlock = !sel ? '' : `<section class="card"><div class="label"><span>What to move</span><span>${levers.length ? `${W(levers.reduce((t, l) => t + l.cents, 0))} in reach` : ''}</span></div>
+      ${levers.length ? `<div class="rows" style="margin-top:8px">${levers.map((l, n) => `<div class="row lever" data-line="${l.key}" tabindex="0" role="button"><span class="rank">${n + 1}</span><div class="main"><b>${l.title}</b><span style="white-space:normal">${l.text}</span></div><div class="fig crit">${W(l.cents)}</div></div>`).join('')}</div>` : '<div class="context" style="margin-top:8px">Labour and food are on target and nothing is above the weeks before.</div>'}
+    </section>`;
+  const liveWeeks = !payWeeks.length ? '' : `<section class="card"><div class="label"><span>Week by week</span><span>${finals.length} final</span></div>
+    <div class="scroll" style="margin-top:8px"><table class="weeks"><thead><tr><th>Week</th><th>Sales</th><th>Labour</th><th>Food</th><th class="wide">Other bills</th><th class="wide">Loans</th><th>${finals.some((w) => w.trueCents != null) ? 'True profit' : 'Left'}</th></tr></thead><tbody>${[...payWeeks].reverse().map((w) => w.final
+      ? `<tr class="pick ${sel?.weekEnd === w.weekEnd ? 'on' : ''}" data-week="${w.weekEnd}" tabindex="0" role="button" aria-pressed="${sel?.weekEnd === w.weekEnd}"><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td>${W(w.salesCents)}</td><td class="${tone(w.labourPct, snap.targets.labour)}">${w.labourPct.toFixed(1)}%</td><td class="${w.cosPct == null ? '' : tone(w.cosPct, snap.targets.food)}">${w.cosPct == null ? '' : `${w.cosPct.toFixed(1)}%`}</td><td class="wide">${w.otherCents == null ? '' : W(w.otherCents)}</td><td class="wide">${w.bankOutCents == null ? '' : W(w.bankOutCents)}</td><td class="${(w.trueCents ?? w.resultCents) == null ? '' : (w.trueCents ?? w.resultCents) < 0 ? 'crit' : 'good'}">${(w.trueCents ?? w.resultCents) == null ? '' : W(w.trueCents ?? w.resultCents)}</td></tr>`
+      : `<tr class="open"><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td colspan="6">Open · ${w.nightsClosed} of ${w.days} nights closed</td></tr>`).join('')}</tbody></table></div></section>`;
   // Card takings to bank: each night's card total against a card deposit of exactly that amount in Xero.
   const cardStores = ks.filter((k) => snap.stores[k].cardBank);
   const cardNights = cardStores.flatMap((k) => snap.stores[k].cardBank.nights.map((n) => ({ ...n, store: k })));
@@ -353,7 +421,7 @@ function render() {
   const up = last && prev ? last.profitCents - prev.profitCents : 0;
   const salesPct = last && prev ? ((last.salesCents - prev.salesCents) / prev.salesCents) * 100 : 0;
 
-  $('grid').innerHTML = `
+  $('grid').innerHTML = `${heroBlock}${leverBlock}
     <section class="card ${holds.some((h) => h.level === 'crit') ? 'urgent' : holds.length ? 'attention' : ''}">
       <div class="label"><span>Needs you</span><span>${holds.length && heldTotal ? money(heldTotal, { whole: true }) + ' waiting' : ''}</span></div>
       ${holds.length ? `<div class="rows" style="margin-top:8px">${needGroups.map((g) => `<details class="need" data-need="${esc(g.key)}" ${openNeeds.has(g.key) ? 'open' : ''}><summary>${g.stores.length === 1 ? tag(g.stores[0]) : ''}<div class="main"><b>${esc(g.who)}</b><span class="${g.level}">${esc(g.sub)}</span></div>${g.cents ? `<span class="fig">${money(g.cents, { whole: true })}</span>` : ''}<span class="chev">›</span></summary>
@@ -441,11 +509,19 @@ function render() {
 
   for (const el of document.querySelectorAll('[data-week]')) {
     const go = () => {
-      const fromTile = el.classList.contains('tile');
-      openWeek = !fromTile && openWeek === el.dataset.week ? null : el.dataset.week;
-      opened.add('weeks');
+      openWeek = el.dataset.week; openLine = null;
       render();
-      if (fromTile) document.querySelector('tr.pick.on')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      document.getElementById('hero')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    };
+    el.addEventListener('click', go);
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+  }
+  for (const el of document.querySelectorAll('[data-line]')) {
+    const go = () => {
+      const lever = el.classList.contains('lever');
+      openLine = !lever && openLine === el.dataset.line ? null : el.dataset.line;
+      render();
+      if (lever) document.querySelector('.line.on')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     };
     el.addEventListener('click', go);
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });

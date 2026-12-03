@@ -56,7 +56,8 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
   for (const r of Object.values(payrollState?.runs ?? {}).filter((x) => x.status === 'POSTED' && x.totals && x.periodStart && x.periodEnd && x.periodEnd < today)) {
     const k = `${r.periodStart}|${r.periodEnd}`, had = byPeriod.get(k);
     const add = (f) => (Number.isInteger(had.totals[f]) && Number.isInteger(r.totals[f] ?? (f === 'superCents' ? r.superCents : undefined)) ? had.totals[f] + (r.totals[f] ?? r.superCents) : had.totals[f] ?? r.totals[f]);
-    byPeriod.set(k, !had ? { ...r, totals: { ...r.totals, superCents: r.totals.superCents ?? r.superCents ?? 0 } } : { ...had, paymentDate: had.paymentDate > r.paymentDate ? had.paymentDate : r.paymentDate, totals: { ...had.totals, grossCents: add('grossCents'), superCents: add('superCents'), taxCents: add('taxCents'), netCents: add('netCents') } });
+    const part = { payDay: r.paymentDate, grossCents: r.totals.grossCents ?? 0, superCents: r.totals.superCents ?? r.superCents ?? 0 };
+    byPeriod.set(k, !had ? { ...r, parts: [part], totals: { ...r.totals, superCents: r.totals.superCents ?? r.superCents ?? 0 } } : { ...had, parts: [...had.parts, part].sort((a, b) => a.payDay.localeCompare(b.payDay)), paymentDate: had.paymentDate > r.paymentDate ? had.paymentDate : r.paymentDate, totals: { ...had.totals, grossCents: add('grossCents'), superCents: add('superCents'), taxCents: add('taxCents'), netCents: add('netCents') } });
   }
   const posted = [...byPeriod.values()].sort((a, b) => a.periodStart.localeCompare(b.periodStart)).slice(-limit);
   return posted.map((r) => {
@@ -78,7 +79,7 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
     const gstCents = gstOnCostsCents === null ? null : salesIncCents - salesCents - gstOnCostsCents, withheldCents = Number.isInteger(r.totals.taxCents) ? r.totals.taxCents : null;
     // Xero's own profit and loss for exactly these dates, when it was read and its parts add up to Xero's net profit line.
     const x = (profit?.weeks ?? []).find((w) => w.from === r.periodStart && w.to === r.periodEnd && w.proven) ?? null;
-    return { weekStart: r.periodStart, weekEnd: r.periodEnd, payDay: r.paymentDate, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
+    return { weekStart: r.periodStart, weekEnd: r.periodEnd, payDay: r.paymentDate, runs: r.parts, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
       labourPct: final && salesCents > 0 ? Math.round((labourCents / salesCents) * 1000) / 10 : null, final,
       cosCents, otherCents, cosPct: final && read && salesCents > 0 ? Math.round((cosCents / salesCents) * 1000) / 10 : null, resultCents: final && read ? salesCents - cosCents - otherCents - labourCents : null,
       bankOutCents, trueCents: final && read && bankOutCents !== null ? salesCents - cosCents - otherCents - labourCents - bankOutCents : null,
