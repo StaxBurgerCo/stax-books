@@ -36,7 +36,7 @@ export function payRunFromXero(run) {
     updated: String(run.UpdatedDateUTC ?? ''),
     wagesCents: cents(run.Wages), taxCents: cents(run.Tax), superCents: cents(run.Super), netCents: cents(run.NetPay),
     deductionsCents: cents(run.Deductions), reimbursementsCents: cents(run.Reimbursement ?? run.Reimbursements),
-    payslips: (run.Payslips ?? []).map((p) => ({ payslipId: lower(p.PayslipID), employeeId: lower(p.EmployeeID), name: `${p.FirstName ?? ''} ${p.LastName ?? ''}`.trim() })),
+    payslips: (run.Payslips ?? []).map((p) => ({ wagesCents: cents(p.Wages), payslipId: lower(p.PayslipID), employeeId: lower(p.EmployeeID), name: `${p.FirstName ?? ''} ${p.LastName ?? ''}`.trim() })),
   };
 }
 

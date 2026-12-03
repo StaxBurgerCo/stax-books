@@ -144,6 +144,20 @@ export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, en
       state.runs[summary.id] = { ...(known ?? {}), id: full.id, periodStart: full.periodStart, periodEnd: full.periodEnd, paymentDate: full.paymentDate, status: 'POSTED', state: 'posted', postedBy: known?.postedBy ?? 'xero', superCents: full.superCents, holds: [], waiting: null,
         totals: { headCount: full.payslips.length, grossCents: full.wagesCents, taxCents: full.taxCents, superCents: full.superCents, netCents: full.netCents } };
     }
+    // Two posted pay runs for the same dates: how many people were paid on both. Read once per pair (one call a run), counts only.
+    state.sameWeek ??= {};
+    const byPeriod = new Map();
+    for (const r of list.filter((x) => x.status === 'POSTED' && x.paymentDate >= addDays(today, -60))) { const k = `${r.periodStart}|${r.periodEnd}`; byPeriod.set(k, [...(byPeriod.get(k) ?? []), r]); }
+    for (const [k, same] of byPeriod) {
+      const sig = same.map((r) => `${r.id}:${r.updated}`).sort().join(',');
+      if (same.length < 2) { delete state.sameWeek[k]; continue; }
+      if (state.sameWeek[k]?.sig === sig) continue;
+      const paidOn = [];
+      for (const r of same) paidOn.push(new Set(payRunFromXero(await xero.payRun(r.id)).payslips.filter((p) => p.wagesCents > 0 && p.employeeId).map((p) => p.employeeId)));
+      const counts = new Map();
+      for (const set of paidOn) for (const id of set) counts.set(id, (counts.get(id) ?? 0) + 1);
+      state.sameWeek[k] = { sig, runs: same.length, paid: paidOn.map((s) => s.size), onBoth: [...counts.values()].filter((n) => n > 1).length, people: counts.size };
+    }
     // Employees, once a day: leave balances, and who has an end date.
     if (state.leaveReadOn !== today) {
       const employees = [];
