@@ -4,10 +4,10 @@ Books sets two targets for each store, both a share of sales before GST:
 
 | Target | First value | What it covers |
 |---|---|---|
-| Wages | 22% | Wages with super and WorkCover, as the roster costs them. 22% is the top of the owner's roster band. |
+| Wages | 25% | Wages with super and WorkCover, as the roster costs them. The owner lifted it from 22% on 3 Dec 2026. |
 | Food, drinks and packaging | 35% | What is bought (purchases, not usage: there is no stock count). 35% is the top of the usual range. |
 
-Together 57%, inside the usual 55 to 60%. The owner changes them on the Targets page (`/targets`); they are kept in
+Together 60%, the top of the usual 55 to 60%. The owner changes them on the Targets page (`/targets`); they are kept in
 `BOOKS_DATA_DIR/targets.json`.
 
 ## The real figures beside them

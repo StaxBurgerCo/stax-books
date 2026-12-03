@@ -21,8 +21,8 @@ import { formatCents } from './money.mjs';
 export const TARGETS_SCHEMA = 'stax-books-targets', TARGETS_VERSION = 1;
 export const STORES = ['prospect', 'grove'];
 const STORE_NAMES = { prospect: 'Prospect', grove: 'Golden Grove' };
-/** Wages 22% is the top of the owner's own roster band. Purchases 35% is the top of the usual range. Together 57%. */
-export const DEFAULT_TARGETS = { wagesBp: 2200, purchasesBp: 3500 };
+/** Wages 25% (the owner lifted it from 22% on 3 Dec 2026). Purchases 35% is the top of the usual range. Together 60%. */
+export const DEFAULT_TARGETS = { wagesBp: 2500, purchasesBp: 3500 };
 const LIMITS = { wagesBp: [1000, 4000], purchasesBp: [1500, 5000] };
 const MIN_SUPPLIER_BP = 25, MAX_SUPPLIERS = 14;
 

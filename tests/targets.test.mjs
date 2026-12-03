@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STORE_ACCOUNTS, sharedLine } from '../src/chart-of-accounts.mjs';
-import { actualsFor, buildTargets, foodBySupplier, openTargets, storeTargets, targetsFeed, targetsPage, feedAccess, DEFAULT_TARGETS } from '../src/targets.mjs';
+import { actualsFor, buildTargets, foodBySupplier, openTargets, storeTargets, targetsFeed, targetsPage, feedAccess } from '../src/targets.mjs';
 import { createBooksServer } from '../src/server.mjs';
 import { hashPassword } from '../src/owner-access.mjs';
 
@@ -33,7 +33,7 @@ test('with nothing read yet the earlier Xero read stands in, with no dollar figu
 });
 
 test('each supplier comes down by the same proportion as the whole, and the weekly dollars follow', () => {
-  const s = storeTargets({ target: { ...DEFAULT_TARGETS, setAt: null }, actual: actualsFor('prospect', report),
+  const s = storeTargets({ target: { wagesBp: 2200, purchasesBp: 3500, setAt: null }, actual: actualsFor('prospect', report),
     payWeeks: [{ weekStart: '2026-11-16', weekEnd: '2026-11-22', salesCents: 4_000_000, labourCents: 1_000_000, final: true }, { weekStart: '2026-11-23', weekEnd: '2026-11-29', salesCents: 3_000_000, labourCents: 900_000, final: false }] });
   assert.deepEqual(s.wages, { targetBp: 2200, actualBp: 2500 });
   assert.deepEqual(s.purchases.suppliers, [{ name: 'Made Up Wholesale', actualBp: 2000, targetBp: 1750 }, { name: 'Pretend Packaging', actualBp: 1000, targetBp: 875 }]);
@@ -55,16 +55,16 @@ test('what was bought from each supplier counts only the food, drinks and packag
   assert.deepEqual(foodBySupplier('prospect', lines), [{ name: 'Made Up Wholesale', cents: 45_000 }]);
 });
 
-test("the owner's targets are kept, checked, and default to wages 22% and purchases 35%", () => {
+test("the owner's targets are kept, checked, and default to wages 25% and purchases 35%", () => {
   const file = join(dir(), 'targets.json');
   const t = openTargets({ file });
-  assert.deepEqual(t.get('prospect'), { wagesBp: 2200, purchasesBp: 3500, setAt: null });
+  assert.deepEqual(t.get('prospect'), { wagesBp: 2500, purchasesBp: 3500, setAt: null });
   assert.throws(() => t.set('prospect', { wages: '80', purchases: '35' }, 'now'), /wages target must be between/);
   assert.throws(() => t.set('prospect', { wages: 'lots', purchases: '35' }, 'now'), /wages target/);
   assert.throws(() => t.set('elsewhere', { wages: '22', purchases: '35' }, 'now'), /Prospect or Golden Grove/);
   t.set('grove', { wages: '24.5%', purchases: '34' }, '2026-12-02T00:00:00.000Z');
   assert.deepEqual(openTargets({ file }).get('grove'), { wagesBp: 2450, purchasesBp: 3400, setAt: '2026-12-02T00:00:00.000Z' });
-  assert.equal(openTargets({ file }).get('prospect').wagesBp, 2200);
+  assert.equal(openTargets({ file }).get('prospect').wagesBp, 2500);
 });
 
 test('the feed carries shares and supplier names only', () => {
@@ -72,7 +72,7 @@ test('the feed carries shares and supplier names only', () => {
   const feed = targetsFeed(stores, { now: Date.parse('2026-12-02T01:00:00Z') });
   assert.equal(feed.schema, 'stax-books-targets');
   assert.equal(feed.version, 1);
-  assert.equal(feed.stores.prospect.wages.targetBp, 2200);
+  assert.equal(feed.stores.prospect.wages.targetBp, 2500);
   assert.equal(feed.stores.prospect.purchases.suppliers[0].targetBp, 1750);
   assert.equal(feed.stores.grove.period.source, 'baseline');
   assert.doesNotMatch(JSON.stringify(feed), /Cents|bsb|account/i);
@@ -82,7 +82,9 @@ test('the feed carries shares and supplier names only', () => {
 });
 
 test('the page says each target, what it is now and how far over', () => {
-  const stores = buildTargets({ targets: openTargets({ file: join(dir(), 'targets.json') }), reports: { prospect: report } });
+  const targets = openTargets({ file: join(dir(), 'targets.json') });
+  targets.set('prospect', { wages: '22', purchases: '35' }, '2026-12-02T00:00:00.000Z');
+  const stores = buildTargets({ targets, reports: { prospect: report } });
   const html = targetsPage({ stores, feedOn: true });
   assert.match(html, /Wages 22\.0%/);
   assert.match(html, /Now 25\.0%/);
@@ -106,7 +108,7 @@ test('server: Workforce reads the feed with the shared secret; everyone else is 
     assert.equal((await fetch(`${base}/api/targets/feed`, { headers: { authorization: 'Bearer wrong' } })).status, 401);
     assert.equal((await fetch(`${base}/api/targets/feed`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } })).status, 405);
     const feed = await (await fetch(`${base}/api/targets/feed`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
-    assert.equal(feed.stores.prospect.wages.targetBp, 2200);
+    assert.equal(feed.stores.prospect.wages.targetBp, 2500);
     assert.equal(feed.stores.grove.purchases.targetBp, 3500);
 
     assert.equal((await fetch(`${base}/targets`, { redirect: 'manual' })).status, 303); // the page needs the sign-in
@@ -121,7 +123,7 @@ test('server: Workforce reads the feed with the shared secret; everyone else is 
     assert.match(decodeURIComponent((await post({ store: 'grove', wages: '2', purchases: '34' })).headers.get('location')), /must be between/);
     const after = await (await fetch(`${base}/api/targets/feed`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
     assert.equal(after.stores.grove.wages.targetBp, 2400);
-    assert.equal(after.stores.prospect.wages.targetBp, 2200);
+    assert.equal(after.stores.prospect.wages.targetBp, 2500);
   });
   // With no shared secret set the feed is off.
   await running({ env: { ...env, BOOKS_DATA_DIR: dir(), BOOKS_WORKFORCE_FEED_TOKEN: '' }, connections: { xero: null, mail: null }, runs: { status: () => [], start: () => () => {} } }, async (base) => {
