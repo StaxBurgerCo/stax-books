@@ -459,7 +459,7 @@ test('scheduled run: invoices held only on the payee list are forgotten when it 
   store.save({ kind: 'bank-notice', message: mail, file: null, flags: [{ code: 'bank-change-notice' }] });
   const before = store.list().length;
   assert.equal(store.forgetBankNotices(Date.parse('2026-12-03T00:00:00Z')), 1);
-  assert.deepEqual([before - store.list().length, store.seen.has('p@stax.example|n'), store.lastRun().readFrom], [2, false, '2026-11-24T00:00:00.000Z']);
+  assert.deepEqual([before - store.list().length, store.seen.has('p@stax.example|n'), store.lastRun().readFrom], [2, false, '2026-11-19T00:00:00.000Z']); // still as far back as the earlier forget asked for
   // Old questions for the owner are read again under the current rules, but never an urgent one.
   const q = (id, decision) => { store.seen.add(`p@stax.example|${id}`); store.save({ kind: 'invoice', message: { id, mailbox: 'p@stax.example', receivedAt: '2026-11-26T00:00:00Z' }, file: { name: 'f.pdf', sha256: id.repeat(64) }, decision }); };
   q('e', { action: 'ask-owner', reasons: ['unknown-supplier'] }); q('f', { action: 'ask-owner', urgent: true }); q('0', { action: 'enter-bill' });
@@ -496,6 +496,26 @@ test('fewer questions: a supplier known by its ABN is not a stranger, a billing 
   // A real invoice that cannot be made out still goes to the owner, with its reason kept for the dashboard.
   const blurred = choose(run(greensRaw({ confidence: 'unreadable', total: '' })));
   assert.deepEqual([blurred.action, blurred.reasons], ['ask-owner', ['unreadable']]);
+});
+
+test('fewer questions: note lines, unread statement rows and a supplier Workforce holds without an ABN', () => {
+  // A row with no price and no total is a note, not a charge: it is left out and the invoice still reads.
+  const noted = cleanRead(greensRaw({ lines: [{ code: '', description: 'Job address: 1 Sample St', quantity: '', unit: '', weight: '', unit_price: '', line_total: '' }, ...greensRaw().lines] }));
+  assert.deepEqual([noted.readable, noted.lines.length], [true, 2]);
+  assert.equal(run(greensRaw({ lines: [{ code: '', description: 'See attached', quantity: '1', unit: '', weight: '', unit_price: '', line_total: '' }, ...greensRaw().lines] })).bill.status, 'ready');
+  // A charge with a price but a total that cannot be read is still unclear, and a dropped charge would not add up.
+  assert.equal(cleanRead(greensRaw({ lines: [{ code: 'LET01', description: 'LETTUCE', quantity: '6', unit: 'CTN', weight: '', unit_price: '32.00', line_total: '' }] })).readable, false);
+  // Statement: a balance row with no amount is left out, an invoice row with no amount is compared by its number.
+  const st = cleanStatement(statementRaw({ entries: [{ kind: 'other', date: '', reference: 'Balance brought forward', amount: '' }, { kind: 'invoice', date: '2026-11-24', reference: 'SG-1001', amount: '' }, { kind: 'invoice', date: '2026-11-26', reference: 'SG-1002', amount: '88.00' }] }));
+  assert.deepEqual([st.readable, st.entries.length], [true, 2]);
+  const rec = reconcileStatement(st, heldGreens());
+  assert.deepEqual([rec.matched, rec.unread, rec.missing.map((m) => m.reference)], [1, 1, ['SG-1002']]);
+  // Workforce holds no ABN for the supplier, so it matched by name. The register knows that ABN belongs to that name.
+  const b = books(); b.suppliers.napkins = { name: 'Nupak Australia Pty Ltd', emails: ['sales@nupak.example'], accounts: {}, active: true, products: [], confirmed: true, bank: null };
+  const viaXero = matchSupplier({ supplierAbn: '29117294381', supplierName: 'Nupak Australia Pty Ltd' }, 'messaging-service@post.xero.com', b.suppliers);
+  assert.deepEqual([viaXero.supplier.id, viaXero.how, viaXero.flags], ['napkins', 'name', []]);
+  // Somebody else's ABN under that name is not vouched for.
+  assert.deepEqual(matchSupplier({ supplierAbn: '10101010101', supplierName: 'Nupak Australia Pty Ltd' }, 'messaging-service@post.xero.com', b.suppliers).flags.map((f) => f.code), ['new-sender']);
 });
 
 test('decision: every question for the owner carries its reasons', () => {
@@ -537,7 +557,9 @@ test('statement: the schema has no "string or null" fields and nothing optional,
   walk(STATEMENT_SCHEMA);
   const clean = cleanStatement(statementRaw());
   assert.deepEqual([clean.readable, clean.owingCents, clean.entries[3].amountCents], [true, 38400, -12000]);
-  assert.equal(cleanStatement(statementRaw({ entries: [{ kind: 'invoice', date: '2026-11-24', reference: 'SG-1001', amount: '' }] })).readable, false);
+  // An invoice row with an amount but no number cannot be compared with anything.
+  assert.equal(cleanStatement(statementRaw({ entries: [{ kind: 'invoice', date: '2026-11-24', reference: '', amount: '12.00' }] })).readable, false);
+  assert.equal(cleanStatement(statementRaw({ entries: [{ kind: 'invoice', date: '2026-11-24', reference: 'SG-1001', amount: 'twelve' }] })).entries[0].amountCents, null);
 });
 
 test('statement: compared with the invoices Books holds, an invoice never received is raised with the supplier', () => {

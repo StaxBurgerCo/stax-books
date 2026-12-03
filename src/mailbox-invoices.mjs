@@ -123,7 +123,7 @@ export function checkStatement({ statement, message, file, books }) {
   const reconcile = reconcileStatement(statement, held);
   const issue = (code, to, text, more = {}) => ({ code, to, message: text, ...more });
   const issues = supplier ? [
-    ...reconcile.missing.map((m) => issue('statement-missing-invoice', TO_SUPPLIER, `Invoice ${m.reference} dated ${m.date} for ${formatCents(m.amountCents)} is on your statement but we have not received it.`, { reference: m.reference, cents: m.amountCents })),
+    ...reconcile.missing.map((m) => issue('statement-missing-invoice', TO_SUPPLIER, `Invoice ${m.reference} dated ${m.date}${m.amountCents == null ? '' : ` for ${formatCents(m.amountCents)}`} is on your statement but we have not received it.`, { reference: m.reference, cents: m.amountCents })),
     ...reconcile.differs.map((m) => issue('statement-amount-differs', TO_SUPPLIER, `Invoice ${m.reference} is ${formatCents(m.statementCents)} on your statement but the invoice we hold is for ${formatCents(m.booksCents)}.`, { reference: m.reference })),
     ...reconcile.paidButListed.map((m) => issue('statement-paid-listed', TO_OWNER, `${supplier.name} still lists invoice ${m.reference} (${formatCents(m.amountCents)}) as owing, and Books has it as paid.`, { reference: m.reference })),
   ] : [];

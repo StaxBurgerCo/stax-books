@@ -95,7 +95,11 @@ export function cleanRead(raw) {
   const unclear = [];
   const money = (label, v) => { const r = cents(v); if (!r.ok) unclear.push(label); return r.value; };
   const types = SCHEMA.properties.document_type.enum;
-  const lines = (Array.isArray(raw?.lines) ? raw.lines : []).slice(0, 500).map((l, i) => {
+  // A row with no price and no total printed is a note on the invoice (a job address, "see attached", a heading), not
+  // a charge. It is left out, not allowed to make the whole invoice unreadable. Nothing is lost by that: the lines
+  // must still add up to the printed total, so a charge wrongly taken for a note holds the bill.
+  const blank = (v) => clip(v, 30) == null;
+  const lines = (Array.isArray(raw?.lines) ? raw.lines : []).filter((l) => !(blank(l?.line_total) && blank(l?.unit_price))).slice(0, 500).map((l, i) => {
     const q = quantity(l?.quantity), u = unitCents(l?.unit_price), t = cents(l?.line_total);
     if (!q.ok) unclear.push(`line ${i + 1} quantity`);
     if (!u.ok) unclear.push(`line ${i + 1} unit price`);
