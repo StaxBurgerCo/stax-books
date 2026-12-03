@@ -33,3 +33,11 @@ test('till to bank: a night is in the bank only on an exact card deposit; nights
   assert.equal(snap.stores.grove.cardBank, null);
   assert.equal(snap.stores.prospect.takings, null);
 });
+
+test('till to bank: two nights next to each other paid as one deposit are both in the bank', () => {
+  const feeds = [feed('2026-11-16', 300000), feed('2026-11-17', 297500), feed('2026-11-18', 234200), feed('2026-11-19', 280000)];
+  const dep = (id, date, cents) => ({ id, date, tender: 'eftpos', amountCents: cents, reconciled: true });
+  const out = tillToBank({ feeds, deposits: [dep('a', '2026-11-17', 300000), dep('b', '2026-11-19', 531700), dep('c', '2026-11-20', 280000)], today: '2026-12-02' });
+  assert.deepEqual(out.nights.map((n) => [n.date, n.status, n.bankedOn]), [['2026-11-16', 'matched', '2026-11-17'], ['2026-11-17', 'matched', '2026-11-19'], ['2026-11-18', 'matched', '2026-11-19'], ['2026-11-19', 'matched', '2026-11-20']]);
+  assert.deepEqual([out.notFound, out.extra], [0, []]);
+});

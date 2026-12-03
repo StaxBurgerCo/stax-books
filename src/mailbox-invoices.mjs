@@ -97,7 +97,15 @@ export function checkReading({ reading, message, file, books }) {
 export function checkStatement({ statement, message, file, books }) {
   const base = { message: brief(message), file: file ? { name: file.name, sha256: file.sha256 } : null, ...(statement.usage ? { usage: statement.usage } : {}),
     issuer: { name: statement.supplierName ?? null, abn: statement.supplierAbn ?? null } };
-  const match = matchSupplier({ supplierAbn: statement.supplierAbn, supplierName: statement.supplierName }, message.from, books.suppliers);
+  let match = matchSupplier({ supplierAbn: statement.supplierAbn, supplierName: statement.supplierName }, message.from, books.suppliers);
+  // A statement often carries the supplier's full legal name ("The Chefs Superstore" for "Chef Superstore"). Nothing is paid from a
+  // statement, so one supplier sharing its first real word is taken as the same supplier.
+  if (!match.supplier && statement.supplierName) {
+    const firstWord = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w && w !== 'the')[0]?.replace(/s$/, '') ?? '';
+    const word = firstWord(statement.supplierName);
+    const hits = word.length >= 4 ? Object.entries(books.suppliers ?? {}).filter(([, s]) => s.active !== false && firstWord(s.name) === word) : [];
+    if (hits.length === 1) match = { ...match, supplier: { id: hits[0][0], ...hits[0][1] }, how: 'name' };
+  }
   const supplier = match.supplier;
   const supplierOut = supplier ? { id: supplier.id, name: supplier.name, matchedBy: match.how } : null;
   // Statements often come through a billing service. With the ABN matched, an unfamiliar sending address is not a worry here: nothing is paid from a statement.

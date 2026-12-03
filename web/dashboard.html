@@ -537,7 +537,7 @@ function render() {
        ${now.open.map((o) => `<div class="row"><div class="main"><b style="font-weight:500;white-space:normal">${esc(o[0].toUpperCase() + o.slice(1))}</b></div><span class="pill warn">Open</span></div>`).join('')}
        `) : ''}
     `}
-    ${closeNights.length ? fold('close', 'Nightly till count', closeBad.length ? `<span class="warn">${closeBad.length} to look at</span>` : `<span class="${closeOk === closeNights.length ? 'good' : ''}">${closeOk} of ${closeNights.length} counted</span>`,
+    ${closeNights.length ? fold('close', 'Nightly till count', closeBad.length ? `<span class="warn">${closeBad.length} to look at</span>` : `<span class="${closeOk === closeNights.length ? 'good' : ''}">${closeOk} of ${closeNights.length} match the till${closeNights.some((n) => n.status === 'check') ? ` · ${closeNights.filter((n) => n.status === 'check').length} with no float entered` : ''}</span>`,
       `${ks.filter((k) => snap.stores[k].nightly).map((k) => `<div class="row">${tag(k)}<div class="main"><b style="font-weight:500;white-space:normal">${snap.stores[k].nightly.countedNights} of ${snap.stores[k].nightly.totalNights} nights match the till</b><span>From the close staff do in Lightspeed</span></div><div class="nights">${snap.stores[k].nightly.nights.map((n) => `<i class="${n.status === 'ok' ? 'good' : n.status === 'not-read' ? '' : 'warn'}" title="${day(n.date)}"></i>`).join('')}</div></div>`).join('')}
        
        ${closeBad.map((n) => `<div class="row">${tag(n.store)}<div class="main"><b>${day(n.date)}</b><span style="white-space:normal">${n.status === 'variance' ? n.lines.map((l) => `${TENDER[l.tender] ?? esc(l.tender)}: till ${plain(l.tillCents)}, counted ${plain(l.countedCents)}`).join('. ') : n.status === 'not-closed' ? 'The till was not closed in Lightspeed.' : esc(n.flags[0] ?? 'Needs a look.')}</span></div><div class="fig warn">${n.status === 'variance' ? plain(n.varianceCents) : ''}</div></div>`).join('')}`) : ''}
@@ -554,7 +554,7 @@ function render() {
       const heldN = pk.filter((k) => P.stores[k].next?.state === 'held').length;
       const net = pk.reduce((t, k) => t + (P.stores[k].next?.netCents ?? 0), 0);
       const hands = P.byHand.filter((h) => store === 'both' || h.store === store);
-      return fold('payroll', 'Payroll', `${heldN ? `<span class="warn">${heldN} held</span> · ` : ''}<span>${money(net, { whole: true })} next pay</span>`,
+      return fold('payroll', 'Payroll', `${heldN ? `<span class="warn">${heldN} held</span> · ` : ''}<span>${pk.some((k) => P.stores[k].next) ? `${money(net, { whole: true })} next pay` : 'No draft pay run yet'}</span>`,
         pk.map((k) => { const s = P.stores[k], n = s.next, [word, cls] = STATE[n?.state] ?? ['No draft pay run yet', '']; return `
           ${n ? `<div class="row">${tag(k)}<div class="main"><b>Pay run, ${day(n.payDay)}</b><span class="${cls}" style="white-space:normal">${word} · ${n.staff} staff · super ${plain(n.superCents)}</span></div><div class="fig">${plain(n.netCents)}<span>net pay</span></div></div>
           ${n.holds.map((h) => `<div class="row"><div class="main" style="padding-left:20px"><span class="warn" style="white-space:normal">${esc(h.message)}</span></div></div>`).join('')}` : `<div class="row">${tag(k)}<div class="main"><span>${esc(s.error ?? 'No draft pay run yet.')}</span></div></div>`}

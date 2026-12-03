@@ -73,6 +73,15 @@ export function tillToBank({ feeds = [], deposits = [], today, days = 28, within
     const waiting = !hit && (!bankedTo || addDays(n.date, within) > bankedTo);
     nights.push({ date: n.date, cardCents, status: hit ? 'matched' : waiting ? 'waiting' : 'not-found', bankedOn: hit?.date ?? null });
   }
+  // Two nights next to each other can reach the bank as one deposit: try their sum before calling either not found.
+  for (let i = 0; i + 1 < nights.length; i += 1) {
+    const a = nights[i], b = nights[i + 1];
+    if (a.status === 'matched' || b.status === 'matched' || addDays(a.date, 1) !== b.date) continue;
+    const hit = cards.find((d) => !used.has(d.id) && d.amountCents === a.cardCents + b.cardCents && d.date >= a.date && d.date <= addDays(b.date, within));
+    if (!hit) continue;
+    used.add(hit.id);
+    for (const n of [a, b]) { n.status = 'matched'; n.bankedOn = hit.date; n.together = true; }
+  }
   const first = nights[0]?.date ?? dates[0];
   const extra = cards.filter((d) => !used.has(d.id) && d.date > first && d.date <= (nights.filter((n) => n.status !== 'waiting').pop()?.date ?? first)).map((d) => ({ date: d.date, amountCents: d.amountCents }));
   const others = [...new Set([...tillBy.keys(), ...deposits.filter((d) => d.tender !== 'eftpos' && d.date >= first).map((d) => d.tender)])].sort().map((tender) => {

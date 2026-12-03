@@ -619,7 +619,7 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
     const who = r.supplier?.name ?? r.decision?.supplier?.name ?? r.issuer?.name ?? 'No supplier matched';
     const d = r.decision ?? null;
     // The same answer the overview gives: a question the store's own Xero file settles is not asked here either.
-    const settled = d?.action === 'ask-owner' && !d.urgent && history[r.store] ? settleFromHistory(r, history[r.store]) : null;
+    const settled = (d?.action === 'ask-owner' || r.kind === 'statement') && !d?.urgent && history[r.store] ? settleFromHistory(r, history[r.store]) : null;
     const answered = settled && ['in-xero', 'regular', 'statement-agrees'].includes(settled.state);
     if (answered) state.splice(0, 2, 'Settled from Xero', 'good');
     else if (d?.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') && r.kind === 'invoice') state.splice(0, 2, 'Ready', 'good');

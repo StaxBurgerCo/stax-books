@@ -163,7 +163,7 @@ export function targetsPage({ stores, nav = '', note = '', ok = false, feedOn = 
     if (d <= 0) return `<span class="pill good">on target</span>`;
     return `<span class="pill bad">${(d / 100).toFixed(1)} points over${overCents ? ` · ${whole(overCents)} a week` : ''}</span>`;
   };
-  const line = (name, what, t, a, weekCents, overCents) => `<div class="row"><div class="main"><b>${name} ${pc(t)}${weekCents ? ` <span class="wk">${whole(weekCents)} a week</span>` : ''}</b><span>${what}${a === null ? '' : ` Now ${pc(a)}.`}</span></div>${gap(a, t, overCents)}</div>`;
+  const line = (name, what, t, a, weekCents, overCents) => `<div class="row"><div class="main"><b>${name} ${pc(t)}${weekCents ? ` <span class="wk">${whole(weekCents)} a week</span>` : ''}</b><span>${what}${a === null ? '' : ` Over the last year ${pc(a)}.`}</span></div>${gap(a, t, overCents)}</div>`;
   const card = ([store, s]) => {
     const period = s.period ? `${monthName(s.period.from)} to ${monthName(s.period.to)}` : '';
     const suppliers = s.purchases.suppliers.length ? `<details class="sup"><summary>Each supplier's share</summary><table><thead><tr><th scope="col"></th><th scope="col">Now</th><th scope="col">Target</th></tr></thead><tbody>
