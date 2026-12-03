@@ -198,7 +198,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
               saved[store].regular = regularPayees({ payees: yearPayees, today }); saved[store].regularFrom = 'year';
               saved[store].cosHeavy = cosHeavyPayees(yearPayees);
               // Every fixed cost with its weekly share over the year: the same figure each week.
-              saved[store].fixedShare = fixedShare({ payees: yearPayees, regular: saved[store].regular, cosHeavy: saved[store].cosHeavy, today });
+              saved[store].fixedShare = fixedShare({ payees: yearPayees, regular: saved[store].regular, cosHeavy: saved[store].cosHeavy, today }); saved[store].fixedRule = 2;
             }
             else if (docs && saved[store].regularFrom !== 'year') { saved[store].regular = regularPayees({ ...docs, today, minMonths: 3 }); saved[store].regularFrom = 'recent'; }
           });
@@ -275,7 +275,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         // After a restart only the stores whose saved read is older than two and a half hours, or incomplete, are read again: a deploy should not spend Xero's daily allowance.
         const boot = async () => {
           const had = await deposits.all();
-          const stale = SITES.filter((k) => !(had[k]?.at && now() - Date.parse(had[k].at) < 150 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular && had[k].fixedShare));
+          const stale = SITES.filter((k) => !(had[k]?.at && now() - Date.parse(had[k].at) < 150 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular && had[k].fixedShare && had[k].fixedRule === 2));
           const newest = SITES.map((k) => had[k]?.at).filter(Boolean).sort().at(-1) ?? null;
           if (newest) { depositsLast.at = newest; depositsLast.counts = Object.fromEntries(SITES.map((k) => [k, had[k]?.deposits?.length ?? 0])); }
           if (stale.length) run(stale);
