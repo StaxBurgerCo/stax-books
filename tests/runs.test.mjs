@@ -64,7 +64,7 @@ test('server: the Invoices read page lists stored results with reasons and never
     const signIn = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password: PASSWORD }) });
     const cookie = signIn.headers.get('set-cookie').split(';')[0];
     const html = await (await fetch(`${base}/invoices`, { headers: { cookie } })).text();
-    for (const text of ['Made Up Meats', 'INV-1', '$1,234.56', 'No Workforce order matches this invoice.', 'Unreadable', 'The total could not be read exactly.', '3 read', 'matched by abn', 'billing@example.com', 'inv-1.pdf', '1 line by weight', 'Held for: 1 no Workforce order', 'Made Up Produce', 'Statement', 'Urgent. Needs you. A made up reason to look.', '$500.00', 'Next steps: 1 Needs you']) assert.ok(html.includes(text), text);
+    for (const text of ['Made Up Meats', 'INV-1', '$1,234.56', 'No Workforce order matches this invoice.', 'Unreadable', 'The total could not be read exactly.', '3 read', 'Recognised by its ABN', 'billing@example.com', 'inv-1.pdf', '1 line by weight', 'Held for: 1 no Workforce order', 'Made Up Produce', 'Statement', 'Urgent. Needs you. A made up reason to look.', '$500.00', 'Next steps: 1 Needs you']) assert.ok(html.includes(text), text);
     assert.ok(html.indexOf('Made Up Produce') < html.indexOf('Made Up Meats'), 'urgent first');
     assert.ok(!html.includes('printed on the invoice'));
   } finally { server.close(); }

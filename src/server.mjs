@@ -656,7 +656,8 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
     const weighed = (r.invoice?.lines ?? []).filter((l) => l.byWeight === true).length;
     const facts = [STORE_NAME[r.store] ?? null, niceDay(String(r.invoice?.date ?? r.at ?? '').slice(0, 10)), r.order?.id ? 'matched to its order' : r.kind === 'invoice' ? 'no order' : null, weighed ? `${weighed} line${weighed === 1 ? '' : 's'} by weight` : null];
     const mail = [r.message?.from ?? r.message?.sender ?? null, r.message?.subject ? `"${String(r.message.subject).slice(0, 80)}"` : null, r.file?.name ?? (typeof r.file === 'string' ? r.file : null)];
-    const more = [mail.filter(Boolean).join(' · '), ...reasons.filter((x) => x !== d?.why)].filter(Boolean);
+    const HOW = { abn: 'its ABN', 'sender-domain': "the sender's email address", sender: "the sender's email address", name: 'its name' };
+    const more = [mail.filter(Boolean).join(' · '), r.supplier?.matchedBy ? `Recognised by ${HOW[r.supplier.matchedBy] ?? r.supplier.matchedBy}` : null, r.order?.id ? `Workforce order ${r.order.id}` : null, ...reasons.filter((x) => x !== d?.why)].filter(Boolean);
     return `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b>${esc(who)}${r.invoice?.number ? ` · ${esc(r.invoice.number)}` : ''} <span class="pill ${state[1]}" style="margin-left:6px;vertical-align:1px">${esc(state[0])}</span></b>
       <span style="display:block">${esc(facts.filter(Boolean).join(' · '))}</span>
       ${next ? `<span style="display:block;white-space:normal;color:hsl(var(--foreground))">${esc(plainWords(next).slice(0, 200))}</span>` : ''}
