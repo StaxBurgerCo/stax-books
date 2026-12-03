@@ -118,6 +118,8 @@
   .fold .score { margin-top: 12px; }
   .scroll { overflow-x: auto; }
   .sum { grid-column: span 12; display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); gap: 12px; }
+  /* A box whose figure is good or bad is tinted that colour, as a Workforce day card is. */
+  .tile.band, .card.band { background: linear-gradient(135deg, hsl(var(--b) / .26), hsl(var(--b) / .06) 78%), hsl(var(--card) / .5); border-color: hsl(var(--b) / .42); }
   .sum .tile.on { border-color: hsl(var(--brand) / .7); }
   .weekbar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   .weekbar .pick { display: inline-flex; align-items: center; gap: 4px; }
@@ -387,11 +389,11 @@ function render() {
   const tiles = !sel ? [] : (() => {
     const target = (pct) => Math.round((sel.salesCents * pct) / 100), out = [];
     const dSales = against('sales');
-    out.push({ key: 'sales', label: 'Sales', cents: sel.salesCents, tone: '', context: many ? `${W(Math.round(sel.salesCents / block.length))} a week, before GST` : dSales == null ? 'Before GST' : `<span class="${dSales >= 0 ? 'good' : 'crit'}">${dSales >= 0 ? '▲' : '▼'} ${W(Math.abs(dSales))}</span> on ${priorWord}` });
+    out.push({ key: 'sales', label: 'Sales', cents: sel.salesCents, tone: '', band: !many && dSales != null ? (dSales >= 0 ? 'good' : 'crit') : '', context: many ? `${W(Math.round(sel.salesCents / block.length))} a week, before GST` : dSales == null ? 'Before GST' : `<span class="${dSales >= 0 ? 'good' : 'crit'}">${dSales >= 0 ? '▲' : '▼'} ${W(Math.abs(dSales))}</span> on ${priorWord}` });
     const lab = sel.labourCents - target(snap.targets.labour);
-    out.push({ key: 'labour', label: 'Wages', cents: sel.labourCents, overCents: lab, tone: tone(sel.labourPct, snap.targets.labour), context: `<span class="${tone(sel.labourPct, snap.targets.labour)}">${sel.labourPct.toFixed(1)}% of sales</span> · target ${snap.targets.labour}%` });
+    out.push({ key: 'labour', label: 'Wages', cents: sel.labourCents, overCents: lab, tone: tone(sel.labourPct, snap.targets.labour), chip: `${sel.labourPct.toFixed(1)}%`, context: `${sel.labourPct.toFixed(1)}% of sales · target ${snap.targets.labour}%` });
     const cos = val(sel, 'cos');
-    if (cos != null) { const pct = sel.salesCents > 0 ? Math.round((cos / sel.salesCents) * 1000) / 10 : null; out.push({ key: 'cos', label: 'COGS', cents: cos, overCents: cos - target(snap.targets.food), tone: tone(pct, snap.targets.food), context: `${pct == null ? '' : `<span class="${tone(pct, snap.targets.food)}">${pct.toFixed(1)}% of sales</span> · `}target ${snap.targets.food}%` }); }
+    if (cos != null) { const pct = sel.salesCents > 0 ? Math.round((cos / sel.salesCents) * 1000) / 10 : null; out.push({ key: 'cos', label: 'COGS', cents: cos, overCents: cos - target(snap.targets.food), tone: tone(pct, snap.targets.food), chip: pct == null ? '' : `${pct.toFixed(1)}%`, context: `${pct == null ? '' : `${pct.toFixed(1)}% of sales · `}target ${snap.targets.food}%` }); }
     for (const [key, label] of hasPiles ? [['fixed', 'Fixed costs'], ['extras', 'Extras']] : [['other', 'Other bills']]) {
       const c = val(sel, key); if (c == null) continue;
       const d = against(key);
@@ -454,13 +456,13 @@ function render() {
   const WHO = { sales: 'week by week', labour: 'what is in it', cos: 'who was paid', fixed: 'every bill counted, with its share', extras: 'who was paid', other: 'who was paid' };
   const at = one ? finals.indexOf(one) : -1;
   const weekBar = !sel ? '' : `<div class="weekbar"><div class="pick"><button data-step="-1" aria-label="Week before" ${at <= 0 ? 'disabled' : ''}>‹</button><b>${many ? `${day(sel.weekStart)} to ${day(sel.weekEnd)}` : `${day(one.weekStart)} to ${day(one.weekEnd)}`}</b><button data-step="1" aria-label="Week after" ${at >= finals.length - 1 ? 'disabled' : ''}>›</button></div><span class="span" role="group" aria-label="How much to show"><button data-span="1" aria-pressed="${span === 1}">Week</button><button data-span="4" aria-pressed="${span === 4}">4 weeks</button></span></div>`;
-  const heroBlock = !sel ? '' : `<section class="card feature" id="hero">
+  const heroBlock = !sel ? '' : `<section class="card feature ${resultCents == null ? '' : `band ${resultCents >= 0 ? 'good' : 'crit'}`}" id="hero">
       <div class="label"><span>${sel.trueCents != null ? 'Left' : 'Left before loans'} · ${period}</span></div>
-      <div class="strong ${resultCents >= 0 ? '' : 'crit'}">${W(resultCents)}</div>
-      ${(many ? block : [one]).some((w) => w.nightsMissing > 0) ? `<div class="context" style="margin:4px 0"><span class="crit" style="white-space:normal">${(many ? block : [one]).reduce((a, w) => a + (w.nightsMissing ?? 0), 0)} night not closed at the till, so its sales are missing from this figure</span></div>` : ''}
+      <div class="strong">${W(resultCents)}</div>
+      ${(many ? block : [one]).some((w) => w.nightsMissing > 0) ? `<div class="context" style="margin:4px 0"><span class="crit" style="white-space:normal">${((n) => `${n} night${n === 1 ? '' : 's'} not closed at the till, so ${n === 1 ? 'its' : 'their'} sales are missing from this figure`)((many ? block : [one]).reduce((a, w) => a + (w.nightsMissing ?? 0), 0))}</span></div>` : ''}
       <div class="context">${[many ? `${W(Math.round(resultCents / block.length))} a week` : uResult == null ? '' : `<span class="${resultCents >= uResult ? 'good' : 'crit'}">${resultCents >= uResult ? '▲' : '▼'} ${W(Math.abs(resultCents - uResult))}</span> on ${priorWord}`, sel.taxAsideCents == null ? '' : `GST, PAYG and super to set aside ${W(sel.taxAsideCents)}`, hasPiles ? '' : `Fixed costs and extras not read from Xero yet${snap.reads?.bank?.state === 'failed' ? `: ${esc(snap.reads.bank.detail)}` : ''}`].filter(Boolean).join(' · ')}</div>
     </section>
-    <div class="sum" style="--n:${tiles.length}">${tiles.map((t, n) => `<div class="tile pick ${openLine === t.key ? 'on' : ''}" data-line="${t.key}" tabindex="0" role="button" aria-expanded="${openLine === t.key}"><div class="label"><span>${n ? '− ' : ''}${t.label}</span></div><div class="fig">${W(t.cents)}</div><div class="context">${t.context}</div></div>`).join('')}</div>
+    <div class="sum" style="--n:${tiles.length}">${tiles.map((t, n) => `<div class="tile pick ${t.tone && t.key !== 'extras' ? `band ${t.tone}` : ''} ${openLine === t.key ? 'on' : ''}" data-line="${t.key}" tabindex="0" role="button" aria-expanded="${openLine === t.key}"><div class="label" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>${n ? '− ' : ''}${t.label}</span>${t.chip && t.tone ? `<span class="${t.tone}" style="text-transform:none;letter-spacing:0">${t.chip}</span>` : ''}</div><div class="fig">${W(t.cents)}</div><div class="context">${t.context}</div></div>`).join('')}</div>
     ${openTile ? `<section class="card"><div class="label"><span>${openTile.label} · ${WHO[openTile.key]} · ${period}</span><span>${W(openTile.cents)}</span></div>${detail(openTile)}</section>` : ''}`;
   // What to move, biggest dollars first. Every figure is this period's own or the average of the weeks before it.
   const levers = !sel ? [] : (() => {
@@ -564,7 +566,7 @@ function render() {
           ${(s.flags ?? []).map((f) => `<div class="row">${tag(k)}<div class="main"><span style="white-space:normal">${esc(f.message)}</span></div></div>`).join('')}`; }).join('')
         + (hands.length ? `<div class="row"><div class="main"><b style="font-weight:500">Still done by hand</b><span style="white-space:normal">${[...new Map(hands.map((h) => [h.step, h])).values()].map((h) => `${esc(h.what)}. ${esc(h.why)}`).join('<br>')}</span></div></div>` : ''));
     })() : ''}
-    ${fold('prices', 'Supplier prices', `<span class="crit">${prices.filter((p) => p.direction === 'up').length} up</span> · <span class="good">${prices.filter((p) => p.direction === 'down').length} down</span>`,
+    ${fold('prices', 'Supplier prices', (() => { const up = prices.filter((p) => p.direction === 'up').length, down = prices.filter((p) => p.direction === 'down').length; return !up && !down ? 'No changes' : `${up ? `<span class="crit">${up} up</span>` : ''}${up && down ? ' · ' : ''}${down ? `<span class="good">${down} down</span>` : ''}`; })(),
       prices.map((p) => `<div class="row"><div class="main"><b>${esc(p.item)}</b><span>${esc(p.supplierName)}${p.likelyPermanent ? ' · likely permanent' : ' · seen once'} · ${p.lastCents > 0 ? 'cost' : 'saved'} ${plain(Math.abs(p.lastCents))} last delivery</span></div><div class="fig ${p.direction === 'up' ? 'crit' : 'good'}">${p.direction === 'up' ? '▲' : '▼'} ${Math.abs(p.percent).toFixed(1)}%<span>${plain(p.fromCents)} to ${plain(p.toCents)}</span></div></div>`).join('')
       + (prices.length ? '' : `<div class="row"><div class="main"><span>No price changes on recent invoices.</span></div></div>`) + (snap.live ? `` : '') + (snap.unpriced.length ? `<div class="row"><div class="main"><b style="font-weight:500">No agreed price on file</b><span style="white-space:normal">${snap.unpriced.map(esc).join(', ')}</span></div></div>` : ''))}
     ${fold('invoices', 'Invoices', `${invTotal} in · <span class="${inv.held ? 'warn' : 'good'}">${inv.held} held</span>`, !invTotal ? `<div class="row"><div class="main"><span>No invoices in yet.</span></div></div>` : `<div class="share">
