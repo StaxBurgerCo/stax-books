@@ -166,7 +166,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
           try {
             const yearMoney = await client.moneyInAndOut({ from: new Date(now() - 370 * 86400000).toISOString().slice(0, 10) });
             // Which account each bank payee belongs to, from a year of coded bank lines.
-            saved[store].allocation = bankAllocation({ moneyInAndOut: yearMoney, accounts });
+            saved[store].allocation = bankAllocation({ moneyInAndOut: yearMoney, accounts, today: env.BOOKS_TODAY ?? adelaideToday(now()) });
             saved[store].history = supplierHistory({ bills: await client.bills({ modifiedSince: new Date(now() - 400 * 86400000).toISOString() }), contacts: await client.contacts(), moneyInAndOut: yearMoney, today: env.BOOKS_TODAY ?? adelaideToday(now()) });
           } catch (error) { failed.push(`${store} history: ${String(error?.message ?? error).slice(0, 160)}`); }
           // The same read gives what each day cost (bills and bank spending, before GST), for the weekly result. A fault here keeps the deposits.

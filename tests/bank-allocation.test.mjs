@@ -23,4 +23,9 @@ test('a bank payee always coded to one account is settled; a split one is mixed'
   assert.deepEqual([mixed.sure, mixed.few, mixed.share, mixed.account, mixed.others], [false, false, 66, 'Cleaning', [{ code: '310', account: 'Drinks', times: 1 }]]);
   assert.deepEqual([r.payees[0].sure, r.payees[0].few, r.payees[0].kind], [false, true, 'Not a running cost']);
   assert.deepEqual([r.sure, r.mixed, r.lines, r.sureLines], [1, 1, 9, 5]);
+  assert.deepEqual(r.strays, []);
+  // Eleven lines on drinks and one recent line on cleaning: still settled, and the odd one is named.
+  const many = [...Array.from({ length: 11 }, (_, i) => spend('Sample Wholesale Club', `2026-09-${String(i + 1).padStart(2, '0')}`, '310', 10)), spend('Sample Wholesale Club', '2026-11-20', '420', 33)];
+  const s = bankAllocation({ moneyInAndOut: many, accounts, today: '2026-11-28' });
+  assert.deepEqual([s.payees[0].sure, s.strays], [true, [{ who: 'Sample Wholesale Club', date: '2026-11-20', cents: 3300, account: 'Cleaning', usual: 'Drinks' }]]);
 });
