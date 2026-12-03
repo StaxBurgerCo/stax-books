@@ -89,7 +89,8 @@ export function decide(result, { register = [], knownInvoices = [], limits = {},
     if (held?.confirmed && held.bank && printed?.bsb && printed?.accountNumber && (digits(printed.bsb) !== digits(held.bank.bsb) || digits(printed.accountNumber) !== digits(held.bank.accountNumber))) {
       return d('ask-owner', `${who} invoice ${result.invoice.number} prints bank details that are not the ones you confirmed for them. Nothing is changed. Confirm by phone before anything is paid.`, { ...tag, amountCents: total, urgent: true, reasons: ['bank-details-changed'] });
     }
-    const payee = result.supplier || held?.confirmed ? null : 'They are not on the confirmed payee list yet.';
+    // A supplier that takes its money by direct debit is never paid from the payee list, so it does not wait on it.
+    const payee = result.supplier || held?.confirmed || known.entry.directDebit === true ? null : 'They are not on the confirmed payee list yet.';
     return { ...d('enter-service-bill', `${who} (${known.entry.what}) invoice ${result.invoice.number} for ${formatCents(total)}. ${service ? 'No order is expected for this supplier.' : 'They are not ordered from in Workforce, so there is no order to match.'}`, { ...tag, amountCents: total }), ...(payee ? { ready: false, waitingOn: payee } : {}) };
   }
   // A second copy of an invoice Books already holds is filed. Nobody is asked anything.

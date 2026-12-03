@@ -22,7 +22,7 @@ export const REGISTER = [
   { key: 'sun-road', name: 'Sun Road Food and Beverage', abn: '58971909689', kind: 'stock', what: 'drinks', names: ['sun road'] },
   { key: 'nupak', name: 'Nupak Australia', abn: '29117294381', kind: 'stock', what: 'packaging and cleaning supplies', names: ['nupak'] },
   { key: 'barossa-foods', name: 'BiaSam Barossa Foods', abn: '86677300293', kind: 'stock', what: 'pickles', names: ['barossa foods'] },
-  { key: 'ccep', name: 'Coca-Cola Europacific Partners', abn: '68076594119', kind: 'stock', what: 'post-mix and drinks, ordered in Coca-Cola\'s own portal', names: ['coca cola europacific', 'ccep'], orderedOutsideWorkforce: true },
+  { key: 'ccep', name: 'Coca-Cola Europacific Partners', abn: '68076594119', kind: 'stock', what: 'post-mix and drinks, ordered in Coca-Cola\'s own portal', names: ['coca cola europacific', 'coca cola amatil', 'coca cola', 'ccep', 'cca', 'mycca'], orderedOutsideWorkforce: true, directDebit: true },
   { key: 'nice-n-fresh', name: 'Nice N Fresh', abn: null, kind: 'stock', what: 'chicken', names: ['nice n fresh', 'nicenfresh'] },
   { key: 'fatman', name: 'Fatman SA', abn: null, kind: 'stock', what: 'fryer oil', names: ['fatman'], orderedOutsideWorkforce: true },
   { key: 'hindmarsh-pest', name: 'Hindmarsh Pest Control', abn: null, kind: 'service', what: 'pest control', names: ['hindmarsh pest'] },

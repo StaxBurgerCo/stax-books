@@ -55,3 +55,16 @@ test('money one store pays the other for costs is a reimbursement: never fixed, 
   // A store not read yet gets nothing invented.
   assert.equal(withReimbursements({ grove: deposits.grove }, names).prospect.payees, null);
 });
+
+test('a payee is shown under one plain name: no way of paying, no company suffix, and Coca-Cola as CCA', async () => {
+  const { plainPayee } = await import('../src/week-costs.mjs');
+  assert.equal(plainPayee('Coca-Cola Europacific Partners Australia Pty Limited [Direct Debit]'), 'Coca-Cola (CCA)');
+  assert.equal(plainPayee('MYCCA'), 'Coca-Cola (CCA)');
+  const { pileOf } = await import('../src/week-costs.mjs');
+  // Coca-Cola is drinks: COGS, even as a steady direct debit coded off the cost of goods accounts.
+  assert.equal(pileOf('other', 'Coca-Cola (CCA)', new Set(['coca cola cca']), { fixedKind: true }), 'cos');
+  assert.equal(pileOf('bank', 'Coca-Cola Europacific Partners Australia Pty Limited [Direct Debit]', new Set()), 'cos');
+  assert.equal(plainPayee('Sample Insurance [Direct Debit]'), 'Sample Insurance');
+  assert.equal(plainPayee('Sample Meats Pty Ltd'), 'Sample Meats');
+  assert.equal(plainPayee('Sample Occasions'), 'Sample Occasions');
+});

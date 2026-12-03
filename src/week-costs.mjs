@@ -78,7 +78,7 @@ export function costsByPayee({ invoices = [], creditNotes = [], moneyInAndOut = 
     const k = kind.get(l.accountCode);
     if (!k || !l.date || (k.group === 'bank' && (!['bill', 'spend money', 'supplier credit note'].includes(l.source) || notACost(l.contact)))) continue;
     // A bank line with no contact is named by the account it was coded to.
-    const who = String(l.contact ?? k.name ?? '').trim().slice(0, 60) || 'No name in Xero', key = `${l.date}|${k.group}${k.fixedKind ? '+' : ''}|${who}`;
+    const who = plainPayee(l.contact ?? k.name ?? '').slice(0, 60) || 'No name in Xero', key = `${l.date}|${k.group}${k.fixedKind ? '+' : ''}|${who}`;
     by.set(key, (by.get(key) ?? 0) + l.debitCents);
   }
   return [...by].filter(([, c]) => c !== 0).map(([key, netCents]) => { const [date, group, ...who] = key.split('|'); return { date, group: group.replace('+', ''), who: who.join('|'), netCents, ...(group.endsWith('+') ? { fixedKind: true } : {}) }; }).sort((a, b) => a.date.localeCompare(b.date) || b.netCents - a.netCents);
@@ -87,7 +87,15 @@ export function costsByPayee({ invoices = [], creditNotes = [], moneyInAndOut = 
 // Zaynn, 2 Dec 2026: fryer oil is weekly and cannot go away, so it is a fixed cost even though Xero holds it with food.
 // Fixed whatever the pattern of payments: the fryer oil, and insurance and workers compensation cover (paid in uneven instalments).
 const ALWAYS_FIXED = [/\bfatman\b/i, /\breturn to work\b/i, /\bwork ?cover\b/i, /\binsurance\b/i, /\bnrma\b/i];
+const ALWAYS_COS = [/coca.?cola|\bccep\b|\bmycca\b|\bcca\b/i];
 const payeeKey = (who) => String(who ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+/** A payee's name as the owner knows it: no "[Direct Debit]" or company suffix, and Coca-Cola under one name. */
+export function plainPayee(name) {
+  const s = String(name ?? '').replace(/\s*\[(direct debit|bpay|eftpos|card|osko|transfer)\]\s*/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (/coca.?cola|\bccep\b|\bmycca\b|\bcca\b/i.test(s)) return 'Coca-Cola (CCA)';
+  return s.replace(/\s+(australia\s+)?pty\.?\s+(ltd|limited)\.?$/i, '').trim() || s;
+}
 
 const yearBack = (today) => new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
 
@@ -124,6 +132,8 @@ export function cosHeavyPayees(payees) {
 /** Which of the three piles a payee's line belongs to: 'cos', 'fixed' or 'extras'. */
 export function pileOf(group, who, regular, { fixedKind = false, cosHeavy = null } = {}) {
   if (ALWAYS_FIXED.some((r) => r.test(who ?? ''))) return 'fixed';
+  // Drinks are stock, however steadily the direct debit comes out and whichever account a line was coded to (Zaynn, 4 Dec 2026).
+  if (ALWAYS_COS.some((r) => r.test(who ?? ''))) return 'cos';
   // Paying the other store back for what it bought is never a fixed cost: it moves with what was bought.
   if (OTHER_STAX.test(who ?? '')) return group === 'cos' ? 'cos' : 'extras';
   if (group === 'cos' || (group === 'other' && cosHeavy?.has(payeeKey(who)))) return 'cos';
