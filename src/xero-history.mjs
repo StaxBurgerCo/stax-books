@@ -77,6 +77,12 @@ const suppliersFor = (result, history) => {
   const abn = digits(result.issuer?.abn ?? result.supplier?.abn);
   const names = [result.supplier?.name, result.issuer?.name, result.decision?.supplier?.name, result.bill?.supplierName].map(nameKey).filter(Boolean);
   let found = abn.length === 11 ? history.suppliers.filter((s) => s.abn === abn) : [];
+  // The same business under a name that shares nothing with its Xero contact, as the owner confirmed it. Bank details are never taken from here.
+  if (!found.length) for (const [printed, contact] of SAME_BUSINESS) {
+    if (!names.some((n) => printed.test(n))) continue;
+    const same = history.suppliers.filter((s) => contact.test(s.nameKey ?? ''));
+    if (same.length === 1) found = same;
+  }
   // The ABN decides when both sides hold one. A name is used only where no two ABNs can disagree.
   if (!found.length) found = history.suppliers.filter((s) => names.includes(s.nameKey) && (!s.abn || abn.length !== 11));
   // The same business under a shorter or longer name ("Fresco" and "Fresco Fine Foods"): only when exactly one contact fits.
@@ -87,12 +93,6 @@ const suppliersFor = (result, history) => {
     if (near.length === 1) found = near;
     // More than one contact fits the name ("Fresco" against "Fresco Produce SA" and another): the one holding this invoice number is the supplier.
     else if (near.length > 1 && result.invoice?.number) { const holds = near.filter((s) => billIn(history, s.id, result.invoice.number)); if (holds.length === 1) found = holds; }
-  }
-  // The same business under a name that shares nothing with its Xero contact, as the owner confirmed it. Bank details are never taken from here.
-  if (!found.length) for (const [printed, contact] of SAME_BUSINESS) {
-    if (!names.some((n) => printed.test(n))) continue;
-    const same = history.suppliers.filter((s) => contact.test(s.nameKey ?? ''));
-    if (same.length === 1) found = same;
   }
   return found;
 };
@@ -154,8 +154,18 @@ export function settleFromHistory(result, history) {
   }
   if (result.kind !== 'invoice' || !result.invoice?.number) return null;
   const found = suppliersFor(result, history);
-  if (!found.length) return null;
   const total = result.invoice.totalCents, number = numberKey(result.invoice.number);
+  // The same invoice number for the same total, to the cent, on exactly one bill in this store's Xero is this bill, whatever name the
+  // contact goes by there ("Fresco" and "Fresco Produce SA", a trust and its property group). Only when no named contact holds the number.
+  const sameBill = () => {
+    if (number.length < 5 || !Number.isInteger(total) || !(total > 0)) return null;
+    const hits = Object.entries(history.bills).filter(([k, b]) => k.endsWith(`|${number}`) && b.totalCents === total);
+    if (hits.length !== 1) return null;
+    const step = { DRAFT: 'as a draft', SUBMITTED: 'awaiting approval', AUTHORISED: 'approved', PAID: 'paid' }[hits[0][1].status] ?? 'entered';
+    return { state: 'in-xero', why: `Already in Xero, ${step}.` };
+  };
+  if (!found.length) return sameBill();
+  if (!found.some((s) => billIn(history, s.id, result.invoice.number))) { const same = sameBill(); if (same) return same; }
   for (const s of found) {
     const inXero = billIn(history, s.id, result.invoice.number);
     if (!inXero) continue;

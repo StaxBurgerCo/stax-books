@@ -68,3 +68,18 @@ test('a payee is shown under one plain name: no way of paying, no company suffix
   assert.equal(plainPayee('Sample Meats Pty Ltd'), 'Sample Meats');
   assert.equal(plainPayee('Sample Occasions'), 'Sample Occasions');
 });
+
+test('a bill Xero holds is found by its number and total when the contact goes by another name, and a confirmed alias beats a name guess', async () => {
+  const { supplierHistory, settleFromHistory } = await import('../src/xero-history.mjs');
+  const bill = (id, name, number, total, status = 'AUTHORISED') => ({ Type: 'ACCPAY', Status: status, Contact: { ContactID: id, Name: name }, InvoiceNumber: number, Total: total, AmountDue: total, DateString: '2026-11-20T00:00:00' });
+  const history = supplierHistory({ today: '2026-12-04', contacts: [], bills: [
+    bill('c1', 'Sample Produce SA', 'INV0800011111', 175.8), bill('c2', 'Sample', 'OLD-1', 10),
+    bill('c3', 'Made Up Property Group Pty Ltd', '2612777', 7746.77), bill('c4', 'Luanni', 'X-1', 5)] });
+  const inv = (name, number, totalCents, abn = '11111111111') => ({ kind: 'invoice', supplier: { name }, issuer: { name, abn }, invoice: { number, totalCents }, decision: { action: 'ask-owner', reasons: ['no-order'] } });
+  // The exact-name contact holds no such bill; another contact holds this number for this total.
+  assert.deepEqual(settleFromHistory(inv('Sample', 'INV0800011111', 17580), history), { state: 'in-xero', why: 'Already in Xero, approved.' });
+  // A name that shares nothing with the contact, and a look-alike contact with no such bill.
+  assert.equal(settleFromHistory(inv('LUANNI PTY LTD ATF SAMPLE FAMILY TRUST', '2612777', 774677), history).state, 'in-xero');
+  // A different total is not the same bill.
+  assert.equal(settleFromHistory(inv('Nobody Known', 'INV0800011111', 99999), history), null);
+});
