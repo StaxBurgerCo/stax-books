@@ -98,8 +98,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   const lines = new Map();
   // Every look-only read goes through the shared copy of the store's Xero records (hosted only), so pages and jobs do not each ask Xero again.
   if (hosted) keepXeroLimits(`${env.BOOKS_DATA_DIR ?? './private'}/xero-limits.json`);
-  // Under this many calls left for the day, only the bank and payroll jobs read Xero: pages show their saved copy and start nothing.
-  const FLOOR = 500;
+  // A page read costs about ten calls. Under this many calls left for the day, only the bank and payroll jobs read Xero: pages show their saved copy and start nothing.
+  const FLOOR = 150;
   const low = (link) => { const left = xeroCallsLeft(link?.tenantId); return left !== null && left < FLOOR; };
   const reader = (link, job = 'pages') => withLedger(createXero({ ...link, settings, audit, job, readOnly: true, fetcher }), { dir: hosted ? env.BOOKS_DATA_DIR ?? './private' : null, tenantId: link.tenantId, store: link.store, now });
   // Each read is also kept on the data disk (hosted only), so a restart opens the pages with the last read instead of an empty one.

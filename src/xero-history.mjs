@@ -84,6 +84,8 @@ const suppliersFor = (result, history) => {
     const starts = (a, b) => a.length >= 5 && (b === a || b.startsWith(`${a} `));
     const near = history.suppliers.filter((s) => s.nameKey && names.some((n) => starts(n, s.nameKey) || starts(s.nameKey, n)));
     if (near.length === 1) found = near;
+    // More than one contact fits the name ("Fresco" against "Fresco Produce SA" and another): the one holding this invoice number is the supplier.
+    else if (near.length > 1 && result.invoice?.number) { const holds = near.filter((s) => billIn(history, s.id, result.invoice.number)); if (holds.length === 1) found = holds; }
   }
   // The same business under a name that shares nothing with its Xero contact, as the owner confirmed it. Bank details are never taken from here.
   if (!found.length) for (const [printed, contact] of SAME_BUSINESS) {
