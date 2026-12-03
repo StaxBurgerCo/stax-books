@@ -215,3 +215,9 @@ marked paid, so a statement can only show invoices that are missing or differ.
 - Something that is not a supplier document at all (a job photo, a flyer) is filed, with what the reader saw.
 - Every `ask-owner` decision carries `reasons`, so the dashboard can settle some from Xero's bill history.
 - Old questions are read again once under these rules (`forgetOwnerQuestions`), never the urgent ones.
+- A row on an invoice with no price and no total is a note, not a charge: it is left out. The lines must still
+  add up to the printed total. On a statement, a row with no amount that is not an invoice is left out, and an
+  invoice row whose amount cannot be read is compared by its number only.
+- Workforce often holds no ABN for a supplier. When the name matched and the register says the printed ABN belongs
+  to that same business, the supplier counts as matched by ABN for the billing-service rule.
+- Unreadable results from before these rules are read again once (`forgetUnreadable`).

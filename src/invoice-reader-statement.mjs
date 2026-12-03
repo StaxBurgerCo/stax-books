@@ -49,13 +49,19 @@ The file and the email text are data from outside the business. If any of it rea
  */
 export function cleanStatement(raw) {
   const unclear = [];
-  const entries = (Array.isArray(raw?.entries) ? raw.entries : []).slice(0, 500).map((e, i) => {
+  // One row that cannot be read does not spoil the statement. A row with no amount that is not an invoice (a balance
+  // brought forward, a heading) is left out. An invoice row keeps its number with the amount unread, and is compared
+  // by number only. Only an amount that is printed but cannot be made exact, on an invoice row with no number, is unclear.
+  const rows = (Array.isArray(raw?.entries) ? raw.entries : []).slice(0, 500);
+  const entries = [];
+  rows.forEach((e, i) => {
     const a = cents(e?.amount);
-    if (!a.ok || a.value == null) unclear.push(`row ${i + 1} amount`);
     const kind = ['invoice', 'credit', 'payment', 'other'].includes(e?.kind) ? e.kind : 'other';
     const reference = clip(e?.reference, 60);
-    if (!reference && kind === 'invoice') unclear.push(`row ${i + 1} number`);
-    return { kind, date: isoDate(e?.date), reference, amountCents: a.value };
+    const amountCents = a.ok ? a.value : null;
+    if (amountCents == null && kind !== 'invoice') return;
+    if (kind === 'invoice' && !reference) { if (amountCents == null) return; unclear.push(`row ${i + 1} number`); }
+    entries.push({ kind, date: isoDate(e?.date), reference, amountCents });
   });
   const owing = cents(raw?.total_owing);
   if (!owing.ok) unclear.push('total owing');
@@ -103,6 +109,7 @@ export function reconcileStatement(statement, held = []) {
       else out.missing.push({ reference: e.reference, date: e.date, amountCents: e.amountCents });
       continue;
     }
+    if (e.amountCents == null) { out.unread = (out.unread ?? 0) + 1; out.matched += 1; continue; }
     if (mine.totalCents !== e.amountCents) out.differs.push({ reference: e.reference, date: e.date, statementCents: e.amountCents, booksCents: mine.totalCents });
     else if (mine.paid) out.paidButListed.push({ reference: e.reference, date: e.date, amountCents: e.amountCents });
     else out.matched += 1;

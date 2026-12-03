@@ -142,6 +142,10 @@ export function openInvoiceStore(path = ':memory:') {
       return this.forgetEmails((r) => r.file && (r.kind === 'invoice' || r.kind === 'unreadable') && r.decision?.action === 'ask-owner' && !r.decision.urgent && !r.freezeSupplier,
         'emails with a question for the owner forgotten to be read again', now);
     },
+    /** Documents written off as unreadable under stricter rules (one unclear row spoiled the whole document) are read again. */
+    forgetUnreadable(now = Date.now()) {
+      return this.forgetEmails((r) => r.file && r.kind === 'unreadable' && !r.gaveUp && !r.decision?.urgent, 'unreadable documents forgotten to be read again', now);
+    },
     /** Forget every result of each email that has a result matching `pick`, and un-see the email. Returns how many emails. */
     forgetEmails(pick, note, now = Date.now()) {
       const rows = db.prepare('SELECT id, body FROM invoice_results').all().map((row) => ({ id: row.id, r: JSON.parse(row.body) }));
@@ -154,7 +158,9 @@ export function openInvoiceStore(path = ':memory:') {
       try {
         for (const { id, r } of rows) { if (!keys.has(keyOf(r))) continue; drop.run(id); const got = Date.parse(r.message?.receivedAt ?? ''); if (got && got < oldest) oldest = got; }
         for (const key of keys) unsee.run(key);
-        addRun.run(new Date(now).toISOString(), JSON.stringify({ note: `${keys.size} ${note}`, readFrom: new Date(oldest - 86400000).toISOString() }));
+        // Never look back less far than the last run already meant to: two of these in a row must not hide each other's emails.
+        const before = Date.parse(lastRun.get() ? JSON.parse(lastRun.get().summary).readFrom ?? '' : '') || Infinity;
+        addRun.run(new Date(now).toISOString(), JSON.stringify({ note: `${keys.size} ${note}`, readFrom: new Date(Math.min(oldest - 86400000, before)).toISOString() }));
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
       return keys.size;
@@ -201,6 +207,7 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
       // Bank notices raised before statements were compared with the confirmed payee (3 Dec 2026) are read again once.
       store.once?.('reread-bank-notices-2026-12-03', () => store.forgetBankNotices(now()));
       store.once?.('reread-owner-questions-2026-12-03', () => store.forgetOwnerQuestions(now()));
+      store.once?.('reread-unreadable-and-new-senders-2026-12-04', () => store.forgetUnreadable(now()) + store.forgetEmails((r) => r.file && r.kind === 'invoice' && !r.freezeSupplier && (r.flags ?? []).some((f) => f.code === 'new-sender'), 'invoices flagged as from a new sender forgotten to be read again', now()));
       const forgotten = (store.forgetRejectedReads?.() ?? 0) + (store.forgetSkippedStatements?.() ?? 0);
       const { knownInvoices, usedOrderIds, lastPrices, readFiles } = store.known();
       const since = new Date((forgotten ? 0 : Date.parse(store.lastRun()?.readFrom ?? '')) || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
