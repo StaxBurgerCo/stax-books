@@ -37,3 +37,10 @@ test('live snapshot: a pay week carries Xero\'s profit only for exactly its date
   const weeks = payWeeks({ payrollState, today: '2026-12-03', profit });
   assert.deepEqual(weeks.map((w) => w.xero), [{ incomeCents: 5, costOfSalesCents: 1, expensesCents: 2, netCents: 2, feesCents: 1 }, null]);
 });
+
+test('live snapshot: two posted pay runs for the same dates are one week, with their wages added', async () => {
+  const { payWeeks } = await import('../src/live-snapshot.mjs');
+  const run = (id, gross) => ({ id, status: 'POSTED', periodStart: '2026-11-16', periodEnd: '2026-11-22', paymentDate: '2026-11-24', totals: { grossCents: gross, superCents: 1200, taxCents: 100 } });
+  const weeks = payWeeks({ payrollState: { runs: { a: run('a', 100000), b: run('b', 5000) } }, today: '2026-12-03' });
+  assert.deepEqual(weeks.map((w) => [w.weekStart, w.wagesCents, w.superCents]), [['2026-11-16', 105000, 2400]]);
+});

@@ -53,3 +53,25 @@ export function dailyBankOut({ invoices = [], creditNotes = [], moneyInAndOut = 
   }
   return [...by].map(([k, netCents]) => ({ date: k.slice(0, 10), group: k.slice(11), netCents })).sort((a, b) => a.date.localeCompare(b.date) || a.group.localeCompare(b.group));
 }
+
+/**
+ * The same costs by who was paid, so a week's total can be opened up. Names and amounts only.
+ * @returns {Array<{ date, group: 'cos' | 'other' | 'bank', who, netCents }>}
+ */
+export function costsByPayee({ invoices = [], creditNotes = [], moneyInAndOut = [], accounts = [] }) {
+  const kind = new Map();
+  for (const a of accounts) {
+    if (!a.Code) continue;
+    if (GROUP[a.Type] && !PAYROLL.test(a.Name ?? '')) kind.set(String(a.Code), { group: GROUP[a.Type], name: a.Name ?? '' });
+    else if (OFF_PL.has(a.Type) && !ALREADY_COUNTED.test(a.Name ?? '') && !BETWEEN_STORES.test(a.Name ?? '')) kind.set(String(a.Code), { group: 'bank', name: a.Name ?? '' });
+  }
+  const by = new Map();
+  for (const l of documentLines({ invoices, creditNotes, moneyInAndOut })) {
+    const k = kind.get(l.accountCode);
+    if (!k || !l.date || (k.group === 'bank' && !['bill', 'spend money', 'supplier credit note'].includes(l.source))) continue;
+    // A bank line with no contact is named by the account it was coded to.
+    const who = String(l.contact ?? k.name ?? '').trim().slice(0, 60) || 'No name in Xero', key = `${l.date}|${k.group}|${who}`;
+    by.set(key, (by.get(key) ?? 0) + l.debitCents);
+  }
+  return [...by].filter(([, c]) => c !== 0).map(([key, netCents]) => { const [date, group, ...who] = key.split('|'); return { date, group, who: who.join('|'), netCents }; }).sort((a, b) => a.date.localeCompare(b.date) || b.netCents - a.netCents);
+}

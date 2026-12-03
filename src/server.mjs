@@ -636,7 +636,7 @@ const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta char
   .brand { display: none; }
   details.about { margin: 0 0 8px; } details.about summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; min-height: 32px; font-size: 12px; color: hsl(var(--muted-foreground)); text-decoration: underline; text-underline-offset: 3px; } details.about summary::-webkit-details-marker { display: none; } details.about .sub { margin: 4px 0 8px; }
   @media (min-width: 1100px) {
-    main:has(> nav.menu) { max-width: 1400px; margin: 0 0 0 232px; padding: 28px 40px 56px; }
+    main:has(> nav.menu) { max-width: none; margin: 0 0 0 232px; padding: 28px 40px 56px; }
     nav.menu { position: fixed; inset: 0 auto 0 0; width: 232px; flex-direction: column; align-items: stretch; gap: 2px; margin: 0; padding: 22px 14px; overflow-y: auto; border-right: 1px solid var(--hair); background: hsl(var(--card) / .55); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
     nav.menu .brand { display: block; font-size: 18px; font-weight: 700; padding: 2px 12px 18px; }
     nav.menu a { border: 0; border-radius: 8px; min-height: 38px; padding: 0 12px; }
@@ -646,7 +646,7 @@ const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta char
     h1 { font-size: 26px; margin: 0 0 6px; } .sub { max-width: 860px; }
     .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; margin: 12px 0; } .pair > .card { margin: 0; }
     .flow { columns: 2; column-gap: 16px; } .flow > .card { break-inside: avoid; margin: 0 0 16px; }
-    main > .card, main > form.card { max-width: 860px; }
+    main > .card, main > form.card { max-width: 1100px; }
   }
   .signin { max-width: 380px; margin: 12vh auto 0; } .signin .card { border-radius: 28px; padding: 8px 24px 24px; } .signin h1 { font-size: 24px; text-align: center; } .signin .sub { text-align: center; }
 </style></head><body><main>${inner}</main></body></html>`;
