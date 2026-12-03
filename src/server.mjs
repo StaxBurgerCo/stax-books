@@ -610,19 +610,27 @@ const pricesPage = (suppliers) => `${nav('prices')}<h1>Prices</h1><details class
     || '<div class="card"><div class="row"><div class="main"><span>No invoiced prices yet. They appear as invoices are matched to their supplier.</span></div></div></div>'}</div>`;
 
 const BILL_STATE = { entered: ['Entered in Xero', 'good'], 'in-xero': ['Already in Xero', 'good'], 'would-enter': ['Would be entered', ''], cannot: ['Not entered', 'bad'] };
+const HELD_WORD = { 'unknown-supplier': 'supplier not known', 'no-order': 'no Workforce order', 'line-sum': 'line does not add up', 'not-ordered': 'item not on the order', 'over-cap': 'over the cap', 'new-sender': 'new sending address', 'supplier-not-confirmed': 'supplier not confirmed', duplicate: 'copy' };
 const invoicesPage = (results, job, entered = [], history = {}) => {
   const tally = (values) => { const m = new Map(); for (const v of values) if (v) m.set(v, (m.get(v) ?? 0) + 1); return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(' · '); };
-  const row = (r) => {
+  // One answer per row, used by the row's pill and by the totals, so the two can never disagree.
+  const judge = (r) => {
     const state = r.kind === 'invoice' ? (r.bill?.status === 'ready' ? ['Ready', 'good'] : [r.bill?.status === 'held' ? 'Held' : String(r.bill?.status ?? 'Held'), 'bad']) : r.kind === 'unreadable' ? ['Unreadable', 'bad'] : [KIND_WORD[r.kind] ?? r.kind, ''];
+    const d = r.decision ?? null;
+    // The same answer the overview gives: a question the store's own Xero file settles is not asked here either.
+    const settled = (d?.action === 'ask-owner' || r.kind === 'statement') && !d?.urgent && history[r.store] ? settleFromHistory(r, history[r.store]) : null;
+    const answered = Boolean(settled && ['in-xero', 'regular', 'statement-agrees'].includes(settled.state));
+    if (answered) state.splice(0, 2, 'Settled from Xero', 'good');
+    else if (r.kind === 'invoice' && d?.action === 'file') state.splice(0, 2, 'Filed', '');
+    else if (d?.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') && r.kind === 'invoice') state.splice(0, 2, 'Ready', 'good');
+    return { state, settled, answered };
+  };
+  const row = (r) => {
+    const { state, settled, answered } = judge(r);
     const reasons = [...(r.bill?.heldFor ?? []).map(lineOf), ...(r.check?.issues ?? []).map(lineOf), ...(r.flags ?? []).map(lineOf), r.summary]
       .filter(Boolean).map(String).filter((v, i, all) => all.indexOf(v) === i).slice(0, 8);
     const who = r.supplier?.name ?? r.decision?.supplier?.name ?? r.issuer?.name ?? 'No supplier matched';
     const d = r.decision ?? null;
-    // The same answer the overview gives: a question the store's own Xero file settles is not asked here either.
-    const settled = (d?.action === 'ask-owner' || r.kind === 'statement') && !d?.urgent && history[r.store] ? settleFromHistory(r, history[r.store]) : null;
-    const answered = settled && ['in-xero', 'regular', 'statement-agrees'].includes(settled.state);
-    if (answered) state.splice(0, 2, 'Settled from Xero', 'good');
-    else if (d?.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') && r.kind === 'invoice') state.splice(0, 2, 'Ready', 'good');
     const next = answered ? settled.why : d ? `${d.urgent ? 'Urgent. ' : ''}${ACTION_WORD[d.action] ?? d.action}${d.action === 'file' || d.action === 'ask-owner' ? '' : d.ready ? ' (ready)' : ' (not ready yet)'}${d.waitingOn ? `, waiting on: ${String(d.waitingOn).replace(/\.$/, '')}` : ''}. ${d.why ?? ''}`.trim() : null;
     const owing = r.kind === 'statement' && Number.isInteger(r.statement?.owingCents) ? r.statement.owingCents : d?.amountCents;
     const weighed = (r.invoice?.lines ?? []).filter((l) => l.byWeight === true).length;
@@ -635,9 +643,10 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
       ${more.length ? `<details class="about" style="margin:0"><summary>Detail</summary>${more.map((x) => `<span style="display:block;white-space:normal">${esc(x.slice(0, 320))}</span>`).join('')}</details>` : ''}</div><b style="white-space:nowrap">${dollars(r.invoice?.totalCents ?? owing)}</b></div>`;
   };
   const ordered = [...results.filter((r) => r.decision?.urgent), ...results.filter((r) => !r.decision?.urgent)];
-  const actions = tally(results.map((r) => (r.decision ? ACTION_WORD[r.decision.action] ?? r.decision.action : null)));
-  const kinds = tally(results.map((r) => (r.kind === 'invoice' ? `invoice ${r.bill?.status ?? 'held'}` : KIND_WORD[r.kind]?.toLowerCase() ?? r.kind)));
-  const held = tally(results.flatMap((r) => [...(r.bill?.heldFor ?? []).map(codeOf), ...(r.bill?.heldFor?.length ? [] : (r.check?.issues ?? []).map(codeOf))]));
+  const judged = results.map((r) => ({ r, ...judge(r) }));
+  const actions = tally(judged.map(({ r, answered }) => (answered ? null : r.decision ? ACTION_WORD[r.decision.action] ?? r.decision.action : null)));
+  const kinds = tally(judged.map(({ state }) => String(state[0]).toLowerCase()));
+  const held = tally(judged.filter(({ state }) => state[0] === 'Held').flatMap(({ r }) => [...(r.bill?.heldFor ?? []).map(codeOf), ...(r.bill?.heldFor?.length ? [] : (r.check?.issues ?? []).map(codeOf))]).map((c) => HELD_WORD[c] ?? String(c).replace(/-/g, ' ')));
   return `${nav('invoices')}<h1>Invoices read</h1><details class="about"><summary>About this page</summary><p class="sub">What Books has read from the two accounts mailboxes, newest first. Test mode: nothing is entered, paid or sent.</p></details>
     ${job ? `<p class="sub">${esc(job.detail)}</p>` : ''}
     ${results.length ? `<div class="card"><div class="label">Totals</div><div class="row"><div class="main"><b style="font-weight:500">${results.length} read: ${esc(kinds)}</b><span style="white-space:normal">${held ? `Held for: ${esc(held)}` : 'Nothing held'}${actions ? ` · Next steps: ${esc(actions)}` : ''}</span></div></div></div>` : ''}

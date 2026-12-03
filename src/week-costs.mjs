@@ -37,7 +37,7 @@ const OTHER_STAX = /\bstax\b/i;
 const notACost = (who) => TAX_OFFICE.test(who ?? '') || OTHER_STAX.test(who ?? '');
 const TAX_OFFICE = /\b(ato|australian tax(ation)? office|tax office|deputy commissioner of taxation)\b/i;
 // Running costs that cannot go away, by the name of the Xero account they are coded to.
-const FIXED_ACCOUNT = /rent|lease|electric|power|\bgas\b|water|insurance|subscription|software|cleaning|accounting|bookkeep|advertis|marketing|repairs|maintenance|bank fee|merchant|interest|\bhire\b|telephone|internet|waste|pest|licen[cs]e|council|rates|security|workcover/i;
+const FIXED_ACCOUNT = /rent|lease|electric|power|\bgas\b|water|insurance|subscription|software|cleaning|accounting|bookkeep|advertis|marketing|bank fee|merchant|interest|\bhire\b|telephone|internet|waste|pest|licen[cs]e|council|rates|security|workcover/i;
 
 /**
  * @returns {Array<{ date, group: 'bank' | 'gst', netCents }>} one row per day and group, oldest first
@@ -85,7 +85,8 @@ export function costsByPayee({ invoices = [], creditNotes = [], moneyInAndOut = 
 }
 
 // Zaynn, 2 Dec 2026: fryer oil is weekly and cannot go away, so it is a fixed cost even though Xero holds it with food.
-const ALWAYS_FIXED = [/\bfatman\b/i];
+// Fixed whatever the pattern of payments: the fryer oil, and insurance and workers compensation cover (paid in uneven instalments).
+const ALWAYS_FIXED = [/\bfatman\b/i, /\breturn to work\b/i, /\bwork ?cover\b/i, /\binsurance\b/i, /\bnrma\b/i];
 const payeeKey = (who) => String(who ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 const yearBack = (today) => new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
