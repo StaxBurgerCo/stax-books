@@ -36,19 +36,28 @@ export async function refreshAccessToken({ clientId, clientSecret, refreshToken,
  * @param {object} o.audit            from openAudit
  * @param {boolean} [o.readOnly]      true unless said otherwise: the link can only look
  */
+// Xero allows each organisation 60 calls a minute and 5,000 a day. Once the day's allowance is gone, no call is made until it is back.
+const dayLimitUntil = new Map();
+
 export function createXero({ store, tenantId, expected, getAccessToken, settings, audit, readOnly = true, fetcher = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   if (!store || !tenantId) throw new Error('A Xero link needs a store and its organisation id.');
 
   async function call(method, url, { body, modifiedSince, tenant = true } = {}) {
     if (!url.startsWith('https://api.xero.com/')) throw new Error('Unexpected Xero address.');
     if (readOnly && method !== 'GET') throw new Error('This Xero link is read-only.');
+    const stopped = tenant ? dayLimitUntil.get(tenantId) : null;
+    if (stopped && stopped > Date.now()) throw dailyLimit(stopped);
     for (let attempt = 1; ; attempt += 1) {
       const headers = { authorization: `Bearer ${await getAccessToken()}`, accept: 'application/json' };
       if (tenant) headers['xero-tenant-id'] = tenantId;
       if (modifiedSince) headers['if-modified-since'] = new Date(modifiedSince).toUTCString();
       if (body !== undefined) headers['content-type'] = 'application/json';
       const response = await fetcher(url, { method, headers, redirect: 'error', signal: AbortSignal.timeout(60000), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
-      if (response.status === 429 && attempt < 4) { await sleep(Math.min(Number(response.headers.get('retry-after')) || 5, 60) * 1000); continue; }
+      if (response.status === 429) {
+        const wait = Number(response.headers.get('retry-after')) || 5;
+        if (/day/i.test(response.headers.get('x-rate-limit-problem') ?? '') || wait > 120) { const until = Date.now() + wait * 1000; if (tenant) dayLimitUntil.set(tenantId, until); throw dailyLimit(until); }
+        if (attempt < 7) { await sleep(Math.min(wait, 60) * 1000); continue; }
+      }
       if (response.status === 304) return null;
       if (!response.ok) {
         const error = new Error(`Xero answered ${response.status} for ${method} ${new URL(url).pathname}.`);
@@ -61,6 +70,11 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
       return text ? JSON.parse(text) : null;
     }
   }
+  function dailyLimit(until) {
+    const error = new Error(`Xero's daily allowance of calls for this store is used up. It comes back at about ${new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Adelaide', hour: 'numeric', minute: '2-digit' }).format(new Date(until))}.`);
+    error.status = 429; error.dailyLimit = true; error.until = until;
+    return error;
+  }
   const url = (api, path, query) => {
     const u = new URL(path, BASES[api]);
     for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined && v !== null) u.searchParams.set(k, String(v));
@@ -71,10 +85,12 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
   async function pages(api, path, key, query = {}, options) {
     const all = [];
     for (let page = 1; page <= 200; page += 1) {
-      const body = await get(api, path, { ...query, page }, options);
+      // The accounting lists give up to 1,000 a page when asked, a tenth of the calls. Payroll gives 100.
+      const body = await get(api, path, api === 'accounting' ? { ...query, pageSize: 1000, page } : { ...query, page }, options);
       const rows = body?.[key] ?? [];
       all.push(...rows);
-      if (rows.length < 100) return all;
+      const last = Number(body?.pagination?.pageCount);
+      if (rows.length < 100 || (last >= 1 && page >= last)) return all;
     }
     throw new Error(`Xero returned more ${key} than Books will read in one go.`);
   }

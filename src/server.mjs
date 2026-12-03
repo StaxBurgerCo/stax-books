@@ -94,8 +94,20 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   // minutes when Xero slows Books down. A page shows the last finished read at once and starts a new one when that is
   // old. With nothing read yet it says so and refreshes itself. One read at a time per store.
   const lines = new Map();
-  const behind = (keepMs, load) => {
+  // Each read is also kept on the data disk (hosted only), so a restart opens the pages with the last read instead of an empty one.
+  // forDisk says what may be kept: never a contact's or an account's bank details.
+  const behind = (keepMs, load, { name = null, forDisk = (read) => read } = {}) => {
     const kept = new Map();
+    const file = name && hosted ? `${env.BOOKS_DATA_DIR ?? './private'}/page-read-${name}.json` : null;
+    if (file) try { for (const [store, read] of Object.entries(JSON.parse(readFileSync(file, 'utf8')))) if (read?.at) kept.set(store, { read: { ...read, fromDisk: true } }); } catch { /* nothing kept yet */ }
+    const keep = () => {
+      if (!file) return;
+      try {
+        const out = {};
+        for (const [store, e] of kept) if (e.read && !e.read.fromDisk) out[store] = forDisk(e.read); else if (e.read) out[store] = e.read;
+        mkdirSync(env.BOOKS_DATA_DIR ?? './private', { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(out)); renameSync(`${file}.tmp`, file);
+      } catch { /* the page still works from memory */ }
+    };
     return {
       get: (store) => kept.get(store) ?? {},
       start(store, link, today, fresh = false) {
@@ -104,7 +116,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         const old = !e.read || now() - e.read.at > keepMs;
         if (!fresh && (!old || (e.error && now() - e.errorAt < 120000))) return null;
         const turn = (lines.get(store) ?? Promise.resolve()).then(() => load(store, link, today));
-        e.pending = turn.then((read) => { kept.set(store, { read }); }, (error) => { kept.set(store, { read: e.read, error: String(error?.message ?? error), errorAt: now() }); });
+        e.pending = turn.then((read) => { kept.set(store, { read }); keep(); }, (error) => { kept.set(store, { read: e.read, error: String(error?.message ?? error), errorAt: now() }); });
         lines.set(store, e.pending);
         kept.set(store, e);
         return e.pending;
@@ -121,7 +133,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   };
   const READING = 'Reading this from Xero now. The first read can take a few minutes. This page refreshes itself.';
   const again = (to) => ({ Refresh: `8; url=${to}` });
-  const paymentReads = behind(600000, async (store, link, today) => {
+  const paymentReads = behind(1800000, async (store, link, today) => {
     const from = new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
     let read;
     {
@@ -135,8 +147,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       } catch (error) { read.flowError = String(error?.message ?? error); }
     }
     return read;
-  });
-  const basReads = behind(1800000, async (store, link, today) => {
+  }, { name: 'payments', forDisk: ({ contacts, ...read }) => read });
+  const basReads = behind(2 * 3600000, async (store, link, today) => {
     let read;
     {
       const client = createXero({ ...link, settings, audit, readOnly: true, fetcher });
@@ -154,13 +166,20 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       }
     }
     return read;
-  });
+  }, { name: 'bas', forDisk: (read) => (read.balances ? { ...read, balances: { ...read.balances, accounts: read.balances.accounts.map(({ BankAccountNumber, ...a }) => a) } } : read) });
   const linksNow = () => Object.fromEntries(STORES.map((store) => { try { return [store, xero.linkFor(store)]; } catch { return [store, null]; } }));
   // Keep both reads warm on the hosted service, so the pages open with figures already there.
   if (startRuns && xero) {
-    const warm = () => { const links = linksNow(), today = adelaideDay(now()); for (const store of STORES) if (links[store]) { paymentReads.start(store, links[store], today); basReads.start(store, links[store], today); } };
-    setTimeout(warm, 240000).unref();
-    setInterval(warm, 2 * 3600000).unref();
+    const warm = () => {
+      const links = linksNow(), today = adelaideDay(now());
+      for (const store of STORES) if (links[store]) {
+        paymentReads.start(store, links[store], today, paymentReads.get(store).read?.fromDisk === true); basReads.start(store, links[store], today);
+        // What each cost is, month by month: read by itself once a day, and straight away for a store that has none.
+        if (costsReading[store] !== 'reading' && (!costsSaved?.reports?.[store] || now() - Date.parse(costsSaved.readAt ?? 0) > 20 * 3600000)) readCosts(store);
+      }
+    };
+    setTimeout(warm, 60000).unref();
+    setInterval(warm, 3600000).unref();
   }
   const approvals = openApprovals({ file: `${env.BOOKS_DATA_DIR ?? './private'}/approvals.json` });
   if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, xero, payees, approvals: () => approvals.all(), audit, settings, fetcher, now });
@@ -349,7 +368,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
           if (!links[store]) { plans.push({ store, error: 'Xero is not connected for this store.' }); continue; }
           const { read, pending, error } = paymentReads.get(store);
           if (pending) reading = true;
-          if (!read) { plans.push({ store, error: pending ? READING : `Xero could not be read: ${error ?? 'no answer'}` }); continue; }
+          if (!read || !read.contacts) { plans.push({ store, error: pending ? READING : `Xero could not be read: ${error ?? 'no answer'}` }); continue; }
           try {
             const cap = Number.parseInt(env.BOOKS_PER_BILL_CAP_CENTS ?? '', 10);
             plans.push({ store, readAt: read.at, flow: read.flow, flowError: read.flowError, plan: forScreen(planPaymentsFromXero({ bills: read.bills, contacts: read.contacts, payees: payees.forChecks(), names, today, payUpTo, perBillCents: Number.isInteger(cap) && cap > 0 ? cap : 150000 })) });
@@ -400,7 +419,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         const withBalances = Object.fromEntries(out.filter((o) => o.balances).map((o) => [o.store, o.balances]));
         return page(res, 200, 'BAS', basPage(out, today, Object.keys(withBalances).length === 2 ? loanMirror(withBalances) : null), reading ? again('bas') : undefined);
       }
-      if (get && path === '/bank') { const d = (await runs?.liveData?.())?.deposits ?? {}; return page(res, 200, 'Bank lines', bankPage(STORES.map((store) => ({ store, readAt: d[store]?.at ?? null, ...(d[store]?.allocation ?? { payees: null }) })))); }
+      if (get && path === '/bank') { const d = (await runs?.liveData?.())?.deposits ?? {}; return page(res, 200, 'Bank lines', bankPage(STORES.map((store) => ({ store, readAt: d[store]?.at ?? null, why: runs?.status?.().find((j) => j.name === 'Sales money in the bank')?.detail ?? null, ...(d[store]?.allocation ?? { payees: null }) })))); }
       if (get && path === '/prices') return page(res, 200, 'Prices', pricesPage(invoicedPrices(runs?.invoiceResults?.(2000) ?? [])));
       if (get && path === '/invoices') return page(res, 200, 'Invoices read', invoicesPage(runs?.invoiceResults?.(100) ?? [], runs?.status?.()[0] ?? null, (await runs?.billsEntered?.()) ?? []));
       if (path === '/targets') {
@@ -546,7 +565,7 @@ const paymentsPage = (plans, { today, payUpTo }) => `${nav('payments')}<h1>Payme
 // Where each bank payee's lines go, learned from a year of Xero. One table per store.
 const bankPage = (stores) => `${nav('bank')}<h1>Bank lines</h1><details class="about"><summary>About this page</summary><p class="sub">Each business paid straight from the bank, and the account its lines have gone to in Xero over the last year. A payee is settled when at least 9 in 10 of its lines sit on one account. Xero gives outside software no way to see bank lines before they are coded or to set bank rules, so these become bank rules inside Xero.</p></details>
   <div class="pair">${stores.map((s) => `<div class="card"><div class="label" style="display:flex;justify-content:space-between;gap:12px"><span>${esc(STORE_NAME[s.store] ?? s.store)}</span>${s.payees ? `<span>${s.sure} settled · ${s.mixed} mixed · ${s.lines ? Math.floor((s.sureLines * 100) / s.lines) : 0}% of lines</span>` : ''}</div>
-    ${!s.payees ? '<div class="row"><div class="main"><span>Not read from Xero yet.</span></div></div>' : !s.payees.length ? '<div class="row"><div class="main"><span>No bank payments with a payee in the last year.</span></div></div>'
+    ${!s.payees ? `<div class="row"><div class="main"><span>Not read from Xero yet. ${esc(s.why ?? '')}</span></div></div>` : !s.payees.length ? '<div class="row"><div class="main"><span>No bank payments with a payee in the last year.</span></div></div>'
       : `<div class="scroll"><table class="grid"><tr><th>Payee</th><th>Goes to</th><th>Lines</th><th>Last</th><th>Year</th></tr>${s.payees.slice(0, 150).map((p) => `<tr><td>${esc(p.who)}</td><td>${p.sure || p.few ? '' : '<b class="bad">Mixed</b> '}${esc(p.account)}${p.sure ? '' : p.few ? '' : ` ${p.share}%${p.others.map((o) => `, ${esc(o.account)} ${o.times}`).join('')}`}<span class="kind"> ${esc(p.kind)}</span></td><td>${p.times}</td><td>${esc(dayWord(p.lastDate))}</td><td>${dollars(p.cents)}</td></tr>`).join('')}</table></div>`}
     ${s.strays?.length ? `<div class="label" style="margin-top:16px">Coded away from the usual account · ${s.strays.length}</div>${s.strays.slice(0, 20).map((x) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(x.who)}</b><span>${esc(dayWord(x.date))} · on ${esc(x.account)}, usually ${esc(x.usual)}</span></div><b style="white-space:nowrap">${dollars(x.cents)}</b></div>`).join('')}` : ''}</div>`).join('')}</div>`;
 

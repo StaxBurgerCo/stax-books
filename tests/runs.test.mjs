@@ -194,3 +194,24 @@ test('runs: the sales deposits read is look-only, keeps no account details and f
   assert.doesNotMatch(JSON.stringify(data.deposits), /99887766/);
   assert.equal(runs.status().find((s) => s.name === 'Sales money in the bank').state, 'failed');
 });
+
+test('runs: when the year of bank lines cannot be read, the last 75 days still fill the week and what was read is kept', async () => {
+  const fetcher = async (url) => {
+    const u = new URL(url), where = u.searchParams.get('where') ?? '';
+    if (u.pathname.endsWith('/Accounts')) return Response.json({ Accounts: [{ Code: '211', Name: 'Sales - Tyro', Type: 'REVENUE' }, { Code: '420', Name: 'Rent', Type: 'OVERHEADS' }] });
+    if (u.pathname.endsWith('/BankTransactions')) {
+      if (/2025/.test(where)) return new Response('', { status: 500 });
+      return Response.json({ BankTransactions: where.includes('IsReconciled') ? [] : ['2026-10-05', '2026-10-12', '2026-10-19', '2026-11-02'].map((d, i) => ({ BankTransactionID: `s-${i}`, Type: 'SPEND', Status: 'AUTHORISED', DateString: `${d}T00:00:00`, LineAmountTypes: 'Exclusive', Contact: { ContactID: 'c-1', Name: 'Made Up Landlord' }, LineItems: [{ AccountCode: '420', LineAmount: 100, TaxAmount: 10 }] })) });
+    }
+    return Response.json({});
+  };
+  const xero = { status: () => ({ readOnly: true }), linkFor: (store) => { if (store !== 'prospect') throw new Error('not connected'); return { store, tenantId: 't-fallback', expected: {}, getAccessToken: async () => 'token' }; } };
+  const runs = createRuns({ env: { BOOKS_DATA_DIR: dir(), BOOKS_TODAY: '2026-12-02' }, xero, audit, settings, fetcher, now: () => Date.parse('2026-12-02T02:00:00Z') });
+  const out = await runs.deposits.runOnce();
+  assert.ok(out.failed.some((f) => /year of bank lines/.test(f)));
+  const kept = (await runs.liveData()).deposits.prospect;
+  assert.equal(kept.payees.length, 4);
+  assert.deepEqual(kept.regular, ['made up landlord']);
+  assert.equal(kept.regularFrom, 'recent');
+  assert.equal(kept.allocation, undefined);
+});

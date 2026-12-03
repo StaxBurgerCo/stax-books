@@ -31,7 +31,7 @@ test('xero: reads carry the store’s organisation id and page through long list
   assert.deepEqual(await xero.accounts(), [{ AccountID: 'a1', Name: 'Sales' }]);
   assert.equal((await xero.bills()).length, 103);
   assert.ok(fake.calls.every((c) => c.method === 'GET' && c.headers['xero-tenant-id'] === TENANT && c.headers.authorization === 'Bearer access'));
-  assert.match(fake.calls[1].url, /Invoices\?where=Type%3D%3D%22ACCPAY%22&page=1$/);
+  assert.match(fake.calls[1].url, /Invoices\?where=Type%3D%3D%22ACCPAY%22&pageSize=1000&page=1$/);
 });
 
 test('xero: nothing is written in test or shadow mode, and the audit log says what it would have done', async () => {

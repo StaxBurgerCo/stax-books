@@ -85,7 +85,7 @@ const payeeKey = (who) => String(who ?? '').toLowerCase().replace(/[^a-z0-9]+/g,
  * year read, or in at least four different weeks of the last ten. These are the fixed costs. Everyone else is an extra.
  * @returns {string[]} payee keys (lower case, letters and digits)
  */
-export function regularPayees({ invoices = [], creditNotes = [], moneyInAndOut = [], accounts = [], today }) {
+export function regularPayees({ invoices = [], creditNotes = [], moneyInAndOut = [], accounts = [], today, minMonths = 4 }) {
   const recent = new Date(Date.parse(`${today}T00:00:00Z`) - 70 * 86400000).toISOString().slice(0, 10);
   const seen = new Map();
   for (const p of costsByPayee({ invoices, creditNotes, moneyInAndOut, accounts })) {
@@ -95,7 +95,7 @@ export function regularPayees({ invoices = [], creditNotes = [], moneyInAndOut =
     s.months.add(p.date.slice(0, 7));
     if (p.date >= recent) s.weeks.add(Math.floor(Date.parse(`${p.date}T00:00:00Z`) / (7 * 86400000)));
   }
-  return [...seen].filter(([, s]) => s.months.size >= 4 || s.weeks.size >= 4).map(([k]) => k).sort();
+  return [...seen].filter(([, s]) => s.months.size >= minMonths || s.weeks.size >= 4).map(([k]) => k).sort();
 }
 
 /** Which of the three piles a payee's line belongs to: 'cos', 'fixed' or 'extras'. */
