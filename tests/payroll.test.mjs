@@ -410,3 +410,17 @@ test('payroll: one failed read is not the owner\'s job, a day without a read or 
   assert.deepEqual(holds({ leave }), [['Leave', 'c']]);
   assert.equal(payrollSnapshot({ stores: { prospect: { runs: {}, leave } } }, { today: '2026-12-03' }).stores.prospect.flags.length, 3);
 });
+
+test('payroll feed: a worked week is broken down by day, kind of hour and person, salaries apart', async () => {
+  const { workedFromFeed } = await import('../src/payroll-feed.mjs');
+  const w = workedFromFeed({ week: '2026-11-16', end: '2026-11-22', people: [
+    { name: 'Sample Alex', mode: 'hourly', lines: [{ date: '2026-11-16', band: 'ordinary', hours: 8, rate: 30 }, { date: '2026-11-17', band: 'ot1', hours: 2, rate: 45 }] },
+    { name: 'Sample Billie', mode: 'hourly', lines: [{ date: '2026-11-16', band: 'ordinary', hours: 4, rate: 25 }] },
+    { name: 'Sample Manager', mode: 'salary', weeklyCents: 150000, lines: [] },
+    { name: 'Sample Owner', mode: 'excluded', lines: [] }] });
+  assert.equal(w.grossCents, 24000 + 9000 + 10000 + 150000);
+  assert.deepEqual(w.days, [{ date: '2026-11-16', cents: 34000, hours: 12 }, { date: '2026-11-17', cents: 9000, hours: 2 }]);
+  assert.deepEqual(w.bands.map((b) => [b.band, b.cents, b.overtime]), [['ordinary', 34000, false], ['ot1', 9000, true]]);
+  assert.deepEqual(w.people.map((p) => [p.name, p.cents, p.overtimeHours]), [['Sample Manager', 150000, 0], ['Sample Alex', 33000, 2], ['Sample Billie', 10000, 0]]);
+  assert.equal(w.salaryCents, 150000);
+});

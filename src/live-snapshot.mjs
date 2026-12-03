@@ -81,7 +81,8 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
     const gstCents = gstOnCostsCents === null ? null : salesIncCents - salesCents - gstOnCostsCents, withheldCents = Number.isInteger(r.totals.taxCents) ? r.totals.taxCents : null;
     // Xero's own profit and loss for exactly these dates, when it was read and its parts add up to Xero's net profit line.
     const x = (profit?.weeks ?? []).find((w) => w.from === r.periodStart && w.to === r.periodEnd && w.proven) ?? null;
-    return { weekStart: r.periodStart, weekEnd: r.periodEnd, payDay: r.paymentDate, runs: r.parts, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
+    return { weekStart: r.periodStart, weekEnd: r.periodEnd, payDay: r.paymentDate, runs: r.parts,
+      daySales: closed.map((n) => ({ date: n.date, salesCents: Math.round((n.lines.reduce((s, l) => s + (l.tillCents ?? 0), 0) * 10) / 11) })), worked: payrollState?.worked?.[r.periodStart] ?? null, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
       labourPct: final && salesCents > 0 ? Math.round((labourCents / salesCents) * 1000) / 10 : null, final,
       cosCents, otherCents, cosPct: final && read && salesCents > 0 ? Math.round((cosCents / salesCents) * 1000) / 10 : null, resultCents: final && read ? salesCents - cosCents - otherCents - labourCents : null,
       bankOutCents, trueCents: final && read && bankOutCents !== null ? salesCents - cosCents - otherCents - labourCents - bankOutCents : null,

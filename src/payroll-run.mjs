@@ -14,7 +14,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { loadPayRun, payRunFromXero, leaveFromEmployee } from './xero-payroll.mjs';
-import { expectedFromFeed, fetchPayrollFeed } from './payroll-feed.mjs';
+import { expectedFromFeed, fetchPayrollFeed, workedFromFeed } from './payroll-feed.mjs';
 import { checkDraftPayRun, fingerprint } from './payroll-match.mjs';
 import { awardFlags } from './award-rates.mjs';
 import { trackSuper, superPaymentsFromXero } from './super-tracker.mjs';
@@ -200,6 +200,18 @@ export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, en
         summary.stores += 1;
         try {
           const state = await runStore(site, xero, data, today);
+          // What each recent pay week cost as it was worked (by day, kind of hour and person), from Workforce. A week still open to edits is read again every six hours.
+          try {
+            state.worked ??= {};
+            const weeks = [...new Set(Object.values(state.runs).filter((r) => r.periodStart && r.paymentDate >= addDays(today, -70)).map((r) => r.periodStart))].sort().slice(-9);
+            for (const week of weeks) {
+              const had = state.worked[week];
+              if (had && (had.end < addDays(today, -10) || now() - Date.parse(had.at) < 6 * 3600000)) continue;
+              const feed = await loadFeed(site, week);
+              if (feed) state.worked[week] = { ...workedFromFeed(feed), at: new Date(now()).toISOString() };
+            }
+            for (const week of Object.keys(state.worked)) if (week < addDays(today, -120)) delete state.worked[week];
+          } catch { /* the pay run checks stand without it */ }
           for (const r of Object.values(state.runs)) { if (r.status === 'DRAFT') summary.drafts += 1; if (r.state === 'held') summary.held += 1; if (r.postedBy === 'books' && r.postedAt?.slice(0, 10) === summary.at.slice(0, 10)) summary.posted += 1; }
         } catch (error) {
           const message = error?.notAllowed ? 'Xero has not given Books permission to read payroll. Connect Xero again with the payroll permissions.' : String(error?.message ?? error);

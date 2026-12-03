@@ -76,3 +76,35 @@ export function expectedFromFeed(feed) {
     people, problems,
   };
 }
+
+/**
+ * What a pay week cost as it was worked, from the Workforce feed: by day, by kind of hour and by person.
+ * Gross pay only (hours times the rate Workforce holds), whole cents. Salaries have no days and are one figure.
+ * @returns {{ week, end, grossCents, hours, salaryCents, days: Array<{ date, cents, hours }>, bands: Array<{ band, cents, hours }>, people: Array<{ name, cents, hours, overtimeHours, overtimeCents }> }}
+ */
+export function workedFromFeed(feed) {
+  const days = new Map(), bands = new Map(), people = [];
+  let salaryCents = 0;
+  for (const p of feed.people ?? []) {
+    if (p.mode === 'excluded') continue;
+    if (p.mode === 'salary' || p.mode === 'external-salary') { if (Number.isSafeInteger(p.weeklyCents)) { salaryCents += p.weeklyCents; people.push({ name: String(p.name ?? ''), cents: p.weeklyCents, hours: null, overtimeHours: 0, overtimeCents: 0, salary: true }); } continue; }
+    const mine = { name: String(p.name ?? ''), cents: 0, hoursE4: 0, otE4: 0, overtimeCents: 0 };
+    for (const line of p.lines ?? []) {
+      const hoursE4 = e4(line.hours), rateE4 = e4(line.rate);
+      if (hoursE4 === null || rateE4 === null) continue;
+      const cents = amountCents(hoursE4, rateE4), band = String(line.band ?? '') || 'other';
+      mine.cents += cents; mine.hoursE4 += hoursE4;
+      if (OVERTIME.has(band)) { mine.otE4 += hoursE4; mine.overtimeCents += cents; }
+      if (DAY.test(line.date ?? '')) { const d = days.get(line.date) ?? { date: line.date, cents: 0, hoursE4: 0 }; d.cents += cents; d.hoursE4 += hoursE4; days.set(line.date, d); }
+      const b = bands.get(band) ?? { band, cents: 0, hoursE4: 0 }; b.cents += cents; b.hoursE4 += hoursE4; bands.set(band, b);
+    }
+    if (mine.hoursE4 > 0) people.push({ name: mine.name, cents: mine.cents, hours: mine.hoursE4 / 10000, overtimeHours: mine.otE4 / 10000, overtimeCents: mine.overtimeCents });
+  }
+  const hourly = people.filter((x) => !x.salary);
+  return {
+    week: feed.week, end: feed.end, grossCents: hourly.reduce((t, x) => t + x.cents, 0) + salaryCents, hours: hourly.reduce((t, x) => t + x.hours, 0), salaryCents,
+    days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)).map((d) => ({ date: d.date, cents: d.cents, hours: d.hoursE4 / 10000 })),
+    bands: [...bands.values()].sort((a, b) => b.cents - a.cents).map((b) => ({ band: b.band, cents: b.cents, hours: b.hoursE4 / 10000, overtime: OVERTIME.has(b.band) })),
+    people: people.sort((a, b) => b.cents - a.cents),
+  };
+}
