@@ -13,6 +13,7 @@ import { addDays, pullCloses } from './nightly-close.mjs';
 import { payrollJobFromEnv } from './payroll-run.mjs';
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { createXero, xeroDay } from './xero.mjs';
+import { withLedger } from './xero-ledger.mjs';
 import { salesDeposits } from './till-to-bank.mjs';
 import { dailyCosts, dailyBankOut, costsByPayee, regularPayees } from './week-costs.mjs';
 import { supplierHistory } from './xero-history.mjs';
@@ -111,7 +112,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       for (const store of SITES) {
         if (!todo[store].length) continue;
         try {
-          const client = createXero({ ...xero.linkFor(store), settings, audit, readOnly: xero.status().readOnly !== false, fetcher });
+          const link = xero.linkFor(store), client = withLedger(createXero({ ...link, settings, audit, readOnly: xero.status().readOnly !== false, fetcher }), { dir: dataDir, tenantId: link.tenantId, store, now });
           const [contacts, existing] = [await client.contacts(), await client.bills({ modifiedSince: new Date(now() - 150 * 86400000).toISOString() })];
           for (const { key, r } of todo[store].slice(0, 40)) {
             const contact = contactFor({ abn: r.issuer?.abn ?? r.supplier?.abn ?? null, names: [r.supplier?.name, r.issuer?.name, r.bill.supplierName] }, contacts);
@@ -162,7 +163,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       let until = null;
       for (const store of SITES) {
         try {
-          const client = createXero({ ...xero.linkFor(store), settings, audit, readOnly: true, fetcher });
+          const link = xero.linkFor(store), client = withLedger(createXero({ ...link, settings, audit, readOnly: true, fetcher }), { dir: dataDir, tenantId: link.tenantId, store, now });
           const from = new Date(now() - 75 * 86400000).toISOString().slice(0, 10);
           const part = async (name, work) => { try { await work(); await keep(); } catch (error) { if (error?.dailyLimit) throw error; failed.push(`${store} ${name}: ${why(error)}`); } };
           const accounts = await client.accounts();

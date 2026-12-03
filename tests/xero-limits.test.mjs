@@ -27,3 +27,31 @@ test('xero limits: accounting lists are asked for 1,000 a page and stop at the l
   assert.equal(urls.length, 2);
   assert.match(urls[0], /pageSize=1000&page=1$/);
 });
+
+test('xero ledger: the first read takes the window, later reads ask only for what changed, and no bank details are kept', async () => {
+  const { withLedger } = await import('../src/xero-ledger.mjs');
+  const { mkdtempSync, readFileSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'books-ledger-'));
+  const asked = [];
+  let clock = Date.parse('2026-12-02T02:00:00Z');
+  const tx = (id, day, extra = {}) => ({ BankTransactionID: id, Type: 'SPEND', Status: 'AUTHORISED', DateString: `${day}T00:00:00`, BankAccount: { Code: '090', BankAccountNumber: '012345 99887766' }, ...extra });
+  const fetcher = async (url, init) => {
+    const u = new URL(url); asked.push({ path: u.pathname, since: init.headers['if-modified-since'] ?? null, where: u.searchParams.get('where') });
+    if (!u.pathname.endsWith('/BankTransactions')) return Response.json({});
+    return Response.json({ BankTransactions: asked.length === 1 ? [tx('a', '2026-11-01'), tx('b', '2026-06-01')] : [tx('a', '2026-11-01', { Status: 'DELETED' }), tx('c', '2026-12-01')] });
+  };
+  const make = () => withLedger(link('t-ledger', fetcher), { dir, tenantId: 't-ledger', store: 'prospect', now: () => clock });
+  assert.deepEqual((await make().moneyInAndOut({ from: '2026-10-01' })).map((t) => t.BankTransactionID), ['a']);
+  assert.deepEqual((await make().moneyInAndOut({ from: '2026-01-01' })).map((t) => t.BankTransactionID), ['a', 'b']);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].where, null);
+  assert.doesNotMatch(readFileSync(join(dir, 'xero-ledger-prospect-money.json'), 'utf8'), /99887766/);
+  clock += 20 * 60000;
+  const later = await make().moneyInAndOut({ from: '2026-10-01' });
+  assert.deepEqual(later.map((t) => `${t.BankTransactionID}:${t.Status}`), ['a:DELETED', 'c:AUTHORISED']);
+  assert.equal(asked.length, 2);
+  assert.equal(new Date(asked[1].since).getTime(), Date.parse('2026-12-02T01:55:00Z'));
+  // A date before the window goes to Xero itself.
+  await make().moneyInAndOut({ from: '2024-01-01' });
+  assert.match(asked[2].where, /2024/);
+});

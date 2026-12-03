@@ -152,7 +152,7 @@ test('server: the Payments page lists what would be paid from Xero bills, look-o
     if (String(url).includes('/History')) return Response.json({ HistoryRecords: [{ Changes: 'Approved', DateUTCString: '2026-12-01T03:00:00', User: 'Sample Keeper', Details: 'Received through the Xero API from Dext application' }] });
     return Response.json({ Invoices: first ? [
       { Type: 'ACCPAY', Status: 'AUTHORISED', InvoiceID: 'i-1', DateString: `${far}T00:00:00`, Total: 321.5, Contact: { ContactID: 'c-1', Name: 'Made Up Foods' }, InvoiceNumber: 'F-1', DueDateString: `${far}T00:00:00`, AmountDue: 321.5 },
-      { Type: 'ACCPAY', Status: 'AUTHORISED', Contact: { ContactID: 'c-2', Name: 'Sample Moved' }, InvoiceNumber: 'M-1', DueDateString: `${far}T00:00:00`, AmountDue: 50 }] : [] });
+      { Type: 'ACCPAY', Status: 'AUTHORISED', InvoiceID: 'i-2', DateString: `${far}T00:00:00`, Contact: { ContactID: 'c-2', Name: 'Sample Moved' }, InvoiceNumber: 'M-1', DueDateString: `${far}T00:00:00`, AmountDue: 50 }] : [] });
   };
   const xero = { status: () => ({ configured: true, readOnly: true, stores: [] }), linkFor: (store) => { if (store !== 'prospect') throw new Error('not connected'); return { store, tenantId: 't-1', expected: { legalName: 'Made Up Pty Ltd', abn: '11111111111' }, getAccessToken: async () => 'token' }; } };
   const server = createBooksServer({ env, fetcher, runs: { status: () => [], invoiceResults: () => [] }, connections: { xero, mail: null } });
@@ -163,7 +163,7 @@ test('server: the Payments page lists what would be paid from Xero bills, look-o
     const signIn = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password: PASSWORD }) });
     const cookie = signIn.headers.get('set-cookie').split(';')[0];
     const html = await (await fetch(`${base}/payments`, { headers: { cookie } })).text();
-    for (const text of ['Prospect · $321.50 to 1 supplier · 1 bill', 'Made Up Foods', 'F-1', '…678', '1 bill left out, $50.00', 'the bank details in Xero are not on the confirmed payee list', 'Xero is not connected for this store.', 'Nothing is paid', 'How bills reach Xero today', 'entered with Dext (1)', 'approved by Sample Keeper (1)', '0 of 1 have the invoice attached']) assert.ok(html.includes(text), text);
+    for (const text of ['Prospect · $321.50 to 1 supplier · 1 bill', 'Made Up Foods', 'F-1', '…678', '1 bill left out, $50.00', 'the bank details in Xero are not on the confirmed payee list', 'Xero is not connected for this store.', 'Nothing is paid', 'How bills reach Xero today', 'entered with Dext (2)', 'approved by Sample Keeper (2)', '0 of 2 have the invoice attached']) assert.ok(html.includes(text), text);
     assert.ok(!html.includes('12345678') && !html.includes('7778889'));
     assert.ok(calls.length > 0 && calls.every((c) => c.startsWith('GET ')));
     const before = calls.length;

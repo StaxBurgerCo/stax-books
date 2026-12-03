@@ -157,7 +157,9 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
     }),
     bills: ({ modifiedSince } = {}) => pages('accounting', 'Invoices', 'Invoices', { where: 'Type=="ACCPAY"' }, { modifiedSince }),
     /** Payments made against bills and sales, from a date: for a cash-basis activity statement. */
-    payments: ({ from } = {}) => pages('accounting', 'Payments', 'Payments', { where: from ? `Date>=${xeroDate(from)}` : undefined }),
+    payments: ({ from, modifiedSince } = {}) => pages('accounting', 'Payments', 'Payments', { where: from ? `Date>=${xeroDate(from)}` : undefined }, { modifiedSince }),
+    /** Every invoice and bill of any status changed since a time: for the shared copy (src/xero-ledger.mjs). */
+    allInvoices: ({ modifiedSince } = {}) => pages('accounting', 'Invoices', 'Invoices', {}, { modifiedSince }),
     /** Xero's own notes on one bill: who made it, who approved it, and when. */
     billHistory: async (id) => (await get('accounting', `Invoices/${encodeURIComponent(id)}/History`))?.HistoryRecords ?? [],
     bankTransactions: ({ modifiedSince } = {}) => pages('accounting', 'BankTransactions', 'BankTransactions', {}, { modifiedSince }),

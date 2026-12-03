@@ -200,7 +200,7 @@ test('runs: when the year of bank lines cannot be read, the last 75 days still f
     const u = new URL(url), where = u.searchParams.get('where') ?? '';
     if (u.pathname.endsWith('/Accounts')) return Response.json({ Accounts: [{ Code: '211', Name: 'Sales - Tyro', Type: 'REVENUE' }, { Code: '420', Name: 'Rent', Type: 'OVERHEADS' }] });
     if (u.pathname.endsWith('/BankTransactions')) {
-      if (/2025/.test(where)) return new Response('', { status: 500 });
+      if (!where || /2025/.test(where)) return new Response('', { status: 500 });
       return Response.json({ BankTransactions: where.includes('IsReconciled') ? [] : ['2026-10-05', '2026-10-12', '2026-10-19', '2026-11-02'].map((d, i) => ({ BankTransactionID: `s-${i}`, Type: 'SPEND', Status: 'AUTHORISED', DateString: `${d}T00:00:00`, LineAmountTypes: 'Exclusive', Contact: { ContactID: 'c-1', Name: 'Made Up Landlord' }, LineItems: [{ AccountCode: '420', LineAmount: 100, TaxAmount: 10 }] })) });
     }
     return Response.json({});

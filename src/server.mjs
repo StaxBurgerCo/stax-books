@@ -20,6 +20,7 @@ import { createMailbox, storeMailboxes } from './mailbox.mjs';
 import { openPayees } from './payees.mjs';
 import { planPayeesFromXero } from './payees-from-xero.mjs';
 import { createXero } from './xero.mjs';
+import { withLedger } from './xero-ledger.mjs';
 import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
 import { buildLiveSnapshot, invoicedPrices } from './live-snapshot.mjs';
@@ -94,6 +95,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   // minutes when Xero slows Books down. A page shows the last finished read at once and starts a new one when that is
   // old. With nothing read yet it says so and refreshes itself. One read at a time per store.
   const lines = new Map();
+  // Every look-only read goes through the shared copy of the store's Xero records (hosted only), so pages and jobs do not each ask Xero again.
+  const reader = (link) => withLedger(createXero({ ...link, settings, audit, readOnly: true, fetcher }), { dir: hosted ? env.BOOKS_DATA_DIR ?? './private' : null, tenantId: link.tenantId, store: link.store, now });
   // Each read is also kept on the data disk (hosted only), so a restart opens the pages with the last read instead of an empty one.
   // forDisk says what may be kept: never a contact's or an account's bank details.
   const behind = (keepMs, load, { name = null, forDisk = (read) => read } = {}) => {
@@ -137,7 +140,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
     const from = new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
     let read;
     {
-      const client = createXero({ ...link, settings, audit, readOnly: true, fetcher });
+      const client = reader(link);
       read = { at: now(), bills: await client.invoices({ from }), contacts: await client.contacts() };
       // How bills reach Xero today (drafts included), with Xero's own notes on the newest few. A fault here never hides the payments.
       try {
@@ -151,7 +154,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   const basReads = behind(2 * 3600000, async (store, link, today) => {
     let read;
     {
-      const client = createXero({ ...link, settings, audit, readOnly: true, fetcher });
+      const client = reader(link);
       const setup = taxSetup(await client.organisation());
       read = { at: now(), setup, periods: [] };
     // Xero's own balances today, for the checks under the working. A fault here never hides the working.
@@ -193,7 +196,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   const readCosts = async (store) => {
     costsReading[store] = 'reading';
     try {
-      const report = await readCostReport({ xero: createXero({ ...xero.linkFor(store), settings, audit, readOnly: true, fetcher }), store, today: adelaideDay(now()) });
+      const report = await readCostReport({ xero: reader(xero.linkFor(store)), store, today: adelaideDay(now()) });
       costsSaved = { readAt: new Date(now()).toISOString(), reports: { ...(costsSaved?.reports ?? {}), [store]: report } };
       if (hosted) { mkdirSync(env.BOOKS_DATA_DIR ?? './private', { recursive: true }); writeFileSync(`${costsFile}.tmp`, JSON.stringify(costsSaved)); renameSync(`${costsFile}.tmp`, costsFile); }
       audit.record({ store, action: 'costs-read', mode: settings.mode, actor: 'owner', detail: { months: report.months.length, agree: report.months.filter((m) => m.agrees).length } });

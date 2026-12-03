@@ -20,6 +20,7 @@ import { awardFlags } from './award-rates.mjs';
 import { trackSuper, superPaymentsFromXero } from './super-tracker.mjs';
 import { leaveOwed } from './leave-owed.mjs';
 import { createXero, figureCents, xeroDay } from './xero.mjs';
+import { withLedger } from './xero-ledger.mjs';
 
 const SITES = ['prospect', 'grove'];
 const utc = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
@@ -243,7 +244,7 @@ export function payrollJobFromEnv({ env = process.env, xeroLink = null, audit, s
   const linkFor = (site) => {
     if (!xeroLink) return null;
     const link = xeroLink.linkFor(site); // throws while the store is not connected
-    if (!links.has(site) || links.get(site).tenantId !== link.tenantId) links.set(site, { ...createXero({ ...link, settings, audit, readOnly: xeroLink.status().readOnly !== false, fetcher }), tenantId: link.tenantId });
+    if (!links.has(site) || links.get(site).tenantId !== link.tenantId) links.set(site, { ...withLedger(createXero({ ...link, settings, audit, readOnly: xeroLink.status().readOnly !== false, fetcher }), { dir: env.BOOKS_DATA_DIR ?? null, tenantId: link.tenantId, store: site, now }), tenantId: link.tenantId });
     return links.get(site);
   };
   const feedSet = Boolean(env.BOOKS_WORKFORCE_URL && env.BOOKS_WORKFORCE_PAYROLL_TOKEN);

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { moneyOut } from '../src/money-out.mjs';
 
-const bill = (due, amount, extra = {}) => ({ Type: 'ACCPAY', Status: 'AUTHORISED', AmountDue: amount, ...(due ? { DueDateString: `${due}T00:00:00` } : {}), ...extra });
+const bill = (due, amount, extra = {}) => ({ Type: 'ACCPAY', Status: 'AUTHORISED', DateString: `${new Date().toISOString().slice(0, 10)}T00:00:00`, AmountDue: amount, ...(due ? { DueDateString: `${due}T00:00:00` } : {}), ...extra });
 
 test('money out: known amounts by date from unpaid bills, the next pay run, super and the activity statement; nothing forecast', () => {
   const out = moneyOut({ today: '2026-12-02',
