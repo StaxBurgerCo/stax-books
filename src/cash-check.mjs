@@ -2,7 +2,7 @@
 // expected, cash counted less the float, the difference), the cash bankings Xero records, and every way of
 // paying against what reached Xero. Pure. Dates and amounts only: no staff names, and no conclusion drawn.
 
-import { nightlyReport } from './nightly-close.mjs';
+import { nightlyReport, STORE_FLOAT_CENTS } from './nightly-close.mjs';
 
 const FLOAT_STEADY_CENTS = 2000;
 const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
@@ -15,9 +15,9 @@ const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 8640
  * @param {string} o.today
  * @param {number} [o.days]
  */
-export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, today, days = 70 }) {
+export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, today, days = 70, floatCents = STORE_FLOAT_CENTS }) {
   const dates = Array.from({ length: days }, (_, i) => addDays(today, i - days));
-  const report = feeds.length ? nightlyReport({ feeds, dates, today }) : { nights: [] };
+  const report = feeds.length ? nightlyReport({ feeds, dates, today, floatCents }) : { nights: [] };
   const nights = [], tillBy = new Map();
   let running = 0;
   for (const n of report.nights) {
@@ -25,7 +25,7 @@ export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, to
     for (const l of n.lines) tillBy.set(l.tender, (tillBy.get(l.tender) ?? 0) + (l.tillCents ?? 0));
     const cash = n.lines.find((l) => l.tender === 'cash');
     // A count of nothing against cash the till took is a count that was never entered, not a till that was empty.
-    if (cash && cash.countedCents === 0 && cash.tillCents > 0) cash.countedCents = null;
+    if (cash && cash.countedCents === 0 && cash.tillCents > 0) { cash.countedCents = null; cash.status = 'not-counted'; }
     if (!cash) { nights.push({ date: n.date, closed: true, tillCents: 0, countedCents: null, differenceCents: null, note: 'No cash line in the close.' }); continue; }
     const floatUnknown = n.flags.some((f) => f.startsWith('Cash float unknown')), takenOut = n.flags.some((f) => f.startsWith('Money was taken out'));
     // A difference is only a fact when the count is clean: the float was entered and nothing was taken out at close.

@@ -140,7 +140,13 @@ test('the stores\' real payment types: App Payments is Loke, and the float (mone
   assert.equal(short.status, 'variance');
   assert.equal(short.varianceCents, -1000);
 
-  const noFloat = report(pay('Cash', 20000, 50000, null));
+  // No float entered at close: the standing $550 float comes off the count, so the night is still compared.
+  assert.equal(report(pay('Cash', 20000, 75000, null)).status, 'ok');
+  const under = report(pay('Cash', 20000, 73000, null));
+  assert.deepEqual([under.status, under.varianceCents], ['variance', -2000]);
+  // A count of nothing against cash the till took is a count nobody entered, not $200 missing.
+  assert.notEqual(report(pay('Cash', 20000, 0, null)).varianceCents, -20000);
+  const noFloat = nightlyReport({ feeds: [day(pay('Cash', 20000, 50000, null))], dates: ['2026-11-28'], today: '2026-11-29', floatCents: null }).nights[0];
   assert.equal(noFloat.status, 'check');
   assert.match(noFloat.flags.join('|'), /Cash float unknown/);
 

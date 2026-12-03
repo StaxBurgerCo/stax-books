@@ -95,7 +95,10 @@ export async function pullCloses({ sites, from, to, today, fetchFeed, store }) {
  *   status: 'ok' | 'variance' | 'not-closed' | 'not-read' | 'check'
  *   bank:   'matched' | 'waiting' | 'out' | 'missing' | 'unexplained' | null (no bank figures given)
  */
-export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, toleranceCents = {}, tenders, uncounted = ['uber', 'doordash', 'menulog', 'online', 'loke'], cutoverHour = 5 }) {
+// The float left in each till every night, at both stores (Zaynn, 4 Dec 2026): $550, made up of 4 x $50, 5 x $20, 6 x $10, 10 x $5, 50 x $2 and 40 x $1.
+export const STORE_FLOAT_CENTS = 55000;
+
+export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, toleranceCents = {}, tenders, uncounted = ['uber', 'doordash', 'menulog', 'online', 'loke'], cutoverHour = 5, floatCents = STORE_FLOAT_CENTS }) {
   const site = feeds[0]?.site ?? null;
   const readDates = new Set(feeds.map((f) => f.date));
   const assigned = assignCloses(feeds, { cutoverHour });
@@ -108,6 +111,8 @@ export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, to
     perDay.set(date, { rows, closes });
     // The cash count includes the float, entered as "money in": take it off so the count is takings only.
     const cash = rows.adjustments.cash;
+    // No float entered at close: the count still holds the standing float, so that comes off instead. A count of nothing is no count.
+    if (cash?.moneyInCents == null && floatCents != null) rows.counted = rows.counted.filter((c) => !(c.tender === 'cash' && c.countedCents === 0 && rows.pos.some((p) => p.tender === 'cash' && p.grossCents > 0))).map((c) => (c.tender === 'cash' ? { ...c, countedCents: c.countedCents - floatCents } : c));
     if (cash?.moneyInCents != null) rows.counted = rows.counted.map((c) => (c.tender === 'cash' ? { ...c, countedCents: c.countedCents - cash.moneyInCents } : c));
     pos.push(...rows.pos);
     counted.push(...rows.counted);
@@ -129,7 +134,7 @@ export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, to
     if (closes.some((c) => c.filedUnder !== night.date)) flags.push('Closed after midnight');
     const cashAdj = rows.adjustments.cash;
     const cashCounted = lines.some((l) => l.tender === 'cash' && l.countedCents !== null);
-    if (cashCounted && cashAdj?.moneyInCents == null) flags.push('Cash float unknown: no "money in" was entered at close');
+    if (cashCounted && cashAdj?.moneyInCents == null && floatCents == null) flags.push('Cash float unknown: no "money in" was entered at close');
     if (cashCounted && cashAdj?.moneyOutCents) flags.push('Money was taken out of the till: check the cash by hand');
     const missed = lines.filter((l) => l.status === 'not-counted').map((l) => l.tender);
     if (missed.length) flags.push(`Not counted: ${missed.join(', ')}`);
