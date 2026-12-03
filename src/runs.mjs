@@ -112,7 +112,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       for (const store of SITES) {
         if (!todo[store].length) continue;
         try {
-          const link = xero.linkFor(store), client = withLedger(createXero({ ...link, settings, audit, readOnly: xero.status().readOnly !== false, fetcher }), { dir: dataDir, tenantId: link.tenantId, store, now });
+          const link = xero.linkFor(store), client = withLedger(createXero({ ...link, settings, audit, job: 'bills', readOnly: xero.status().readOnly !== false, fetcher }), { dir: dataDir, tenantId: link.tenantId, store, now });
           const [contacts, existing] = [await client.contacts(), await client.bills({ modifiedSince: new Date(now() - 150 * 86400000).toISOString() })];
           for (const { key, r } of todo[store].slice(0, 40)) {
             const contact = contactFor({ abn: r.issuer?.abn ?? r.supplier?.abn ?? null, names: [r.supplier?.name, r.issuer?.name, r.bill.supplierName] }, contacts);
@@ -151,7 +151,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
   const depositsFile = `${dataDir}/sales-deposits.json`;
   const depositsLast = { at: null, error: null, counts: null };
   const deposits = {
-    async runOnce() {
+    async runOnce({ only = null } = {}) {
       if (!xero) return { skipped: 'Xero is not set up' };
       let saved = {};
       try { saved = JSON.parse(await readFile(depositsFile, 'utf8')); } catch { /* first read */ }
@@ -162,8 +162,9 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       const keep = async () => { await mkdir(dataDir, { recursive: true }); await writeFile(`${depositsFile}.tmp`, JSON.stringify(saved)); await rename(`${depositsFile}.tmp`, depositsFile); };
       let until = null;
       for (const store of SITES) {
+        if (only && !only.includes(store)) { counts[store] = saved[store]?.deposits?.length ?? 0; continue; }
         try {
-          const link = xero.linkFor(store), client = withLedger(createXero({ ...link, settings, audit, readOnly: true, fetcher }), { dir: dataDir, tenantId: link.tenantId, store, now });
+          const link = xero.linkFor(store), client = withLedger(createXero({ ...link, settings, audit, job: 'bank', readOnly: true, fetcher }), { dir: dataDir, tenantId: link.tenantId, store, now });
           const from = new Date(now() - 75 * 86400000).toISOString().slice(0, 10);
           const part = async (name, work) => { try { await work(); await keep(); } catch (error) { if (error?.dailyLimit) throw error; failed.push(`${store} ${name}: ${why(error)}`); } };
           const accounts = await client.accounts();
@@ -268,12 +269,18 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       if (xero) {
         // A read that fails is tried again in 15 minutes, up to three times, instead of waiting three hours.
         let tries = 0;
-        const run = () => { deposits.runOnce().then((r) => { if (r?.until) setTimeout(run, Math.min(Math.max(r.until - now(), 60000) + 120000, 6 * 3600000)).unref?.(); else if (r?.failed?.length && tries < 3) { tries += 1; setTimeout(run, 15 * 60000).unref?.(); } else tries = 0; }).catch((error) => { depositsLast.error = String(error?.message ?? error); }); };
-        const timer = setInterval(run, 3 * 3600000);
+        const run = (only = null) => { deposits.runOnce({ only }).then((r) => { if (r?.until) setTimeout(run, Math.min(Math.max(r.until - now(), 60000) + 120000, 6 * 3600000)).unref?.(); else if (r?.failed?.length && tries < 3) { tries += 1; setTimeout(run, 15 * 60000).unref?.(); } else tries = 0; }).catch((error) => { depositsLast.error = String(error?.message ?? error); }); };
+        const timer = setInterval(() => run(), 3 * 3600000);
         timer.unref?.();
-        // After a restart the read is skipped when every store was read in full within the last two and a half hours: a deploy should not spend Xero's daily allowance.
-        const boot = async () => { const had = await deposits.all(); const fresh = SITES.every((k) => had[k]?.at && now() - Date.parse(had[k].at) < 150 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular && had[k].fixedShare); if (fresh) { depositsLast.at = had[SITES[0]].at; depositsLast.counts = Object.fromEntries(SITES.map((k) => [k, had[k].deposits?.length ?? 0])); } else run(); };
-        setTimeout(() => { boot().catch(run); }, 150000).unref?.();
+        // After a restart only the stores whose saved read is older than two and a half hours, or incomplete, are read again: a deploy should not spend Xero's daily allowance.
+        const boot = async () => {
+          const had = await deposits.all();
+          const stale = SITES.filter((k) => !(had[k]?.at && now() - Date.parse(had[k].at) < 150 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular && had[k].fixedShare));
+          const newest = SITES.map((k) => had[k]?.at).filter(Boolean).sort().at(-1) ?? null;
+          if (newest) { depositsLast.at = newest; depositsLast.counts = Object.fromEntries(SITES.map((k) => [k, had[k]?.deposits?.length ?? 0])); }
+          if (stale.length) run(stale);
+        };
+        setTimeout(() => { boot().catch(() => run()); }, 150000).unref?.();
         stops.push(() => clearInterval(timer));
       }
       const stopPayroll = payroll.start({ everyMinutes: 30 });

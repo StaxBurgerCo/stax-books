@@ -21,6 +21,7 @@ import { trackSuper, superPaymentsFromXero } from './super-tracker.mjs';
 import { leaveOwed } from './leave-owed.mjs';
 import { createXero, figureCents, xeroDay } from './xero.mjs';
 import { withLedger } from './xero-ledger.mjs';
+import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 
 const SITES = ['prospect', 'grove'];
 const utc = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
@@ -59,19 +60,22 @@ const blank = () => ({ runs: {}, salaryCents: {}, rates: {}, paid: {}, leaving: 
  * @param {object} o.settings   from loadSettings (mode, paused)
  * @param {object} [o.env]      BOOKS_PAYRUN_POST, BOOKS_PAYRUN_WAIT_MINUTES, BOOKS_HOLIDAYS, BOOKS_SUPER_CLEARING_DAYS, BOOKS_TODAY
  */
-export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, env = process.env, now = () => Date.now() }) {
+export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, env = process.env, now = () => Date.now(), draftFile = null }) {
   const posting = ['demo', 'on'].includes((env.BOOKS_PAYRUN_POST ?? 'off').toLowerCase()) ? env.BOOKS_PAYRUN_POST.toLowerCase() : 'off';
   const waitMinutes = Math.max(0, Number(env.BOOKS_PAYRUN_WAIT_MINUTES ?? 60) || 0);
   // Public holidays are left out unless listed, which can only make a super deadline earlier than the law's, never later.
   const holidays = (env.BOOKS_HOLIDAYS ?? '').split(',').map((s) => s.trim()).filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s));
   const clearingDays = Math.max(0, Math.min(7, Number(env.BOOKS_SUPER_CLEARING_DAYS ?? 3) || 0));
   const slips = new Map(); // payslips already read for a draft, by run id and Xero's last-changed stamp
+  // Kept on the data disk too, so a restart does not read every draft payslip from Xero again.
+  if (draftFile) try { for (const [k, v] of Object.entries(JSON.parse(readFileSync(draftFile, 'utf8')))) slips.set(k, v); } catch { /* nothing kept */ }
+  const keepSlips = () => { if (!draftFile) return; try { mkdirSync(dirname(draftFile), { recursive: true }); writeFileSync(`${draftFile}.tmp`, JSON.stringify(Object.fromEntries(slips))); renameSync(`${draftFile}.tmp`, draftFile); } catch { /* still held in memory */ } };
   const last = { at: null, error: null, summary: null };
   const record = (site, action, detail) => audit?.record({ store: site, action, mode: settings.mode, detail });
 
   async function readDraft(xero, summary) {
     const key = `${summary.id}|${summary.updated}`;
-    if (!slips.has(key)) { for (const k of slips.keys()) if (k.startsWith(`${summary.id}|`)) slips.delete(k); slips.set(key, await loadPayRun(xero, summary.id)); }
+    if (!slips.has(key)) { for (const k of slips.keys()) if (k.startsWith(`${summary.id}|`)) slips.delete(k); slips.set(key, await loadPayRun(xero, summary.id)); keepSlips(); }
     return slips.get(key);
   }
 
@@ -139,7 +143,8 @@ export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, en
       const known = state.runs[summary.id];
       // A posted run can be reverted in Xero and posted again with different pay. It is read again whenever Xero's own stamp on it has moved.
       if (known?.status === 'POSTED' && known.totals && known.updated === summary.updated) continue;
-      if (known?.status === 'POSTED' && known.totals && !known.updated && summary.paymentDate < addDays(today, -45)) { known.updated = summary.updated; continue; }
+      // Seen before this stamp was kept: Xero's list carries the run's totals, so a run whose pay still matches needs no second read.
+      if (known?.status === 'POSTED' && known.totals && !known.updated && (summary.paymentDate < addDays(today, -45) || (summary.wagesCents > 0 && summary.wagesCents === known.totals.grossCents && summary.netCents === known.totals.netCents))) { known.updated = summary.updated; continue; }
       const full = await loadPayRun(xero, summary.id);
       for (const p of full.payslips) { if (p.salaryLines.length && !p.lines.length) state.salaryCents[p.employeeId] = p.grossCents; if (!((state.paid ??= {})[p.employeeId] >= full.paymentDate)) state.paid[p.employeeId] = full.paymentDate; }
       if (known?.rates) Object.assign(state.rates, known.rates);
@@ -277,7 +282,7 @@ export function payrollJobFromEnv({ env = process.env, xeroLink = null, audit, s
   const linkFor = (site) => {
     if (!xeroLink) return null;
     const link = xeroLink.linkFor(site); // throws while the store is not connected
-    if (!links.has(site) || links.get(site).tenantId !== link.tenantId) links.set(site, { ...withLedger(createXero({ ...link, settings, audit, readOnly: xeroLink.status().readOnly !== false, fetcher }), { dir: env.BOOKS_DATA_DIR ?? null, tenantId: link.tenantId, store: site, now }), tenantId: link.tenantId });
+    if (!links.has(site) || links.get(site).tenantId !== link.tenantId) links.set(site, { ...withLedger(createXero({ ...link, settings, audit, job: 'payroll', readOnly: xeroLink.status().readOnly !== false, fetcher }), { dir: env.BOOKS_DATA_DIR ?? null, tenantId: link.tenantId, store: site, now }), tenantId: link.tenantId });
     return links.get(site);
   };
   const feedSet = Boolean(env.BOOKS_WORKFORCE_URL && env.BOOKS_WORKFORCE_PAYROLL_TOKEN);
@@ -286,7 +291,7 @@ export function payrollJobFromEnv({ env = process.env, xeroLink = null, audit, s
     try { return await fetchPayrollFeed({ baseUrl: env.BOOKS_WORKFORCE_URL, token: env.BOOKS_WORKFORCE_PAYROLL_TOKEN, site, week, fetcher }); }
     catch (error) { loadFeed.lastError = String(error?.message ?? error); audit?.record({ store: site, action: 'failed:payroll-feed', mode: settings.mode, detail: { error: String(error?.message ?? error) } }); return null; }
   };
-  return createPayrollJob({ linkFor, loadFeed, store: createPayrollStore({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payroll.json` }), audit, settings, env, now });
+  return createPayrollJob({ linkFor, loadFeed, store: createPayrollStore({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payroll.json` }), draftFile: env.BOOKS_DATA_DIR ? `${env.BOOKS_DATA_DIR}/payroll-drafts.json` : null, audit, settings, env, now });
 }
 
 // What a person still has to do by hand, and why. Shown on the dashboard so nothing is forgotten.

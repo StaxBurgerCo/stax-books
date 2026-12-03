@@ -6,6 +6,8 @@
 //
 // Paths follow Xero's published API definition (github.com/XeroAPI/Xero-OpenAPI).
 
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { guardedWrite } from './guard.mjs';
 
 const BASES = { accounting: 'https://api.xero.com/api.xro/2.0/', payroll: 'https://api.xero.com/payroll.xro/1.0/' };
@@ -38,12 +40,21 @@ export async function refreshAccessToken({ clientId, clientSecret, refreshToken,
  */
 // Xero allows each organisation 60 calls a minute and 5,000 a day. Once the day's allowance is gone, no call is made until it is back.
 const dayLimitUntil = new Map();
+// The day's limit outlives a restart: kept in a small file (times only) once the service says where.
+let limitFile = null;
+export function keepXeroLimits(file) {
+  limitFile = file;
+  try { for (const [tenant, until] of Object.entries(JSON.parse(readFileSync(file, 'utf8')))) if (until > Date.now()) dayLimitUntil.set(tenant, until); } catch { /* nothing kept */ }
+}
+const saveLimits = () => { if (!limitFile) return; try { mkdirSync(dirname(limitFile), { recursive: true }); writeFileSync(limitFile, JSON.stringify(Object.fromEntries(dayLimitUntil))); } catch { /* still held in memory */ } };
+/** Calls left today for one organisation as Xero last reported it, or null when not yet known. */
+export function xeroCallsLeft(tenantId) { return dayLimitUntil.get(tenantId) > Date.now() ? 0 : seen.get(tenantId)?.dayRemaining ?? null; }
 // What Xero last said about each organisation's allowance, and the last refusal, for the health read. No figures from the books.
 const seen = new Map();
 /** { dayRemaining, minuteRemaining, at, dayLimitUntil, lastError: { path, status, at } } for one organisation, or null. */
 export function xeroHealth(tenantId) { const h = seen.get(tenantId); return h || dayLimitUntil.get(tenantId) ? { ...(h ?? {}), dayLimitUntil: dayLimitUntil.get(tenantId) > Date.now() ? new Date(dayLimitUntil.get(tenantId)).toISOString() : null } : null; }
 
-export function createXero({ store, tenantId, expected, getAccessToken, settings, audit, readOnly = true, fetcher = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export function createXero({ store, tenantId, expected, getAccessToken, settings, audit, readOnly = true, job = 'other', fetcher = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   if (!store || !tenantId) throw new Error('A Xero link needs a store and its organisation id.');
 
   async function call(method, url, { body, modifiedSince, tenant = true } = {}) {
@@ -59,13 +70,14 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
       const response = await fetcher(url, { method, headers, redirect: 'error', signal: AbortSignal.timeout(60000), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
       if (tenant) {
         const h = seen.get(tenantId) ?? {}, n = (name) => { const v = response.headers.get(name); return v === null || v === '' || Number.isNaN(Number(v)) ? undefined : Number(v); };
+        (h.calls ??= {})[job] = (h.calls[job] ?? 0) + 1;
         h.dayRemaining = n('x-daylimit-remaining') ?? h.dayRemaining; h.minuteRemaining = n('x-minlimit-remaining') ?? h.minuteRemaining; h.at = new Date().toISOString();
         if (!response.ok && response.status !== 304) h.lastError = { path: new URL(url).pathname, status: response.status, problem: response.headers.get('x-rate-limit-problem') ?? undefined, at: h.at };
         seen.set(tenantId, h);
       }
       if (response.status === 429) {
         const wait = Number(response.headers.get('retry-after')) || 5;
-        if (/day/i.test(response.headers.get('x-rate-limit-problem') ?? '') || wait > 120) { const until = Date.now() + wait * 1000; if (tenant) dayLimitUntil.set(tenantId, until); throw dailyLimit(until); }
+        if (/day/i.test(response.headers.get('x-rate-limit-problem') ?? '') || wait > 120) { const until = Date.now() + wait * 1000; if (tenant) { dayLimitUntil.set(tenantId, until); saveLimits(); } throw dailyLimit(until); }
         if (attempt < 7) { await sleep(Math.min(wait, 60) * 1000); continue; }
       }
       if (response.status === 304) return null;
