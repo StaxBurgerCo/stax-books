@@ -664,6 +664,19 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
       ${more.length ? `<details class="about" style="margin:0"><summary>Detail</summary>${more.map((x) => `<span style="display:block;white-space:normal">${esc(plainWords(x).slice(0, 320))}</span>`).join('')}</details>` : ''}</div><b style="white-space:nowrap">${dollars(r.invoice?.totalCents ?? owing)}</b></div>`;
   };
   const ordered = [...results.filter((r) => r.decision?.urgent), ...results.filter((r) => !r.decision?.urgent)];
+  // What is read is sorted by what happens next, so the few that need a person come first and the settled and filed ones fold away.
+  const GROUPS = [['you', 'Needs you', '', false], ['supplier', 'Questions for the supplier', 'Books would ask the supplier about these. Nothing is sent.', false], ['ready', 'Ready to enter as a bill', '', false], ['statement', 'Statements to check', '', false],
+    ['settled', 'Settled from Xero', 'Xero already holds these, or they are an ordinary bill from a regular supplier.', true], ['filed', 'Filed, nothing to do', 'Copies, emails with no invoice and messages that are not invoices.', true]];
+  const groupOf = (r) => {
+    const { state, answered } = judge(r), action = r.decision?.action;
+    if (r.decision?.urgent) return 'you';
+    if (answered) return 'settled';
+    if (state[0] === 'Ready') return 'ready';
+    if (action === 'query-supplier') return 'supplier';
+    if (action === 'file' || state[0] === 'Filed' || ['not-an-invoice', 'ignored'].includes(r.kind)) return 'filed';
+    if (action === 'reconcile-statement') return 'statement';
+    return 'you';
+  };
   const judged = results.map((r) => ({ r, ...judge(r) }));
   const actions = tally(judged.map(({ r, answered }) => (answered ? null : r.decision ? ACTION_WORD[r.decision.action] ?? r.decision.action : null)));
   const kinds = tally(judged.map(({ state }) => String(state[0]).toLowerCase()));
@@ -672,8 +685,9 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
     ${job ? `<p class="sub">${esc(job.detail)}</p>` : ''}
     ${results.length ? `<div class="card"><div class="label">Totals</div><div class="row"><div class="main"><b style="font-weight:500">${results.length} read: ${esc(kinds)}</b><span style="white-space:normal">${held ? `Held for: ${esc(held)}` : 'Nothing held'}${actions ? ` · Next steps: ${esc(actions)}` : ''}</span></div></div></div>` : ''}
     ${entered.length ? `<div class="card"><div class="label">Bills into Xero · ${entered.length}</div>${entered.slice(0, 60).map((b) => `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b>${esc(b.supplierName ?? 'Supplier')} · ${esc(b.number)} <span class="pill ${BILL_STATE[b.state]?.[1] ?? ''}" style="margin-left:6px;vertical-align:1px">${esc(BILL_STATE[b.state]?.[0] ?? b.state)}</span></b><span style="display:block;white-space:normal">${esc(STORE_NAME[b.store] ?? '')} · ${esc(b.why ?? '')}</span></div><b style="white-space:nowrap">${dollars(b.totalCents)}</b></div>`).join('')}</div>` : ''}
-    <div class="card"><div class="label">${results.length ? 'Each one' : 'Nothing read yet'}</div>
-    ${ordered.map(row).join('') || '<div class="row"><div class="main"><span>The first read happens within 15 minutes of a mailbox being connected.</span></div></div>'}</div>`;
+    ${results.length ? '' : '<div class="card"><div class="label">Nothing read yet</div><div class="row"><div class="main"><span>The first read happens within 15 minutes of a mailbox being connected.</span></div></div></div>'}
+    ${GROUPS.map(([key, title, note, folded]) => { const rows = ordered.filter((r) => groupOf(r) === key); if (!rows.length) return ''; const body = `${note ? `<div class="row"><div class="main"><span style="white-space:normal">${esc(note)}</span></div></div>` : ''}${rows.map(row).join('')}`;
+      return folded ? `<details class="card"><summary class="label" style="cursor:pointer;min-height:44px;display:flex;align-items:center">${esc(title)} · ${rows.length}</summary>${body}</details>` : `<div class="card"><div class="label">${esc(title)} · ${rows.length}</div>${body}</div>`; }).join('')}`;
 };
 
 // Today's date in Adelaide, 'YYYY-MM-DD'.
