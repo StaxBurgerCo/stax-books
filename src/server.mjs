@@ -636,7 +636,7 @@ const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta char
   .brand { display: none; }
   details.about { margin: 0 0 8px; } details.about summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; min-height: 32px; font-size: 12px; color: hsl(var(--muted-foreground)); text-decoration: underline; text-underline-offset: 3px; } details.about summary::-webkit-details-marker { display: none; } details.about .sub { margin: 4px 0 8px; }
   @media (min-width: 1100px) {
-    main { max-width: 1400px; margin: 0 0 0 232px; padding: 28px 40px 56px; }
+    main:has(> nav.menu) { max-width: 1400px; margin: 0 0 0 232px; padding: 28px 40px 56px; }
     nav.menu { position: fixed; inset: 0 auto 0 0; width: 232px; flex-direction: column; align-items: stretch; gap: 2px; margin: 0; padding: 22px 14px; overflow-y: auto; border-right: 1px solid var(--hair); background: hsl(var(--card) / .55); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
     nav.menu .brand { display: block; font-size: 18px; font-weight: 700; padding: 2px 12px 18px; }
     nav.menu a { border: 0; border-radius: 8px; min-height: 38px; padding: 0 12px; }
