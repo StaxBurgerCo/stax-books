@@ -16,6 +16,7 @@ import { createXero } from './xero.mjs';
 import { salesDeposits } from './till-to-bank.mjs';
 import { dailyCosts } from './week-costs.mjs';
 import { supplierHistory } from './xero-history.mjs';
+import { profitFromXero, profitPeriods, unreconciledSummary } from './xero-profit.mjs';
 import { xeroBillFor, contactFor, alreadyInXero } from './bill-entry.mjs';
 import { approvalKey } from './approvals.mjs';
 
@@ -164,6 +165,16 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
           try { saved[store].history = supplierHistory({ bills: await client.bills({ modifiedSince: new Date(now() - 400 * 86400000).toISOString() }), contacts: await client.contacts(), today: env.BOOKS_TODAY ?? adelaideToday(now()) }); } catch (error) { failed.push(`${store} history: ${String(error?.message ?? error).slice(0, 160)}`); }
           // The same read gives what each day cost (bills and bank spending, before GST), for the weekly result. A fault here keeps the deposits.
           try { saved[store].costs = dailyCosts({ invoices: await client.invoices({ from }), creditNotes: await client.creditNotes({ from }), moneyInAndOut: money, accounts }); } catch (error) { failed.push(`${store} costs: ${String(error?.message ?? error).slice(0, 160)}`); }
+          // Xero's own profit and loss for each of the last eight weeks and the month to date: wages, fees, journals and all.
+          try {
+            const { weeks, month } = profitPeriods(env.BOOKS_TODAY ?? adelaideToday(now()));
+            const one = async (p) => { const r = await client.profitAndLossWithTotals(p); return { ...p, ...profitFromXero(r.rows, r.totals) }; };
+            const read = { weeks: [], month: await one(month) };
+            for (const w of weeks) read.weeks.push(await one(w));
+            saved[store].profit = read;
+          } catch (error) { failed.push(`${store} profit: ${String(error?.message ?? error).slice(0, 160)}`); }
+          // What is in Xero but not matched to a bank line yet. Until those are matched, Xero's profit can still move.
+          try { saved[store].unreconciled = unreconciledSummary(await client.unreconciled()); } catch (error) { failed.push(`${store} unreconciled: ${String(error?.message ?? error).slice(0, 160)}`); }
           counts[store] = rows.length;
         } catch (error) { failed.push(`${store}: ${String(error?.message ?? error).slice(0, 160)}`); }
       }

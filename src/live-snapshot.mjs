@@ -50,7 +50,7 @@ const ACTION = { 'enter-bill': 'Ready to enter as a bill', 'enter-service-bill':
  * carry GST, so sales before GST are ten elevenths of the till total.
  * @returns {Array<{ weekStart, weekEnd, payDay, days, nightsClosed, salesIncCents, salesCents, wagesCents, superCents, labourCents, labourPct, final }>} oldest first
  */
-export function payWeeks({ feeds = [], payrollState = null, today, toleranceCents = {}, limit = 8, costs = null, costsFrom = null }) {
+export function payWeeks({ feeds = [], payrollState = null, today, toleranceCents = {}, limit = 8, costs = null, costsFrom = null, profit = null }) {
   const posted = Object.values(payrollState?.runs ?? {}).filter((r) => r.status === 'POSTED' && r.totals && r.periodStart && r.periodEnd && r.periodEnd < today)
     .sort((a, b) => a.periodStart.localeCompare(b.periodStart)).slice(-limit);
   return posted.map((r) => {
@@ -65,9 +65,12 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
     const read = Array.isArray(costs) && costsFrom && costsFrom <= r.periodStart;
     const cost = (group) => (read ? costs.filter((c) => c.group === group && c.date >= r.periodStart && c.date <= r.periodEnd).reduce((t, c) => t + c.netCents, 0) : null);
     const cosCents = cost('cos'), otherCents = cost('other');
+    // Xero's own profit and loss for exactly these dates, when it was read and its parts add up to Xero's net profit line.
+    const x = (profit?.weeks ?? []).find((w) => w.from === r.periodStart && w.to === r.periodEnd && w.proven) ?? null;
     return { weekStart: r.periodStart, weekEnd: r.periodEnd, payDay: r.paymentDate, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
       labourPct: final && salesCents > 0 ? Math.round((labourCents / salesCents) * 1000) / 10 : null, final,
-      cosCents, otherCents, cosPct: final && read && salesCents > 0 ? Math.round((cosCents / salesCents) * 1000) / 10 : null, resultCents: final && read ? salesCents - cosCents - otherCents - labourCents : null };
+      cosCents, otherCents, cosPct: final && read && salesCents > 0 ? Math.round((cosCents / salesCents) * 1000) / 10 : null, resultCents: final && read ? salesCents - cosCents - otherCents - labourCents : null,
+      xero: x ? { incomeCents: x.incomeCents, costOfSalesCents: x.costOfSalesCents, expensesCents: x.expensesCents, netCents: x.netCents, feesCents: x.feesCents } : null };
   });
 }
 
@@ -101,7 +104,9 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   const holds = [], stores = {}, activity = [], prices = [], decidedList = [];
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
-    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: deposits[key]?.costs ?? null, costsFrom: deposits[key]?.from ?? null }), takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
+    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: deposits[key]?.costs ?? null, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null }),
+      xeroMonth: deposits[key]?.profit?.month?.proven ? (({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }) => ({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }))(deposits[key].profit.month) : null,
+      unreconciled: deposits[key]?.unreconciled ?? null, xeroReadAt: deposits[key]?.at ?? null, takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
       // Card takings against the sales deposits Xero holds: only when both have been read.
       cardBank: deposits[key]?.deposits && (closes[key] ?? []).length ? { ...tillToBank({ feeds: closes[key], deposits: deposits[key].deposits, today }), readAt: deposits[key].at } : null };
   }

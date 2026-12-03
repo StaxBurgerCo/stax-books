@@ -108,6 +108,8 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
     taxRates: async () => (await get('accounting', 'TaxRates'))?.TaxRates ?? [],
     trackingCategories: async () => (await get('accounting', 'TrackingCategories'))?.TrackingCategories ?? [],
     profitAndLoss: async ({ from, to }) => reportRows(await get('accounting', 'Reports/ProfitAndLoss', { fromDate: from, toDate: to, standardLayout: true })),
+    /** The same report with Xero's own summary lines beside the account rows, so a sum can be proven against them. */
+    profitAndLossWithTotals: async ({ from, to }) => { const body = await get('accounting', 'Reports/ProfitAndLoss', { fromDate: from, toDate: to, standardLayout: true }); return { rows: reportRows(body), totals: reportTotals(body) }; },
     /**
      * The profit and loss for each whole month, one request per month so every figure is Xero's own
      * for exactly that month. `months` are 'YYYY-MM'. Returns [{ month, rows, totals }].
