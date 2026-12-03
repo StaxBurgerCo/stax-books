@@ -105,7 +105,11 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
   const full = weeks.filter((w) => w.piles);
   if (full.length >= 4) {
     const even = Math.round(full.reduce((t, w) => t + w.piles.fixedCents, 0) / full.length);
-    for (const w of full) { w.piles.fixedPaidCents = w.piles.fixedCents; w.piles.fixedCents = even; w.piles.fixedWeeks = full.length; if (w.trueCents !== null) w.trueCents += w.piles.fixedPaidCents - even; }
+    // Every bill counted as fixed, with its own weekly share, so the list can be checked.
+    const by = new Map();
+    for (const w of full) for (const x of w.piles.top.fixed) by.set(x.who, (by.get(x.who) ?? 0) + x.cents);
+    const share = [...by].map(([who, cents]) => ({ who, cents: Math.round(cents / full.length) })).filter((x) => x.cents !== 0).sort((a, b) => b.cents - a.cents);
+    for (const w of full) { w.piles.fixedPaidCents = w.piles.fixedCents; w.piles.fixedCents = even; w.piles.fixedWeeks = full.length; w.piles.fixedShare = share; if (w.trueCents !== null) w.trueCents += w.piles.fixedPaidCents - even; }
   }
   return weeks;
 }
