@@ -78,9 +78,15 @@ export function tillToBank({ feeds = [], deposits = [], today, days = 28, within
     const a = nights[i], b = nights[i + 1];
     if (a.status === 'matched' || b.status === 'matched' || addDays(a.date, 1) !== b.date) continue;
     const hit = cards.find((d) => !used.has(d.id) && d.amountCents === a.cardCents + b.cardCents && d.date >= a.date && d.date <= addDays(b.date, within));
-    if (!hit) continue;
-    used.add(hit.id);
-    for (const n of [a, b]) { n.status = 'matched'; n.bankedOn = hit.date; n.together = true; }
+    if (hit) { used.add(hit.id); for (const n of [a, b]) { n.status = 'matched'; n.bankedOn = hit.date; n.together = true; } continue; }
+    // Or as two deposits that split the two nights at a different minute than the till did: the pair adds up to the same money.
+    const open = cards.filter((d) => !used.has(d.id) && d.date >= a.date && d.date <= addDays(b.date, within));
+    let pair = null;
+    for (let x = 0; x < open.length && !pair; x += 1) for (let y = x + 1; y < open.length; y += 1) if (open[x].amountCents + open[y].amountCents === a.cardCents + b.cardCents) { pair = [open[x], open[y]]; break; }
+    if (!pair) continue;
+    for (const d of pair) used.add(d.id);
+    a.status = 'matched'; a.bankedOn = pair[0].date; a.together = true;
+    b.status = 'matched'; b.bankedOn = pair[1].date; b.together = true;
   }
   const first = nights[0]?.date ?? dates[0];
   const extra = cards.filter((d) => !used.has(d.id) && d.date > first && d.date <= (nights.filter((n) => n.status !== 'waiting').pop()?.date ?? first)).map((d) => ({ date: d.date, amountCents: d.amountCents }));

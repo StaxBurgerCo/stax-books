@@ -41,3 +41,13 @@ test('till to bank: two nights next to each other paid as one deposit are both i
   assert.deepEqual(out.nights.map((n) => [n.date, n.status, n.bankedOn]), [['2026-11-16', 'matched', '2026-11-17'], ['2026-11-17', 'matched', '2026-11-19'], ['2026-11-18', 'matched', '2026-11-19'], ['2026-11-19', 'matched', '2026-11-20']]);
   assert.deepEqual([out.notFound, out.extra], [0, []]);
 });
+
+test('till to bank: two nights and two deposits that split the same money at a different minute are in the bank', () => {
+  const feeds = [feed('2026-11-17', 297500), feed('2026-11-18', 234200), feed('2026-11-19', 280000)];
+  const dep = (id, date, cents) => ({ id, date, tender: 'eftpos', amountCents: cents, reconciled: true });
+  const out = tillToBank({ feeds, deposits: [dep('a', '2026-11-18', 298300), dep('b', '2026-11-19', 233400), dep('c', '2026-11-20', 280000)], today: '2026-12-02' });
+  assert.deepEqual(out.nights.map((n) => [n.date, n.status, n.bankedOn]), [['2026-11-17', 'matched', '2026-11-18'], ['2026-11-18', 'matched', '2026-11-19'], ['2026-11-19', 'matched', '2026-11-20']]);
+  assert.deepEqual([out.notFound, out.extra], [0, []]);
+  // Two deposits that do not add up to the two nights are still not found.
+  assert.equal(tillToBank({ feeds, deposits: [dep('a', '2026-11-18', 298300), dep('b', '2026-11-19', 233000), dep('c', '2026-11-25', 1)], today: '2026-12-02' }).notFound >= 2, true);
+});
