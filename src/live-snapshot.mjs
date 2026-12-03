@@ -145,11 +145,36 @@ function merged(holds) {
  * @param {object} o.approvals         the owner's decisions on held invoices, from openApprovals().all()
  * @param {object} o.settings          { mode, paused }
  */
+const OTHER_STAX = /\bstax\b/i;
+/**
+ * Money one store pays the other for costs is a reimbursement: it stays a fixed cost at the store that pays and comes off
+ * the fixed costs of the store that was paid back, unless that store's own books already take it off.
+ */
+export function withReimbursements(deposits, names = NAMES) {
+  const out = {};
+  for (const key of Object.keys(names)) {
+    const own = deposits[key]?.fixedShare;
+    out[key] = own ?? null;
+    if (!Array.isArray(own) || !own.length) continue;
+    const nettedHere = (deposits[key]?.payees ?? []).some((p) => p.group !== 'bank' && p.netCents < 0 && OTHER_STAX.test(p.who ?? ''));
+    if (nettedHere) continue;
+    const back = [];
+    for (const other of Object.keys(names)) {
+      if (other === key) continue;
+      const cents = (deposits[other]?.fixedShare ?? []).filter((x) => OTHER_STAX.test(x.who ?? '')).reduce((t, x) => t + x.cents, 0);
+      if (cents > 0) back.push({ who: `Paid back by ${names[other]}`, cents: -cents, reimbursement: true });
+    }
+    out[key] = [...own.map((x) => (OTHER_STAX.test(x.who ?? '') ? { ...x, reimbursement: true } : x)), ...back];
+  }
+  return out;
+}
+
 export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, deposits = {}, approvals = {}, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 500 } }) {
   const holds = [], stores = {}, activity = [], prices = [], decidedList = [];
+  const shares = withReimbursements(deposits);
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
-    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: deposits[key]?.costs ?? null, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: deposits[key]?.payees ?? null, regular: deposits[key]?.regular, cosHeavy: deposits[key]?.cosHeavy ?? null, fixedShare: deposits[key]?.fixedShare ?? null ?? null }),
+    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: deposits[key]?.costs ?? null, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: deposits[key]?.payees ?? null, regular: deposits[key]?.regular, cosHeavy: deposits[key]?.cosHeavy ?? null, fixedShare: shares[key] }),
       xeroMonth: deposits[key]?.profit?.month?.proven ? (({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }) => ({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }))(deposits[key].profit.month) : null,
       unreconciled: deposits[key]?.unreconciled ?? null, xeroReadAt: deposits[key]?.at ?? null, takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
       // Card takings against the sales deposits Xero holds: only when both have been read.

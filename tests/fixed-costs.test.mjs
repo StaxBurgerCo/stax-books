@@ -34,3 +34,22 @@ test('fixed costs: each fixed cost has one weekly share over the year, the same 
   // $24,000 of rent over the 26 and a bit weeks since it was first paid.
   assert.equal(share[0].cents, Math.round(2400000 / ((Date.parse('2026-12-02') - Date.parse('2026-06-01')) / (7 * 86400000))));
 });
+
+test('money one store pays the other for costs is a reimbursement: a cost where it is paid, taken off where it is paid back', async () => {
+  const { withReimbursements } = await import('../src/live-snapshot.mjs');
+  const names = { prospect: 'Prospect', grove: 'Golden Grove' };
+  const deposits = {
+    prospect: { fixedShare: [{ who: 'Sample Landlord', cents: 100000 }], payees: [] },
+    grove: { fixedShare: [{ who: 'STAX (MADE UP) PTY LTD', cents: 60000 }, { who: 'Sample Power', cents: 20000 }], payees: [] },
+  };
+  const out = withReimbursements(deposits, names);
+  assert.deepEqual(out.prospect.at(-1), { who: 'Paid back by Golden Grove', cents: -60000, reimbursement: true });
+  assert.equal(out.prospect.reduce((t, x) => t + x.cents, 0), 40000);
+  assert.equal(out.grove.reduce((t, x) => t + x.cents, 0), 80000);
+  assert.equal(out.grove[0].reimbursement, true);
+  // The store paid back already takes it off in its own books: not taken off twice.
+  deposits.prospect.payees = [{ date: '2026-11-02', group: 'other', who: 'Stax (Made Up) GG Pty Ltd', netCents: -60000 }];
+  assert.equal(withReimbursements(deposits, names).prospect.length, 1);
+  // A store not read yet gets nothing invented.
+  assert.equal(withReimbursements({ grove: deposits.grove }, names).prospect, null);
+});
