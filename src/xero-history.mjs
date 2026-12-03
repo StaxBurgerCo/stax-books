@@ -80,9 +80,10 @@ const suppliersFor = (result, history) => {
   // The ABN decides when both sides hold one. A name is used only where no two ABNs can disagree.
   if (!found.length) found = history.suppliers.filter((s) => names.includes(s.nameKey) && (!s.abn || abn.length !== 11));
   // The same business under a shorter or longer name ("Fresco" and "Fresco Fine Foods"): only when exactly one contact fits.
-  if (!found.length && abn.length !== 11) {
+  // An ABN printed on the invoice rules out only a contact that holds a different ABN; most Xero contacts hold none.
+  if (!found.length) {
     const starts = (a, b) => a.length >= 5 && (b === a || b.startsWith(`${a} `));
-    const near = history.suppliers.filter((s) => s.nameKey && names.some((n) => starts(n, s.nameKey) || starts(s.nameKey, n)));
+    const near = history.suppliers.filter((s) => s.nameKey && (!s.abn || abn.length !== 11) && names.some((n) => starts(n, s.nameKey) || starts(s.nameKey, n)));
     if (near.length === 1) found = near;
     // More than one contact fits the name ("Fresco" against "Fresco Produce SA" and another): the one holding this invoice number is the supplier.
     else if (near.length > 1 && result.invoice?.number) { const holds = near.filter((s) => billIn(history, s.id, result.invoice.number)); if (holds.length === 1) found = holds; }
