@@ -25,9 +25,10 @@ const dollars = (cents) => `$${(cents / 100).toLocaleString('en-AU', { minimumFr
  */
 export function supplierHistory({ bills = [], contacts = [], moneyInAndOut = [], today }) {
   const from = new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
+  const recentFrom = new Date(Date.parse(`${today}T00:00:00Z`) - 60 * 86400000).toISOString().slice(0, 10);
   const abnOf = new Map(contacts.map((c) => [c.ContactID, digits(c.TaxNumber)]));
   const by = new Map(), numbers = {};
-  const entry = (id, name) => ({ id, abn: (abnOf.get(id) ?? '').length === 11 ? abnOf.get(id) : null, name: String(name ?? ''), nameKey: nameKey(name), bills: 0, paid: 0, maxCents: 0, lastDate: null });
+  const entry = (id, name) => ({ id, abn: (abnOf.get(id) ?? '').length === 11 ? abnOf.get(id) : null, name: String(name ?? ''), nameKey: nameKey(name), bills: 0, paid: 0, maxCents: 0, lastDate: null, unpaid: 0, unpaidCents: 0, recent: [] });
   for (const b of bills) {
     if (b?.Type !== 'ACCPAY' || ['VOIDED', 'DELETED'].includes(b.Status) || !b.Contact?.ContactID) continue;
     const id = b.Contact.ContactID, total = figureCents(b.Total), date = xeroDay(b.DateString ?? b.Date);
@@ -36,6 +37,8 @@ export function supplierHistory({ bills = [], contacts = [], moneyInAndOut = [],
     // Every contact with a bill is findable, for the "already in Xero" answer; only approved bills count as history.
     const s = by.get(id) ?? entry(id, b.Contact.Name);
     by.set(id, s);
+    if (b.Status === 'AUTHORISED' && figureCents(b.AmountDue ?? b.Total) > 0) { s.unpaid += 1; s.unpaidCents += figureCents(b.AmountDue ?? b.Total); }
+    if (date && date >= recentFrom) s.recent.push({ date, number: String(b.InvoiceNumber ?? ''), status: b.Status, totalCents: total });
     if (!['AUTHORISED', 'PAID'].includes(b.Status) || !date || date < from || !(total > 0)) continue;
     s.bills += 1;
     s.maxCents = Math.max(s.maxCents, total);
@@ -58,7 +61,8 @@ export function supplierHistory({ bills = [], contacts = [], moneyInAndOut = [],
 // The only reasons history can settle. Anything else an invoice was held for stays with the owner.
 // The per-bill cap is here too: a bill no bigger than ones already approved in Xero for this supplier is ordinary.
 // The cap on paying is separate (src/payments-from-xero.mjs) and still stands.
-const SETTLED_BY_HISTORY = new Set(['unknown-supplier', 'new-sender', 'no-order', 'over-cap']);
+// Not being on the payee list is here as well: it stops a payment (src/payments-from-xero.mjs), not a bill from a regular supplier.
+const SETTLED_BY_HISTORY = new Set(['unknown-supplier', 'new-sender', 'no-order', 'over-cap', 'supplier-not-confirmed']);
 const REGULAR_BILLS = 6;
 
 /**
@@ -73,7 +77,42 @@ const suppliersFor = (result, history) => {
   let found = abn.length === 11 ? history.suppliers.filter((s) => s.abn === abn) : [];
   // The ABN decides when both sides hold one. A name is used only where no two ABNs can disagree.
   if (!found.length) found = history.suppliers.filter((s) => names.includes(s.nameKey) && (!s.abn || abn.length !== 11));
+  // The same business under a shorter or longer name ("Fresco" and "Fresco Fine Foods"): only when exactly one contact fits.
+  if (!found.length && abn.length !== 11) {
+    const starts = (a, b) => a.length >= 5 && (b === a || b.startsWith(`${a} `));
+    const near = history.suppliers.filter((s) => s.nameKey && names.some((n) => starts(n, s.nameKey) || starts(s.nameKey, n)));
+    if (near.length === 1) found = near;
+  }
   return found;
+};
+
+// A bill in Xero by the number printed on a document. Suppliers print "INV-1 / 88678" where Xero holds "INV-1": each part is tried.
+const billIn = (history, id, printed) => {
+  const whole = history.bills[`${id}|${numberKey(printed)}`];
+  if (whole) return whole;
+  for (const part of String(printed ?? '').split(/[\s/,;|]+/).map(numberKey).filter((p) => p.length >= 4)) if (history.bills[`${id}|${part}`]) return history.bills[`${id}|${part}`];
+  return null;
+};
+
+/** A statement checked line by line against the bills Xero holds for that supplier: what is paid, what is owing, what is not there. */
+const statementAgainstXero = (result, s, history) => {
+  const rows = (result.statement?.entries ?? [...(result.reconcile?.missing ?? []), ...(result.reconcile?.differs ?? []).map((d) => ({ ...d, amountCents: d.statementCents }))])
+    .filter((e) => (e.kind ?? 'invoice') === 'invoice' && e.reference && Number.isInteger(e.amountCents));
+  if (!rows.length) return null;
+  let paid = 0, owing = 0, owingCents = 0, waiting = 0;
+  const missing = [], differs = [];
+  for (const e of rows) {
+    const b = billIn(history, s.id, e.reference);
+    if (!b) missing.push(e);
+    else if (Number.isInteger(b.totalCents) && b.totalCents !== e.amountCents) differs.push({ ...e, xeroCents: b.totalCents });
+    else if (b.status === 'PAID') paid += 1;
+    else if (b.status === 'AUTHORISED') { owing += 1; owingCents += e.amountCents; }
+    else waiting += 1;
+  }
+  const list = (items) => items.slice(0, 4).map((e) => e.reference).join(', ') + (items.length > 4 ? ` and ${items.length - 4} more` : '');
+  if (missing.length || differs.length) return { state: 'statement-differs', why: [missing.length ? `${missing.length} invoice${missing.length === 1 ? '' : 's'} on their statement ${missing.length === 1 ? 'is' : 'are'} not in Xero (${list(missing)}, ${dollars(missing.reduce((t, e) => t + e.amountCents, 0))}).` : '',
+    differs.length ? `${differs.length} ${differs.length === 1 ? 'has' : 'have'} a different amount in Xero (${differs.slice(0, 3).map((e) => `${e.reference}: statement ${dollars(e.amountCents)}, Xero ${dollars(e.xeroCents)}`).join('; ')}).` : ''].filter(Boolean).join(' ') };
+  return { state: 'statement-agrees', why: `Statement agrees with Xero: ${rows.length} invoice${rows.length === 1 ? '' : 's'}, ${paid} paid, ${owing} owing ${dollars(owingCents)}${waiting ? `, ${waiting} awaiting approval` : ''}.` };
 };
 
 /**
@@ -90,12 +129,24 @@ export function historyNote(result, history) {
 }
 
 export function settleFromHistory(result, history) {
-  if (!history || result?.kind !== 'invoice' || !result.invoice?.number) return null;
+  if (!history || !result) return null;
+  if (result.kind === 'statement') { const found = suppliersFor(result, history); return found.length === 1 ? statementAgainstXero(result, found[0], history) : null; }
+  if (result.kind === 'unreadable') {
+    // Books could not read the document. Dext enters the bills, so what matters is whether Xero has it.
+    const found = suppliersFor(result, history), day = String(result.at ?? '').slice(0, 10);
+    if (found.length !== 1 || !day) return null;
+    const s = found[0];
+    if (result.documentType === 'statement') return { state: 'in-xero', why: `Could not read their statement. Xero shows ${s.unpaid} unpaid bill${s.unpaid === 1 ? '' : 's'} from them, ${dollars(s.unpaidCents)}.` };
+    const lo = new Date(Date.parse(`${day}T00:00:00Z`) - 21 * 86400000).toISOString().slice(0, 10), hi = new Date(Date.parse(`${day}T00:00:00Z`) + 7 * 86400000).toISOString().slice(0, 10);
+    const near = s.recent.filter((b) => b.date >= lo && b.date <= hi).sort((a, b) => b.date.localeCompare(a.date));
+    return near.length ? { state: 'in-xero', why: `Could not read this document, but Xero has their bill ${near[0].number || 'with no number'} dated ${near[0].date} for ${dollars(near[0].totalCents)}${near.length > 1 ? ` and ${near.length - 1} more from the same weeks` : ''}.` } : null;
+  }
+  if (result.kind !== 'invoice' || !result.invoice?.number) return null;
   const found = suppliersFor(result, history);
   if (!found.length) return null;
   const total = result.invoice.totalCents, number = numberKey(result.invoice.number);
   for (const s of found) {
-    const inXero = history.bills[`${s.id}|${number}`];
+    const inXero = billIn(history, s.id, result.invoice.number);
     if (!inXero) continue;
     const step = { DRAFT: 'as a draft', SUBMITTED: 'awaiting approval', AUTHORISED: 'approved', PAID: 'paid' }[inXero.status] ?? 'entered';
     if (Number.isInteger(total) && Number.isInteger(inXero.totalCents) && inXero.totalCents !== total) return { state: 'in-xero-differs', why: `Xero has this bill ${step} for ${dollars(inXero.totalCents)}, but the invoice says ${dollars(total)}.` };

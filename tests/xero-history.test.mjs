@@ -64,3 +64,27 @@ test('live snapshot: a held invoice Xero already answers is not put to the owner
   // Without the history nothing is settled: all five stay with the owner.
   assert.equal(buildLiveSnapshot({ today: '2026-12-03', invoiceResults }).holds.length, 5);
 });
+
+test('self-settling: a looser name, a number with extra parts, a document Books could not read, and a statement checked against Xero', () => {
+  const day = (i) => `2026-11-${String(i).padStart(2, '0')}`;
+  const b = (id, name, number, date, total, status = 'PAID', due = 0) => ({ Type: 'ACCPAY', Status: status, InvoiceNumber: number, DateString: `${date}T00:00:00`, Total: total, AmountDue: due, Contact: { ContactID: id, Name: name } });
+  const xeroBills = [...Array.from({ length: 6 }, (_, i) => b('c-a', 'Sample Fresh Fine Foods Pty Ltd', `SF-${i}`, day(i + 1), 200 + i)), b('c-a', 'Sample Fresh Fine Foods Pty Ltd', 'INVC7-100', day(20), 855, 'AUTHORISED', 855),
+    b('c-b', 'Made Up Plumbing', 'P-77', day(24), 430, 'DRAFT', 430), b('c-s', 'Sample Poultry', 'S-1', day(3), 100), b('c-s', 'Sample Poultry', 'S-2', day(10), 250, 'AUTHORISED', 250)];
+  const h = supplierHistory({ bills: xeroBills, contacts: [], today: '2026-12-03' });
+  const inv = (name, number, cents, reasons) => ({ kind: 'invoice', store: 'prospect', issuer: { name }, invoice: { number, totalCents: cents }, decision: { action: 'ask-owner', reasons } });
+  // "Sample Fresh" on the invoice is "Sample Fresh Fine Foods Pty Ltd" in Xero; not on the payee list does not stop a regular bill.
+  assert.equal(settleFromHistory(inv('Sample Fresh', 'SF-NEW', 20400, ['no-order', 'supplier-not-confirmed']), h).state, 'regular');
+  assert.deepEqual(settleFromHistory(inv('Sample Fresh', 'INVC7-100 / 88678', 85500, ['new-sender']), h), { state: 'in-xero', why: 'Already in Xero, approved.' });
+  // Unreadable: settled only when Xero has a bill from them around the day it arrived.
+  const bad = (name, at, more = {}) => ({ kind: 'unreadable', store: 'prospect', at, issuer: { name }, decision: { action: 'ask-owner', reasons: ['unreadable'] }, ...more });
+  assert.deepEqual(settleFromHistory(bad('Made Up Plumbing', '2026-11-26T02:00:00Z'), h), { state: 'in-xero', why: 'Could not read this document, but Xero has their bill P-77 dated 2026-11-24 for $430.00.' });
+  assert.equal(settleFromHistory(bad('Made Up Plumbing', '2026-10-01T02:00:00Z'), h), null);
+  assert.equal(settleFromHistory(bad('Sample Poultry', '2026-11-30T02:00:00Z', { documentType: 'statement' }), h).why, 'Could not read their statement. Xero shows 1 unpaid bill from them, $250.00.');
+  // A statement: every invoice on it is looked up in Xero.
+  const st = (entries) => ({ kind: 'statement', store: 'prospect', supplier: { name: 'Sample Poultry' }, statement: { entries } });
+  const row = (reference, amountCents, kind = 'invoice') => ({ kind, reference, amountCents, date: day(5) });
+  assert.deepEqual(settleFromHistory(st([row('S-1', 10000), row('S-2', 25000), row('PMT', 10000, 'payment')]), h), { state: 'statement-agrees', why: 'Statement agrees with Xero: 2 invoices, 1 paid, 1 owing $250.00.' });
+  assert.deepEqual(settleFromHistory(st([row('S-1', 10000), row('S-9', 4000), row('S-2', 26000)]), h),
+    { state: 'statement-differs', why: '1 invoice on their statement is not in Xero (S-9, $40.00). 1 has a different amount in Xero (S-2: statement $260.00, Xero $250.00).' });
+  assert.equal(settleFromHistory(st([row('PMT', 10000, 'payment')]), h), null);
+});

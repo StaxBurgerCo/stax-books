@@ -132,7 +132,7 @@ export function checkStatement({ statement, message, file, books }) {
     : !reconcile.comparedFrom ? `${supplier.name} statement: Books holds no invoices from them yet, so there is nothing to compare.`
     : reconcile.agrees ? `${supplier.name} statement agrees with Books: ${reconcile.matched} invoice${reconcile.matched === 1 ? '' : 's'} matched.`
     : `${supplier.name} statement does not agree with Books: ${[reconcile.missing.length && `${reconcile.missing.length} not received`, reconcile.differs.length && `${reconcile.differs.length} with a different amount`, reconcile.paidButListed.length && `${reconcile.paidButListed.length} paid but still listed`].filter(Boolean).join(', ')}.`;
-  return { ...base, kind: 'statement', supplier: supplierOut, store: message.store ?? null, statement: { date: statement.date, owingCents: statement.owingCents, rows: statement.entries.length },
+  return { ...base, kind: 'statement', supplier: supplierOut, store: message.store ?? null, statement: { date: statement.date, owingCents: statement.owingCents, rows: statement.entries.length, entries: statement.entries.slice(0, 200) },
     reconcile, check: { issues, notes: [], heldCents: 0 }, flags, bill: null, forOwner, freezeSupplier: false, summary, ...(bankSameAsConfirmed ? { bankSameAsConfirmed: true } : {}) };
 }
 

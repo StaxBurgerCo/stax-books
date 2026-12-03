@@ -162,7 +162,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     // Books answers its own question where the store's Xero file already does: the bill is in Xero, or it is an ordinary
     // bill from a supplier with a year of history. Never for anything about bank details.
     const settled = forOwner && !aboutBank ? settleFromHistory(r, deposits[store]?.history ?? null) : null;
-    const answered = settled && (settled.state === 'in-xero' || settled.state === 'regular');
+    const answered = settled && ['in-xero', 'regular', 'statement-agrees'].includes(settled.state);
     if (answered) forOwner = false;
     const ready = decided === 'approved' ? true : decided === 'set-aside' ? false : answered ? true : d ? d.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') : r.bill?.status === 'ready';
     if ((r.kind === 'invoice' || r.kind === 'credit-note') && decided !== 'set-aside') stores[store].invoices[ready ? 'queued' : 'held'] += 1;
