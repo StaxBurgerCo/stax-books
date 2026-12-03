@@ -736,7 +736,7 @@ const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta char
   form.card { padding: 0 16px 16px; display: grid; gap: 6px; }
   .row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 0; border-top: 1px solid var(--hair); flex-wrap: wrap; } .label + .row, .row:first-child { border-top: 0; }
   .main { flex: 1; min-width: 0; } .main b { display: block; font-weight: 600; } .main > span { color: hsl(var(--muted-foreground)); font-size: 12px; overflow-wrap: anywhere; }
-  .pill { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid currentColor; white-space: nowrap; color: hsl(var(--muted-foreground)); } .pill.good { color: hsl(var(--good)); } .pill.bad { color: hsl(var(--critical)); }
+  .pill { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 0 7px; line-height: 18px; border: 1px solid hsl(var(--b, var(--muted-foreground)) / .45); background: hsl(var(--b, var(--muted-foreground)) / .16); white-space: nowrap; color: hsl(var(--b, var(--muted-foreground))); } .pill.good { --b: var(--good); } .pill.bad { --b: var(--critical); } .pill.warn { --b: var(--warn); }
   .btn { font: inherit; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid hsl(var(--border)); background: none; color: inherit; text-decoration: none; cursor: pointer; white-space: nowrap; }
   .btn.primary { background: hsl(var(--brand)); color: #121212; border-color: transparent; margin-top: 10px; }
   a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid hsl(var(--brand)); outline-offset: 2px; }
