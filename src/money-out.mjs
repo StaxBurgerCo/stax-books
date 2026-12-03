@@ -5,6 +5,7 @@
 import { xeroDay, figureCents } from './xero.mjs';
 
 const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+const nice = (date) => (/^\d{4}-\d{2}-\d{2}$/.test(date ?? '') ? new Date(`${date}T00:00:00Z`).toLocaleDateString('en-AU', { timeZone: 'UTC', day: 'numeric', month: 'short' }) : date);
 const monday = (date) => addDays(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
 
 /**
@@ -48,14 +49,14 @@ export function moneyOut({ today, bills = null, payroll = null, bas = null, week
     else for (const r of payroll.super.runs ?? []) {
       if (!['waiting', 'due', 'urgent', 'late', 'unseen'].includes(r.status) || !(r.superCents > 0)) continue;
       const late = r.dueOn < today;
-      items.push({ date: late ? today : r.sendBy && r.sendBy >= today ? r.sendBy : today, kind: 'super', what: `Super for the pay day of ${r.payDay}`, detail: late ? `Was due in the funds by ${r.dueOn} and Books has not seen it paid.` : `Due in the funds by ${r.dueOn}; send it by ${r.sendBy}.`, cents: r.superCents, overdue: late, firm: true });
+      items.push({ date: late ? today : r.sendBy && r.sendBy >= today ? r.sendBy : today, kind: 'super', what: `Super for the pay day of ${nice(r.payDay)}`, detail: late ? `Was due in the funds by ${nice(r.dueOn)} and Books has not seen it paid.` : `Due in the funds by ${nice(r.dueOn)}; send it by ${nice(r.sendBy)}.`, cents: r.superCents, overdue: late, firm: true });
     }
   }
 
   if (!bas?.length) missing.push('the activity statement');
   else for (const p of bas) {
     if (p.due < today || !(p.figures?.net > 0)) continue;
-    items.push({ date: p.due, kind: 'bas', what: `Activity statement for ${p.from} to ${p.to}`, detail: `${p.open ? 'So far this period: it will grow until the period ends. ' : ''}GST less credits, plus tax withheld from wages${p.complete ? '' : '. Not complete: see the BAS page'}.`, cents: p.figures.net * 100, overdue: false, firm: !p.open && p.complete });
+    items.push({ date: p.due, kind: 'bas', what: `Activity statement for ${nice(p.from)} to ${nice(p.to)}`, detail: `${p.open ? 'So far this period: it will grow until the period ends. ' : ''}GST less credits, plus tax withheld from wages${p.complete ? '' : '. Not complete: see the BAS page'}.`, cents: p.figures.net * 100, overdue: false, firm: !p.open && p.complete });
   }
 
   items.sort((a, b) => a.date.localeCompare(b.date) || b.cents - a.cents);

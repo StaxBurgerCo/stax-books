@@ -103,7 +103,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   const reader = (link, job = 'pages') => withLedger(createXero({ ...link, settings, audit, job, readOnly: true, fetcher }), { dir: hosted ? env.BOOKS_DATA_DIR ?? './private' : null, tenantId: link.tenantId, store: link.store, now });
   // Each read is also kept on the data disk (hosted only), so a restart opens the pages with the last read instead of an empty one.
   // forDisk says what may be kept: never a contact's or an account's bank details.
-  const behind = (keepMs, load, { name = null, forDisk = (read) => read } = {}) => {
+  const behind = (keepMs, load, { name = null, forDisk = (read) => read, whole = () => true } = {}) => {
     const kept = new Map();
     const file = name && hosted ? `${env.BOOKS_DATA_DIR ?? './private'}/page-read-${name}.json` : null;
     if (file) try { for (const [store, read] of Object.entries(JSON.parse(readFileSync(file, 'utf8')))) if (read?.at) kept.set(store, { read: { ...read, fromDisk: true } }); } catch { /* nothing kept yet */ }
@@ -120,8 +120,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       start(store, link, today, fresh = false) {
         const e = kept.get(store) ?? {};
         if (e.pending) return e.pending;
-        if (low(link)) { if (!e.read && !e.error) kept.set(store, { ...e, error: 'Xero\'s calls for today are nearly used up, so this page waits until they are back.', errorAt: now() }); return null; }
-        const old = !e.read || now() - e.read.at > keepMs;
+        if (low(link)) { if ((!e.read || !whole(e.read)) && !e.error) kept.set(store, { ...e, error: 'Xero\'s calls for today are nearly used up, so this page waits until they are back.', errorAt: now() }); return null; }
+        const old = !e.read || now() - e.read.at > keepMs || !whole(e.read); // a copy from the disk can lack a part the page needs
         if (!fresh && (!old || (e.error && now() - e.errorAt < 120000))) return null;
         const turn = (lines.get(store) ?? Promise.resolve()).then(() => load(store, link, today));
         e.pending = turn.then((read) => { kept.set(store, { read }); keep(); }, (error) => { kept.set(store, { read: e.read, error: String(error?.message ?? error), errorAt: now() }); });
@@ -155,7 +155,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       } catch (error) { read.flowError = String(error?.message ?? error); }
     }
     return read;
-  }, { name: 'payments', forDisk: ({ contacts, ...read }) => read });
+  }, { name: 'payments', forDisk: ({ contacts, ...read }) => read, whole: (read) => Boolean(read.contacts) });
   const basReads = behind(2 * 3600000, async (store, link, today) => {
     let read;
     {
@@ -431,7 +431,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
           const p = paymentReads.get(store), b = basReads.get(store);
           if (p.pending || b.pending) reading = true;
           if ((!p.read && p.pending) || (!b.read && b.pending)) { out.push({ store, error: READING }); continue; }
-          const faults = [p.read ? null : p.error, b.read ? null : b.error].filter(Boolean);
+          const faults = [...new Set([p.read ? null : p.error, b.read ? null : b.error].filter(Boolean))];
           out.push({ store, faults, ...moneyOut({ today, bills: p.read?.bills ?? null, payroll: pay.stores[store] ?? null, bas: b.read?.periods.length ? b.read.periods : null }) });
         }
         return page(res, 200, 'Due', duePage(out, today), reading ? again('due') : undefined);
@@ -529,7 +529,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
 const nav = (here) => `<nav class="menu" aria-label="Books pages"><b class="brand">Stax Books</b><a href="./" ${here === 'home' ? 'aria-current="page"' : ''}>Overview</a><a href="cash" ${here === 'cash' ? 'aria-current="page"' : ''}>Cash</a><a href="due" ${here === 'due' ? 'aria-current="page"' : ''}>Money out</a><a href="payments" ${here === 'payments' ? 'aria-current="page"' : ''}>Payments</a><a href="bank" ${here === 'bank' ? 'aria-current="page"' : ''}>Bank lines</a><a href="bas" ${here === 'bas' ? 'aria-current="page"' : ''}>BAS</a><a href="costs" ${here === 'costs' ? 'aria-current="page"' : ''}>Costs</a><a href="targets" ${here === 'targets' ? 'aria-current="page"' : ''}>Targets</a><a href="invoices" ${here === 'invoices' ? 'aria-current="page"' : ''}>Invoices</a><a href="prices" ${here === 'prices' ? 'aria-current="page"' : ''}>Prices</a><a href="payees" ${here === 'payees' ? 'aria-current="page"' : ''}>Payees</a><a href="connections" ${here === 'connections' ? 'aria-current="page"' : ''}>Set-up</a><span class="spacer"></span><form method="post" action="logout"><button type="submit">Sign out</button></form></nav>`;
 const KIND_WORD = { invoice: 'Invoice', 'credit-note': 'Credit note', unreadable: 'Could not be read', 'not-an-invoice': 'Not an invoice', 'bank-notice': 'Bank details notice', ignored: 'No invoice attached', statement: 'Statement' };
 const ACTION_WORD = { 'enter-bill': 'Enter the bill', 'enter-service-bill': 'Enter as a service bill', 'query-supplier': 'Ask the supplier', 'apply-credit': 'Apply the credit', 'reconcile-statement': 'Check the statement', 'ask-owner': 'Needs you', file: 'File, nothing to do' };
-const dollars = (cents) => (Number.isInteger(cents) ? `$${(cents / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '');
+const dollars = (cents) => (Number.isInteger(cents) ? `${cents < 0 ? '−' : ''}$${(Math.abs(cents) / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '');
 const codeOf = (x) => (typeof x === 'string' ? x : x?.code ?? '');
 const lineOf = (x) => (typeof x === 'string' ? x : [x?.code, x?.message].filter(Boolean).join(': '));
 /** What the invoice run has read from the store mailboxes. Shows reasons, never bank details. */
