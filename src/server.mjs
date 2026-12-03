@@ -561,7 +561,7 @@ const cashPage = (stores) => `${nav('cash')}<h1>Cash check</h1>
   <details class="about"><summary>About this page</summary><p class="sub">Facts from the nightly till closes in Lightspeed and the bankings recorded in Xero. A minus is cash short of what the till expected, a plus is over. The float entered at close is taken off the count first. This page shows dates and amounts only.</p></details>
   <div class="pair">${stores.map(({ store, nights, summary: m, banking: b, tenders, readAt, float: f }) => `<div class="card"><div class="label">${esc(STORE_NAME[store])}${m.from ? ` · ${esc(dayWord(m.from))} to ${esc(dayWord(m.to))}` : ''}</div>
     ${!m.nights ? '<div class="row"><div class="main"><span>No closed nights have been read for this store yet.</span></div></div>' : `
-    <div class="row" style="flex-wrap:nowrap"><div class="main"><b>Nights compared with the till</b><span style="white-space:normal">${[`${m.compared} compared`, `${m.shortNights} short ${signed(m.shortCents)}`, `${m.overNights} over ${signed(m.overCents)}`, m.notCompared ? `${m.notCompared} not comparable` : '', m.notClosed ? `${m.notClosed} not closed` : ''].filter(Boolean).join(' · ')}</span></div><b style="white-space:nowrap">${signed(m.netCents)}</b></div>
+    <div class="row" style="flex-wrap:nowrap"><div class="main"><b>Nights compared with the till</b><span style="white-space:normal">${[`${m.compared} compared`, `${m.shortNights} short ${signed(m.shortCents)}`, `${m.overNights} over ${signed(m.overCents)}`, m.notCompared ? `${m.notCompared} not counted` : '', m.notClosed ? `${m.notClosed} not closed` : ''].filter(Boolean).join(' · ')}</span></div><b style="white-space:nowrap">${signed(m.netCents)}</b></div>
     ${!f ? '' : `<div class="row" style="flex-wrap:nowrap"><div class="main"><b>Float left in the count</b><span style="white-space:normal">${[`${f.nights} night${f.nights === 1 ? '' : 's'} with no float entered`, `${f.withinNights} within $20`, `range ${signed(f.lowCents)} to ${signed(f.highCents)}`, f.steady ? '' : 'too uneven to compare'].filter(Boolean).join(' · ')}</span></div><b style="white-space:nowrap">${dollars(f.usualCents)}</b></div>
     ${f.steady ? `<div class="row" style="flex-wrap:nowrap"><div class="main"><b>Nights off that float by over $20</b><span style="white-space:normal">${f.offNights.length} night${f.offNights.length === 1 ? '' : 's'} · under ${signed(f.offShortCents)} · over ${signed(f.offOverCents)}</span></div><b style="white-space:nowrap">${signed(f.offShortCents + f.offOverCents)}</b></div>` : ''}
     ${f.offNights.length ? `<details><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center">Those nights</summary>${f.offNights.map((x) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(dayWord(x.date))}</b><span>Count over till ${signed(x.gapCents)}</span></div><b style="white-space:nowrap;font-weight:500">${signed(x.offCents)}</b></div>`).join('')}</details>` : ''}`}
@@ -645,7 +645,7 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
     else if (d?.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') && r.kind === 'invoice') state.splice(0, 2, 'Ready', 'good');
     return { state, settled, answered };
   };
-  const row = (r) => {
+  const row = (r, copies = 1) => {
     const { state, settled, answered } = judge(r);
     const reasons = [...(r.bill?.heldFor ?? []).map(lineOf), ...(r.check?.issues ?? []).map(lineOf), ...(r.flags ?? []).map(lineOf), r.summary]
       .filter(Boolean).map(String).filter((v, i, all) => all.indexOf(v) === i).slice(0, 8);
@@ -654,7 +654,7 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
     const next = answered ? settled.why : d ? `${d.urgent ? 'Urgent. ' : ''}${ACTION_WORD[d.action] ?? d.action}${d.action === 'file' || d.action === 'ask-owner' ? '' : d.ready ? ' (ready)' : ' (not ready yet)'}${d.waitingOn ? `, waiting on: ${String(d.waitingOn).replace(/\.$/, '')}` : ''}. ${d.why ?? ''}`.trim() : null;
     const owing = r.kind === 'statement' && Number.isInteger(r.statement?.owingCents) ? r.statement.owingCents : d?.amountCents;
     const weighed = (r.invoice?.lines ?? []).filter((l) => l.byWeight === true).length;
-    const facts = [STORE_NAME[r.store] ?? null, niceDay(String(r.invoice?.date ?? r.at ?? '').slice(0, 10)), r.order?.id ? 'matched to its order' : r.kind === 'invoice' ? 'no order' : null, weighed ? `${weighed} line${weighed === 1 ? '' : 's'} by weight` : null];
+    const facts = [STORE_NAME[r.store] ?? null, niceDay(String(r.invoice?.date ?? r.at ?? '').slice(0, 10)), r.order?.id ? 'matched to its order' : r.kind === 'invoice' ? 'no order' : null, weighed ? `${weighed} line${weighed === 1 ? '' : 's'} by weight` : null, copies > 1 ? `emailed ${copies} times` : null];
     const mail = [r.message?.from ?? r.message?.sender ?? null, r.message?.subject ? `"${String(r.message.subject).slice(0, 80)}"` : null, r.file?.name ?? (typeof r.file === 'string' ? r.file : null)];
     const HOW = { abn: 'its ABN', 'sender-domain': "the sender's email address", sender: "the sender's email address", name: 'its name' };
     const more = [mail.filter(Boolean).join(' · '), r.supplier?.matchedBy ? `Recognised by ${HOW[r.supplier.matchedBy] ?? r.supplier.matchedBy}` : null, r.order?.id ? `Workforce order ${r.order.id}` : null, ...reasons.filter((x) => x !== d?.why)].filter(Boolean);
@@ -677,6 +677,9 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
     if (action === 'reconcile-statement') return 'statement';
     return 'you';
   };
+  // The same paper emailed more than once (a statement sent again, a copy to both mailboxes) is one line, with how many times it came.
+  const sameAs = (r) => [r.store, r.kind, r.supplier?.name ?? r.decision?.supplier?.name ?? r.issuer?.name ?? '', r.invoice?.number ?? '', String(r.invoice?.date ?? (r.kind === 'statement' ? r.statement?.date ?? '' : r.at ?? '')).slice(0, 10), r.invoice?.totalCents ?? r.statement?.owingCents ?? r.decision?.amountCents ?? '', r.decision?.action ?? ''].join('|');
+  const oneEach = (rows) => { const seen = new Map(); for (const r of rows) { const k = (r.invoice?.number || r.kind === 'statement') ? sameAs(r) : Symbol('own'); if (seen.has(k)) seen.get(k)[1] += 1; else seen.set(k, [r, 1]); } return [...seen.values()]; };
   const judged = results.map((r) => ({ r, ...judge(r) }));
   const actions = tally(judged.map(({ r, answered }) => (answered ? null : r.decision ? ACTION_WORD[r.decision.action] ?? r.decision.action : null)));
   const kinds = tally(judged.map(({ state }) => String(state[0]).toLowerCase()));
@@ -686,7 +689,7 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
     ${results.length ? `<div class="card"><div class="label">Totals</div><div class="row"><div class="main"><b style="font-weight:500">${results.length} read: ${esc(kinds)}</b><span style="white-space:normal">${held ? `Held for: ${esc(held)}` : 'Nothing held'}${actions ? ` · Next steps: ${esc(actions)}` : ''}</span></div></div></div>` : ''}
     ${entered.length ? `<div class="card"><div class="label">Bills into Xero · ${entered.length}</div>${entered.slice(0, 60).map((b) => `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b>${esc(b.supplierName ?? 'Supplier')} · ${esc(b.number)} <span class="pill ${BILL_STATE[b.state]?.[1] ?? ''}" style="margin-left:6px;vertical-align:1px">${esc(BILL_STATE[b.state]?.[0] ?? b.state)}</span></b><span style="display:block;white-space:normal">${esc(STORE_NAME[b.store] ?? '')} · ${esc(b.why ?? '')}</span></div><b style="white-space:nowrap">${dollars(b.totalCents)}</b></div>`).join('')}</div>` : ''}
     ${results.length ? '' : '<div class="card"><div class="label">Nothing read yet</div><div class="row"><div class="main"><span>The first read happens within 15 minutes of a mailbox being connected.</span></div></div></div>'}
-    ${GROUPS.map(([key, title, note, folded]) => { const rows = ordered.filter((r) => groupOf(r) === key); if (!rows.length) return ''; const body = `${note ? `<div class="row"><div class="main"><span style="white-space:normal">${esc(note)}</span></div></div>` : ''}${rows.map(row).join('')}`;
+    ${GROUPS.map(([key, title, note, folded]) => { const rows = oneEach(ordered.filter((r) => groupOf(r) === key)); if (!rows.length) return ''; const body = `${note ? `<div class="row"><div class="main"><span style="white-space:normal">${esc(note)}</span></div></div>` : ''}${rows.map(([r, n]) => row(r, n)).join('')}`;
       return folded ? `<details class="card"><summary class="label" style="cursor:pointer;min-height:44px;display:flex;align-items:center">${esc(title)} · ${rows.length}</summary>${body}</details>` : `<div class="card"><div class="label">${esc(title)} · ${rows.length}</div>${body}</div>`; }).join('')}`;
 };
 
