@@ -58,8 +58,11 @@
   .row .fig span { display: block; font-size: 12px; font-weight: 400; color: hsl(var(--muted-foreground)); }
   .pill { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; white-space: nowrap; border: 1px solid currentColor; }
   .tag { width: 8px; height: 8px; border-radius: 2px; flex: none; }
-  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; grid-column: span 12; }
+  .tiles { display: grid; grid-template-columns: repeat(12, 1fr); gap: 12px; grid-column: span 12; }
+  .tiles .tile { grid-column: span 3; }
+  .tiles.true .tile { grid-column: span 4; } .tiles.true .tile.feature, .tiles.true .tile.tax { grid-column: span 6; order: -1; } .tiles.true .tile.feature .fig { font-size: 34px; }
   .tile { background: hsl(var(--card) / .5); backdrop-filter: blur(24px); border: 1px solid var(--hair); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+  .tile.feature { border-color: hsl(var(--brand) / .45); }
   .tile .fig { font-size: 24px; font-weight: 700; margin: 4px 0 2px; }
   .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: hsl(var(--muted-foreground)); margin-top: 8px; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
@@ -143,7 +146,7 @@
   @media (max-width: 767px) {
     main { padding: 12px 12px 40px; }
     .card { padding: 14px; }
-    .tiles { grid-template-columns: 1fr 1fr; }
+    .tiles .tile, .tiles.true .tile { grid-column: span 6; } .tiles.true .tile.feature, .tiles.true .tile.tax { grid-column: span 12; }
     .cash { grid-template-columns: 1fr; gap: 8px; }
     .fold summary { padding: 0 14px; }
     .fold > .rows { margin: 0 14px 14px; }
@@ -293,7 +296,7 @@ function render() {
       const t = (f) => same.reduce((a, x) => a + x[f], 0), final = same.every((x) => x.final), sales = t('salesCents'), labour = t('labourCents');
       return { weekStart: w.weekStart, weekEnd: w.weekEnd, final, salesCents: sales, salesIncCents: t('salesIncCents'), wagesCents: t('wagesCents'), superCents: t('superCents'), labourCents: labour, nightsClosed: t('nightsClosed'), days: t('days'), labourPct: final && sales > 0 ? Math.round((labour / sales) * 1000) / 10 : null,
         xero: same.every((x) => x.xero) ? Object.fromEntries(['incomeCents', 'costOfSalesCents', 'expensesCents', 'netCents', 'feesCents'].map((f) => [f, same.reduce((a, x) => a + x.xero[f], 0)])) : null,
-        ...(final && same.every((x) => x.resultCents != null) ? { cosCents: t('cosCents'), otherCents: t('otherCents'), resultCents: t('resultCents'), cosPct: sales > 0 ? Math.round((t('cosCents') / sales) * 1000) / 10 : null } : { resultCents: null }) };
+        ...(final && same.every((x) => x.resultCents != null) ? { cosCents: t('cosCents'), otherCents: t('otherCents'), resultCents: t('resultCents'), trueCents: same.every((x) => x.trueCents != null) ? t('trueCents') : null, bankOutCents: same.every((x) => x.bankOutCents != null) ? t('bankOutCents') : null, taxAsideCents: same.every((x) => x.taxAside) ? same.reduce((a, x) => a + x.taxAside.totalCents, 0) : null, taxParts: same.every((x) => x.taxAside) ? ['gstCents', 'withheldCents', 'superCents'].map((f) => same.reduce((a, x) => a + x.taxAside[f], 0)) : null, cosPct: sales > 0 ? Math.round((t('cosCents') / sales) * 1000) / 10 : null } : { resultCents: null }) };
     }).filter(Boolean);
   })();
   const lastWeek = [...payWeeks].reverse().find((w) => w.final), prevWeek = lastWeek ? [...payWeeks].reverse().find((w) => w.final && w.weekEnd < lastWeek.weekEnd) : null;
@@ -311,15 +314,17 @@ function render() {
   const unrecCount = unrec.reduce((t, k) => t + snap.stores[k].unreconciled.count, 0);
   const unrecFold = !unrec.length ? '' : fold('unrec', 'Not matched to the bank', unrecCount ? `<span class="warn">${unrecCount} in Xero</span>` : '<span class="good">All matched</span>',
     unrec.map((k) => { const u = snap.stores[k].unreconciled; return `<div class="row">${tag(k)}<div class="main"><b>${u.count} item${u.count === 1 ? '' : 's'}${u.oldest ? ` · oldest ${day(u.oldest)}` : ''}</b><span style="white-space:normal">Spent ${u.spend.count} · ${plain(u.spend.cents)} · received ${u.receive.count} · ${plain(u.receive.cents)} · payments ${u.payments.count} · ${plain(u.payments.cents)}${u.transfers.count ? ` · transfers ${u.transfers.count}` : ''}</span></div></div>`; }).join(''));
-  const liveWeeks = !payWeeks.length ? xeroMonth : `${lastWeek ? `<div class="group">Pay week to ${day(lastWeek.weekEnd)}</div>
-    <div class="tiles">
+  const liveWeeks = !payWeeks.length ? '' : `${lastWeek ? `<div class="group">Pay week to ${day(lastWeek.weekEnd)}</div>
+    <div class="tiles ${lastWeek.trueCents == null ? '' : 'true'}">
       <div class="tile"><div class="label">Sales</div><div class="fig">${money(lastWeek.salesCents, { whole: true })}</div><div class="context">${weekSales == null ? '' : `<span class="${weekSales >= 0 ? 'good' : 'crit'}">${weekSales >= 0 ? '▲' : '▼'} ${Math.abs(weekSales).toFixed(1)}% on last week</span>`}</div></div>
       <div class="tile"><div class="label">Labour</div><div class="fig ${tone(lastWeek.labourPct, snap.targets.labour)}">${lastWeek.labourPct.toFixed(1)}%</div><div class="context">Target ${snap.targets.labour}% · ${money(lastWeek.labourCents, { whole: true })}</div></div>
       ${lastWeek.resultCents == null ? '' : `<div class="tile"><div class="label">Food, drinks, packaging</div><div class="fig ${tone(lastWeek.cosPct, snap.targets.food)}">${lastWeek.cosPct == null ? '–' : lastWeek.cosPct.toFixed(1) + '%'}</div><div class="context">Target ${snap.targets.food}% · ${money(lastWeek.cosCents, { whole: true })}</div></div>
-      <div class="tile"><div class="label">Left after costs</div><div class="fig ${lastWeek.resultCents >= 0 ? 'good' : 'crit'}">${money(lastWeek.resultCents, { whole: true })}</div><div class="context">Other bills ${money(lastWeek.otherCents, { whole: true })}</div></div>`}
-    </div>` : ''}${xeroMonth}
-    ${fold('weeks', 'Week by week', lastWeek ? `${payWeeks.filter((w) => w.final).length} final` : '<span class="warn">None final yet</span>', `<div class="scroll"><table class="weeks"><thead><tr><th>Week</th><th>Sales</th><th>Labour</th><th>Food</th><th class="wide">Other bills</th><th>Left</th><th>Xero profit</th></tr></thead><tbody>${[...payWeeks].reverse().map((w) => w.final
-      ? `<tr><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td>${money(w.salesCents, { whole: true })}</td><td class="${tone(w.labourPct, snap.targets.labour)}">${w.labourPct.toFixed(1)}%</td><td class="${w.cosPct == null ? '' : tone(w.cosPct, snap.targets.food)}">${w.cosPct == null ? '' : `${w.cosPct.toFixed(1)}%`}</td><td class="wide">${w.otherCents == null ? '' : money(w.otherCents, { whole: true })}</td><td class="${w.resultCents == null ? '' : w.resultCents < 0 ? 'crit' : 'good'}">${w.resultCents == null ? '' : money(w.resultCents, { whole: true })}</td><td class="${!w.xero ? '' : w.xero.netCents < 0 ? 'crit' : 'good'}">${w.xero ? money(w.xero.netCents, { whole: true }) : ''}</td></tr>`
+      ${lastWeek.trueCents == null ? `<div class="tile"><div class="label">Left after costs</div><div class="fig ${lastWeek.resultCents >= 0 ? 'good' : 'crit'}">${money(lastWeek.resultCents, { whole: true })}</div><div class="context">Other bills ${money(lastWeek.otherCents, { whole: true })}</div></div>`
+        : `<div class="tile feature"><div class="label">True profit</div><div class="fig ${lastWeek.trueCents >= 0 ? 'good' : 'crit'}">${money(lastWeek.trueCents, { whole: true })}</div><div class="context">After bills ${money(lastWeek.otherCents, { whole: true })} · loans ${money(lastWeek.bankOutCents, { whole: true })}</div></div>`}`}
+      ${lastWeek.taxAsideCents == null ? '' : `<div class="tile tax"><div class="label">Owed in tax and super</div><div class="fig">${money(lastWeek.taxAsideCents, { whole: true })}</div><div class="context">GST ${money(lastWeek.taxParts[0], { whole: true })} · PAYG ${money(lastWeek.taxParts[1], { whole: true })} · super ${money(lastWeek.taxParts[2], { whole: true })}</div></div>`}
+    </div>` : ''}
+    ${fold('weeks', 'Week by week', lastWeek ? `${payWeeks.filter((w) => w.final).length} final` : '<span class="warn">None final yet</span>', `<div class="scroll"><table class="weeks"><thead><tr><th>Week</th><th>Sales</th><th>Labour</th><th>Food</th><th class="wide">Other bills</th><th class="wide">Loans</th><th>True profit</th></tr></thead><tbody>${[...payWeeks].reverse().map((w) => w.final
+      ? `<tr><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td>${money(w.salesCents, { whole: true })}</td><td class="${tone(w.labourPct, snap.targets.labour)}">${w.labourPct.toFixed(1)}%</td><td class="${w.cosPct == null ? '' : tone(w.cosPct, snap.targets.food)}">${w.cosPct == null ? '' : `${w.cosPct.toFixed(1)}%`}</td><td class="wide">${w.otherCents == null ? '' : money(w.otherCents, { whole: true })}</td><td class="wide">${w.bankOutCents == null ? '' : money(w.bankOutCents, { whole: true })}</td><td class="${(w.trueCents ?? w.resultCents) == null ? '' : (w.trueCents ?? w.resultCents) < 0 ? 'crit' : 'good'}">${(w.trueCents ?? w.resultCents) == null ? '' : money(w.trueCents ?? w.resultCents, { whole: true })}</td></tr>`
       : `<tr class="open"><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td colspan="6">Open · ${w.nightsClosed} of ${w.days} nights closed</td></tr>`).join('')}</tbody></table></div>`
       + ``)}`;
   // Card takings to bank: each night's card total against a card deposit of exactly that amount in Xero.

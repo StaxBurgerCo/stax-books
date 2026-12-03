@@ -36,3 +36,22 @@ test('live snapshot: till count faults are one line per store and kind, with the
   assert.deepEqual(holds.map((h) => [h.who, h.kind]), [['Till count · 2 nights', 'Cash did not match the till at close']]);
   assert.match(holds.find((h) => /match/.test(h.kind)).detail, /Sat, 28 Nov: \$20\.00 short at close\. Sun, 29 Nov: \$10\.00 short at close/);
 });
+
+test('true profit: the week less loan repayments and other payments that are not costs; tax, super and wage payments are never counted twice', async () => {
+  const { dailyBankOut } = await import('../src/week-costs.mjs');
+  const { payWeeks } = await import('../src/live-snapshot.mjs');
+  const chart = [...accounts, { Code: '900', Name: 'Loan - Made Up Finance', Type: 'TERMLIAB' }, { Code: '820', Name: 'GST', Type: 'CURRLIAB' }, { Code: '825', Name: 'PAYG Withholdings Payable', Type: 'CURRLIAB' }, { Code: '901', Name: 'Loan - Stax Golden Grove', Type: 'CURRLIAB' }, { Code: '710', Name: 'Kitchen Equipment', Type: 'FIXED' }];
+  const spend = (date, lines, type = 'SPEND') => ({ Type: type, Status: 'AUTHORISED', DateString: `${date}T00:00:00`, LineAmountTypes: 'Exclusive', LineItems: lines });
+  const out = dailyBankOut({ accounts: chart, moneyInAndOut: [spend('2026-11-17', [line('900', 994.69, 0)]), spend('2026-11-17', [line('820', 5000, 0), line('825', 3000, 0), line('826', 2000, 0), line('901', 700, 0)]), spend('2026-11-18', [line('710', 1000, 100), line('445', 200, 20)]), spend('2026-11-18', [line('900', 5000, 0)], 'RECEIVE')],
+    invoices: [{ Type: 'ACCPAY', Status: 'AUTHORISED', DateString: '2026-11-19T00:00:00', LineAmountTypes: 'Exclusive', LineItems: [line('310', 1000, 100)] }] });
+  assert.deepEqual(out, [{ date: '2026-11-17', group: 'bank', netCents: 99469 }, { date: '2026-11-18', group: 'bank', netCents: 100000 }, { date: '2026-11-18', group: 'gst', netCents: 2000 }, { date: '2026-11-19', group: 'gst', netCents: 10000 }]);
+  const feed = (date) => ({ schema: 'stax-books-close', version: 1, site: 'prospect', date, closed: true, pulledAt: `${date}T22:00:00Z`, reconciliations: [{ id: `c-${date}`, level: 'site', createdAt: `${date}T12:45:00Z`, payments: [{ name: 'Tyro', sales: { recordedCents: 110000, countedCents: 110000 } }] }] });
+  const feeds = ['16', '17', '18', '19', '20', '21', '22'].map((d) => feed(`2026-11-${d}`));
+  const payrollState = { runs: { a: { id: 'a', status: 'POSTED', periodStart: '2026-11-16', periodEnd: '2026-11-22', paymentDate: '2026-11-24', totals: { grossCents: 200000, taxCents: 30000, superCents: 24000 } } } };
+  const costs = [{ date: '2026-11-18', group: 'other', netCents: 20000 }, { date: '2026-11-19', group: 'cos', netCents: 100000 }];
+  const [w] = payWeeks({ feeds, payrollState, today: '2026-12-02', costs, costsFrom: '2026-09-18', bankOut: out });
+  // Sales 7 x $1,000 before GST, less $1,200 of costs, $2,240 of wages and super, and $1,994.69 of loan and equipment payments.
+  assert.deepEqual([w.resultCents, w.bankOutCents, w.trueCents], [356000, 199469, 156531]);
+  assert.deepEqual(w.taxAside, { gstCents: 70000 - 12000, withheldCents: 30000, superCents: 24000, totalCents: 112000 });
+  assert.equal(payWeeks({ feeds, payrollState, today: '2026-12-02', costs, costsFrom: '2026-09-18' })[0].trueCents, null, 'no figure until the payments have been read');
+});

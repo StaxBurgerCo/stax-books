@@ -50,7 +50,7 @@ const ACTION = { 'enter-bill': 'Ready to enter as a bill', 'enter-service-bill':
  * carry GST, so sales before GST are ten elevenths of the till total.
  * @returns {Array<{ weekStart, weekEnd, payDay, days, nightsClosed, salesIncCents, salesCents, wagesCents, superCents, labourCents, labourPct, final }>} oldest first
  */
-export function payWeeks({ feeds = [], payrollState = null, today, toleranceCents = {}, limit = 8, costs = null, costsFrom = null, profit = null }) {
+export function payWeeks({ feeds = [], payrollState = null, today, toleranceCents = {}, limit = 8, costs = null, costsFrom = null, profit = null, bankOut = null }) {
   const posted = Object.values(payrollState?.runs ?? {}).filter((r) => r.status === 'POSTED' && r.totals && r.periodStart && r.periodEnd && r.periodEnd < today)
     .sort((a, b) => a.periodStart.localeCompare(b.periodStart)).slice(-limit);
   return posted.map((r) => {
@@ -65,11 +65,18 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
     const read = Array.isArray(costs) && costsFrom && costsFrom <= r.periodStart;
     const cost = (group) => (read ? costs.filter((c) => c.group === group && c.date >= r.periodStart && c.date <= r.periodEnd).reduce((t, c) => t + c.netCents, 0) : null);
     const cosCents = cost('cos'), otherCents = cost('other');
+    // True profit: what the week should leave in the bank once every bill, wage, tax and loan repayment has gone out.
+    // GST collected and GST on costs cancel out of it, so it is the result before GST less the payments that are not costs.
+    const out = (group) => (read && Array.isArray(bankOut) ? bankOut.filter((c) => c.group === group && c.date >= r.periodStart && c.date <= r.periodEnd).reduce((t, c) => t + c.netCents, 0) : null);
+    const bankOutCents = out('bank'), gstOnCostsCents = out('gst');
+    const gstCents = gstOnCostsCents === null ? null : salesIncCents - salesCents - gstOnCostsCents, withheldCents = Number.isInteger(r.totals.taxCents) ? r.totals.taxCents : null;
     // Xero's own profit and loss for exactly these dates, when it was read and its parts add up to Xero's net profit line.
     const x = (profit?.weeks ?? []).find((w) => w.from === r.periodStart && w.to === r.periodEnd && w.proven) ?? null;
     return { weekStart: r.periodStart, weekEnd: r.periodEnd, payDay: r.paymentDate, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
       labourPct: final && salesCents > 0 ? Math.round((labourCents / salesCents) * 1000) / 10 : null, final,
       cosCents, otherCents, cosPct: final && read && salesCents > 0 ? Math.round((cosCents / salesCents) * 1000) / 10 : null, resultCents: final && read ? salesCents - cosCents - otherCents - labourCents : null,
+      bankOutCents, trueCents: final && read && bankOutCents !== null ? salesCents - cosCents - otherCents - labourCents - bankOutCents : null,
+      taxAside: final && gstCents !== null && withheldCents !== null ? { gstCents, withheldCents, superCents, totalCents: gstCents + withheldCents + superCents } : null,
       xero: x ? { incomeCents: x.incomeCents, costOfSalesCents: x.costOfSalesCents, expensesCents: x.expensesCents, netCents: x.netCents, feesCents: x.feesCents } : null };
   });
 }
@@ -104,7 +111,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   const holds = [], stores = {}, activity = [], prices = [], decidedList = [];
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
-    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: deposits[key]?.costs ?? null, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null }),
+    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: deposits[key]?.costs ?? null, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null }),
       xeroMonth: deposits[key]?.profit?.month?.proven ? (({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }) => ({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }))(deposits[key].profit.month) : null,
       unreconciled: deposits[key]?.unreconciled ?? null, xeroReadAt: deposits[key]?.at ?? null, takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
       // Card takings against the sales deposits Xero holds: only when both have been read.
