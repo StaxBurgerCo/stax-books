@@ -84,7 +84,7 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
       bankOutCents, trueCents: final && read && bankOutCents !== null ? salesCents - cosCents - otherCents - labourCents - bankOutCents : null,
       taxAside: final && gstCents !== null && withheldCents !== null ? { gstCents, withheldCents, superCents, totalCents: gstCents + withheldCents + superCents } : null,
       // Who the week's money went to, biggest first, so a total can be opened up.
-      top: read && Array.isArray(payees) ? Object.fromEntries(['cos', 'other', 'bank'].map((g) => { const m = new Map(); for (const p of payees) if (p.group === g && p.date >= r.periodStart && p.date <= r.periodEnd) m.set(p.who, (m.get(p.who) ?? 0) + p.netCents); return [g, [...m].map(([who, cents]) => ({ who, cents })).sort((a, b) => b.cents - a.cents).slice(0, 8)]; })) : null,
+      top: read && Array.isArray(payees) ? Object.fromEntries(['cos', 'other', 'bank'].map((g) => { const m = new Map(); for (const p of payees) if (p.group === g && p.date >= r.periodStart && p.date <= r.periodEnd) m.set(p.who, (m.get(p.who) ?? 0) + p.netCents); return [g, [...m].map(([who, cents]) => ({ who, cents })).sort((a, b) => b.cents - a.cents).slice(0, 40)]; })) : null,
       xero: x ? { incomeCents: x.incomeCents, costOfSalesCents: x.costOfSalesCents, expensesCents: x.expensesCents, netCents: x.netCents, feesCents: x.feesCents } : null };
   });
 }

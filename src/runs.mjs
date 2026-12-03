@@ -16,6 +16,7 @@ import { createXero } from './xero.mjs';
 import { salesDeposits } from './till-to-bank.mjs';
 import { dailyCosts, dailyBankOut, costsByPayee } from './week-costs.mjs';
 import { supplierHistory } from './xero-history.mjs';
+import { bankAllocation } from './bank-allocation.mjs';
 import { profitFromXero, profitPeriods, unreconciledSummary } from './xero-profit.mjs';
 import { xeroBillFor, contactFor, alreadyInXero } from './bill-entry.mjs';
 import { approvalKey } from './approvals.mjs';
@@ -162,7 +163,12 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
           const rows = salesDeposits(money, accounts);
           saved[store] = { at, from, deposits: rows };
           // What Xero already holds about each supplier and bill (a year of history, every bill number), so Books can settle its own questions.
-          try { saved[store].history = supplierHistory({ bills: await client.bills({ modifiedSince: new Date(now() - 400 * 86400000).toISOString() }), contacts: await client.contacts(), moneyInAndOut: await client.moneyInAndOut({ from: new Date(now() - 370 * 86400000).toISOString().slice(0, 10) }), today: env.BOOKS_TODAY ?? adelaideToday(now()) }); } catch (error) { failed.push(`${store} history: ${String(error?.message ?? error).slice(0, 160)}`); }
+          try {
+            const yearMoney = await client.moneyInAndOut({ from: new Date(now() - 370 * 86400000).toISOString().slice(0, 10) });
+            // Which account each bank payee belongs to, from a year of coded bank lines.
+            saved[store].allocation = bankAllocation({ moneyInAndOut: yearMoney, accounts });
+            saved[store].history = supplierHistory({ bills: await client.bills({ modifiedSince: new Date(now() - 400 * 86400000).toISOString() }), contacts: await client.contacts(), moneyInAndOut: yearMoney, today: env.BOOKS_TODAY ?? adelaideToday(now()) });
+          } catch (error) { failed.push(`${store} history: ${String(error?.message ?? error).slice(0, 160)}`); }
           // The same read gives what each day cost (bills and bank spending, before GST), for the weekly result. A fault here keeps the deposits.
           try { const docs = { invoices: await client.invoices({ from }), creditNotes: await client.creditNotes({ from }), moneyInAndOut: money, accounts }; saved[store].costs = dailyCosts(docs); saved[store].bankOut = dailyBankOut(docs); saved[store].payees = costsByPayee(docs); } catch (error) { failed.push(`${store} costs: ${String(error?.message ?? error).slice(0, 160)}`); }
           // Xero's own profit and loss for each of the last eight weeks and the month to date: wages, fees, journals and all.
