@@ -30,6 +30,7 @@ export const REGISTER = [
   { key: 'boc', name: 'BOC', abn: null, kind: 'service', what: 'gas', names: ['boc'] },
   { key: 'tbo-media', name: 'TBO Media', abn: null, kind: 'service', what: 'media', names: ['tbo media'] },
   { key: 'prodigy-plumbing', name: 'Prodigy Plumbing and Gas', abn: null, kind: 'service', what: 'plumbing', names: ['prodigy plumbing'] },
+  { key: 'grove-landlord', name: 'Signoriello Property Group', abn: null, kind: 'service', what: 'Golden Grove rent', names: ['signoriello', 'luanni'] },
   { key: 'elmac', name: 'Elmac Industrial Cleaners', abn: null, kind: 'service', what: 'cleaning', names: ['elmac'] },
 ];
 

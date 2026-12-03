@@ -71,6 +71,8 @@ const REGULAR_BILLS = 6;
  * @returns {null | { state: 'in-xero' | 'in-xero-differs' | 'regular' | 'over-usual', why: string }}
  *   in-xero, regular: nothing for the owner. in-xero-differs, over-usual: for the owner, with the figures.
  */
+// Zaynn, 4 Dec 2026: the trust that invoices Golden Grove's rent is the landlord Xero holds as the property group.
+const SAME_BUSINESS = [[/\bluanni\b|signoriello family trust/, /signoriello/]];
 const suppliersFor = (result, history) => {
   const abn = digits(result.issuer?.abn ?? result.supplier?.abn);
   const names = [result.supplier?.name, result.issuer?.name, result.decision?.supplier?.name, result.bill?.supplierName].map(nameKey).filter(Boolean);
@@ -82,6 +84,12 @@ const suppliersFor = (result, history) => {
     const starts = (a, b) => a.length >= 5 && (b === a || b.startsWith(`${a} `));
     const near = history.suppliers.filter((s) => s.nameKey && names.some((n) => starts(n, s.nameKey) || starts(s.nameKey, n)));
     if (near.length === 1) found = near;
+  }
+  // The same business under a name that shares nothing with its Xero contact, as the owner confirmed it. Bank details are never taken from here.
+  if (!found.length) for (const [printed, contact] of SAME_BUSINESS) {
+    if (!names.some((n) => printed.test(n))) continue;
+    const same = history.suppliers.filter((s) => contact.test(s.nameKey ?? ''));
+    if (same.length === 1) found = same;
   }
   return found;
 };
