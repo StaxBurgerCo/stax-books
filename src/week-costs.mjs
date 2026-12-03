@@ -123,6 +123,8 @@ export function cosHeavyPayees(payees) {
 /** Which of the three piles a payee's line belongs to: 'cos', 'fixed' or 'extras'. */
 export function pileOf(group, who, regular, { fixedKind = false, cosHeavy = null } = {}) {
   if (ALWAYS_FIXED.some((r) => r.test(who ?? ''))) return 'fixed';
+  // Paying the other store back for what it bought is never a fixed cost: it moves with what was bought.
+  if (OTHER_STAX.test(who ?? '')) return group === 'cos' ? 'cos' : 'extras';
   if (group === 'cos' || (group === 'other' && cosHeavy?.has(payeeKey(who)))) return 'cos';
   return regular.has(payeeKey(who)) ? 'fixed' : 'extras';
 }

@@ -409,7 +409,7 @@ function render() {
   const hrs = (h) => `${(Math.round(h * 10) / 10).toLocaleString('en-AU')} h`;
   function fixedDetail() {
     const paidNow = new Map((paid(sel, 'fixed') ?? []).map((x) => [x.who, x.cents]));
-    return `<div class="rows" style="margin-top:8px">${sel.piles.fixedShare.map((x) => `<div class="row"><div class="main"><b style="font-weight:500">${esc(x.who)}</b><span>${x.reimbursement && x.cents < 0 ? 'Reimbursement: costs this store paid for the other store' : paidNow.has(x.who) ? `${x.reimbursement ? 'Reimbursement · ' : ''}${W(paidNow.get(x.who))} paid ${many ? 'in these weeks' : 'this week'}` : `Not paid ${many ? 'in these weeks' : 'this week'}`}</span></div><div class="fig">${W(x.cents)}</div></div>`).join('')}</div>`;
+    return `<div class="rows" style="margin-top:8px">${sel.piles.fixedShare.map((x) => `<div class="row"><div class="main"><b style="font-weight:500">${esc(x.who)}</b><span>${paidNow.has(x.who) ? `${W(paidNow.get(x.who))} paid ${many ? 'in these weeks' : 'this week'}` : `Not paid ${many ? 'in these weeks' : 'this week'}`}</span></div><div class="fig">${W(x.cents)}</div></div>`).join('')}</div>`;
   }
   function wagesDetail() {
     const row = (main, sub, fig, cls = '', lead = '') => `<div class="row">${lead}<div class="main"><b style="font-weight:500">${main}</b>${sub ? `<span>${sub}</span>` : ''}</div><div class="fig ${cls}">${fig}</div></div>`;

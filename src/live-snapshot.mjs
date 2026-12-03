@@ -147,34 +147,33 @@ function merged(holds) {
  */
 const OTHER_STAX = /\bstax\b/i;
 /**
- * Money one store pays the other for costs is a reimbursement: it stays a fixed cost at the store that pays and comes off
- * the fixed costs of the store that was paid back, unless that store's own books already take it off.
+ * Money one store pays the other for costs is a reimbursement: a cost of the store that pays (in the pile its Xero coding puts it in),
+ * and the same amount off the costs of the store that was paid back, on the same day, unless that store's own books already take it off.
+ * @returns {{ [store]: { payees, costs } }}
  */
 export function withReimbursements(deposits, names = NAMES) {
   const out = {};
   for (const key of Object.keys(names)) {
-    const own = deposits[key]?.fixedShare;
-    out[key] = own ?? null;
-    if (!Array.isArray(own) || !own.length) continue;
-    const nettedHere = (deposits[key]?.payees ?? []).some((p) => p.group !== 'bank' && p.netCents < 0 && OTHER_STAX.test(p.who ?? ''));
-    if (nettedHere) continue;
+    const payees = deposits[key]?.payees ?? null, costs = deposits[key]?.costs ?? null;
+    out[key] = { payees, costs };
+    if (!Array.isArray(payees) || !Array.isArray(costs)) continue;
+    if (payees.some((p) => p.group !== 'bank' && p.netCents < 0 && OTHER_STAX.test(p.who ?? ''))) continue;
     const back = [];
     for (const other of Object.keys(names)) {
       if (other === key) continue;
-      const cents = (deposits[other]?.fixedShare ?? []).filter((x) => OTHER_STAX.test(x.who ?? '')).reduce((t, x) => t + x.cents, 0);
-      if (cents > 0) back.push({ who: `Paid back by ${names[other]}`, cents: -cents, reimbursement: true });
+      for (const p of deposits[other]?.payees ?? []) if (p.group !== 'bank' && p.netCents > 0 && OTHER_STAX.test(p.who ?? '')) back.push({ date: p.date, group: p.group, who: `Paid back by ${names[other]}`, netCents: -p.netCents });
     }
-    out[key] = [...own.map((x) => (OTHER_STAX.test(x.who ?? '') ? { ...x, reimbursement: true } : x)), ...back];
+    if (back.length) out[key] = { payees: [...payees, ...back], costs: [...costs, ...back.map(({ date, group, netCents }) => ({ date, group, netCents }))] };
   }
   return out;
 }
 
 export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, deposits = {}, approvals = {}, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 500 } }) {
   const holds = [], stores = {}, activity = [], prices = [], decidedList = [];
-  const shares = withReimbursements(deposits);
+  const paidBack = withReimbursements(deposits);
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
-    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: deposits[key]?.costs ?? null, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: deposits[key]?.payees ?? null, regular: deposits[key]?.regular, cosHeavy: deposits[key]?.cosHeavy ?? null, fixedShare: shares[key] }),
+    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: paidBack[key].costs, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: paidBack[key].payees, regular: deposits[key]?.regular, cosHeavy: deposits[key]?.cosHeavy ?? null, fixedShare: (deposits[key]?.fixedShare ?? null)?.filter((x) => !OTHER_STAX.test(x.who ?? '')) ?? null }),
       xeroMonth: deposits[key]?.profit?.month?.proven ? (({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }) => ({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }))(deposits[key].profit.month) : null,
       unreconciled: deposits[key]?.unreconciled ?? null, xeroReadAt: deposits[key]?.at ?? null, takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
       // Card takings against the sales deposits Xero holds: only when both have been read.

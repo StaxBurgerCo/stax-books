@@ -35,21 +35,23 @@ test('fixed costs: each fixed cost has one weekly share over the year, the same 
   assert.equal(share[0].cents, Math.round(2400000 / ((Date.parse('2026-12-02') - Date.parse('2026-06-01')) / (7 * 86400000))));
 });
 
-test('money one store pays the other for costs is a reimbursement: a cost where it is paid, taken off where it is paid back', async () => {
+test('money one store pays the other for costs is a reimbursement: never fixed, a cost where it is paid, taken off where it is paid back', async () => {
   const { withReimbursements } = await import('../src/live-snapshot.mjs');
+  const { pileOf } = await import('../src/week-costs.mjs');
   const names = { prospect: 'Prospect', grove: 'Golden Grove' };
+  assert.equal(pileOf('other', 'STAX (MADE UP) PTY LTD', new Set(['stax made up pty ltd']), { fixedKind: true }), 'extras');
+  assert.equal(pileOf('cos', 'STAX (MADE UP) PTY LTD', new Set()), 'cos');
   const deposits = {
-    prospect: { fixedShare: [{ who: 'Sample Landlord', cents: 100000 }], payees: [] },
-    grove: { fixedShare: [{ who: 'STAX (MADE UP) PTY LTD', cents: 60000 }, { who: 'Sample Power', cents: 20000 }], payees: [] },
+    prospect: { payees: [{ date: '2026-11-03', group: 'cos', who: 'Sample Meats', netCents: 90000 }], costs: [{ date: '2026-11-03', group: 'cos', netCents: 90000 }] },
+    grove: { payees: [{ date: '2026-11-04', group: 'cos', who: 'STAX (MADE UP) PTY LTD', netCents: 60000 }, { date: '2026-11-04', group: 'bank', who: 'Stax Sample', netCents: 500000 }], costs: [{ date: '2026-11-04', group: 'cos', netCents: 60000 }] },
   };
   const out = withReimbursements(deposits, names);
-  assert.deepEqual(out.prospect.at(-1), { who: 'Paid back by Golden Grove', cents: -60000, reimbursement: true });
-  assert.equal(out.prospect.reduce((t, x) => t + x.cents, 0), 40000);
-  assert.equal(out.grove.reduce((t, x) => t + x.cents, 0), 80000);
-  assert.equal(out.grove[0].reimbursement, true);
+  assert.deepEqual(out.prospect.payees.at(-1), { date: '2026-11-04', group: 'cos', who: 'Paid back by Golden Grove', netCents: -60000 });
+  assert.equal(out.prospect.costs.reduce((t, x) => t + x.netCents, 0), 30000);
+  assert.equal(out.grove.payees.length, 2);
   // The store paid back already takes it off in its own books: not taken off twice.
-  deposits.prospect.payees = [{ date: '2026-11-02', group: 'other', who: 'Stax (Made Up) GG Pty Ltd', netCents: -60000 }];
-  assert.equal(withReimbursements(deposits, names).prospect.length, 1);
+  deposits.prospect.payees.push({ date: '2026-11-04', group: 'cos', who: 'Stax (Made Up) GG Pty Ltd', netCents: -60000 });
+  assert.equal(withReimbursements(deposits, names).prospect.payees.length, 2);
   // A store not read yet gets nothing invented.
-  assert.equal(withReimbursements({ grove: deposits.grove }, names).prospect, null);
+  assert.equal(withReimbursements({ grove: deposits.grove }, names).prospect.payees, null);
 });
