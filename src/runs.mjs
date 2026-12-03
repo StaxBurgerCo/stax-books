@@ -14,7 +14,7 @@ import { payrollJobFromEnv } from './payroll-run.mjs';
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { createXero, xeroDay } from './xero.mjs';
 import { salesDeposits } from './till-to-bank.mjs';
-import { dailyCosts, dailyBankOut, costsByPayee } from './week-costs.mjs';
+import { dailyCosts, dailyBankOut, costsByPayee, regularPayees } from './week-costs.mjs';
 import { supplierHistory } from './xero-history.mjs';
 import { bankAllocation } from './bank-allocation.mjs';
 import { profitFromXero, profitPeriods, unreconciledSummary } from './xero-profit.mjs';
@@ -169,7 +169,10 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
           try {
             // Which account each bank payee belongs to, from a year of coded bank lines.
             saved[store].allocation = bankAllocation({ moneyInAndOut: yearMoney, accounts, today: env.BOOKS_TODAY ?? adelaideToday(now()) });
-            saved[store].history = supplierHistory({ bills: await client.bills({ modifiedSince: new Date(now() - 400 * 86400000).toISOString() }), contacts: await client.contacts(), moneyInAndOut: yearMoney, today: env.BOOKS_TODAY ?? adelaideToday(now()) });
+            const yearBills = await client.bills({ modifiedSince: new Date(now() - 400 * 86400000).toISOString() });
+            // Who is paid regularly, from a year of bills and bank lines: the fixed costs. Everyone else is an extra.
+            saved[store].regular = regularPayees({ invoices: yearBills, moneyInAndOut: yearMoney, accounts, today: env.BOOKS_TODAY ?? adelaideToday(now()) });
+            saved[store].history = supplierHistory({ bills: yearBills, contacts: await client.contacts(), moneyInAndOut: yearMoney, today: env.BOOKS_TODAY ?? adelaideToday(now()) });
           } catch (error) { failed.push(`${store} history: ${String(error?.message ?? error).slice(0, 160)}`); }
           // The same read gives what each day cost (bills and bank spending, before GST), for the weekly result. A fault here keeps the deposits.
           try { const docs = { invoices: await client.invoices({ from }), creditNotes: await client.creditNotes({ from }), moneyInAndOut: money, accounts }; saved[store].costs = dailyCosts(docs); saved[store].bankOut = dailyBankOut(docs); saved[store].payees = costsByPayee(docs); } catch (error) { failed.push(`${store} costs: ${String(error?.message ?? error).slice(0, 160)}`); }
@@ -247,7 +250,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         const timer = setInterval(run, 3 * 3600000);
         timer.unref?.();
         // After a restart the read is skipped when every store was read in full within the last two and a half hours: a deploy should not spend Xero's daily allowance.
-        const boot = async () => { const had = await deposits.all(); const fresh = SITES.every((k) => had[k]?.at && now() - Date.parse(had[k].at) < 150 * 60000 && had[k].payees && had[k].history && had[k].allocation); if (fresh) { depositsLast.at = had[SITES[0]].at; depositsLast.counts = Object.fromEntries(SITES.map((k) => [k, had[k].deposits?.length ?? 0])); } else run(); };
+        const boot = async () => { const had = await deposits.all(); const fresh = SITES.every((k) => had[k]?.at && now() - Date.parse(had[k].at) < 150 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular); if (fresh) { depositsLast.at = had[SITES[0]].at; depositsLast.counts = Object.fromEntries(SITES.map((k) => [k, had[k].deposits?.length ?? 0])); } else run(); };
         setTimeout(() => { boot().catch(run); }, 150000).unref?.();
         stops.push(() => clearInterval(timer));
       }

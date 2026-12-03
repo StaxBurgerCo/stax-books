@@ -75,3 +75,32 @@ export function costsByPayee({ invoices = [], creditNotes = [], moneyInAndOut = 
   }
   return [...by].filter(([, c]) => c !== 0).map(([key, netCents]) => { const [date, group, ...who] = key.split('|'); return { date, group, who: who.join('|'), netCents }; }).sort((a, b) => a.date.localeCompare(b.date) || b.netCents - a.netCents);
 }
+
+// Zaynn, 2 Dec 2026: fryer oil is weekly and cannot go away, so it is a fixed cost even though Xero holds it with food.
+const ALWAYS_FIXED = [/\bfatman\b/i];
+const payeeKey = (who) => String(who ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+/**
+ * Who is paid regularly: a payee with running costs or bank payments dated in at least four different months of the
+ * year read, or in at least four different weeks of the last ten. These are the fixed costs. Everyone else is an extra.
+ * @returns {string[]} payee keys (lower case, letters and digits)
+ */
+export function regularPayees({ invoices = [], creditNotes = [], moneyInAndOut = [], accounts = [], today }) {
+  const recent = new Date(Date.parse(`${today}T00:00:00Z`) - 70 * 86400000).toISOString().slice(0, 10);
+  const seen = new Map();
+  for (const p of costsByPayee({ invoices, creditNotes, moneyInAndOut, accounts })) {
+    if (p.group === 'cos' || p.netCents <= 0) continue;
+    const s = seen.get(payeeKey(p.who)) ?? { months: new Set(), weeks: new Set() };
+    seen.set(payeeKey(p.who), s);
+    s.months.add(p.date.slice(0, 7));
+    if (p.date >= recent) s.weeks.add(Math.floor(Date.parse(`${p.date}T00:00:00Z`) / (7 * 86400000)));
+  }
+  return [...seen].filter(([, s]) => s.months.size >= 4 || s.weeks.size >= 4).map(([k]) => k).sort();
+}
+
+/** Which of the three piles a payee's line belongs to: 'cos', 'fixed' or 'extras'. */
+export function pileOf(group, who, regular) {
+  if (ALWAYS_FIXED.some((r) => r.test(who ?? ''))) return 'fixed';
+  if (group === 'cos') return 'cos';
+  return regular.has(payeeKey(who)) ? 'fixed' : 'extras';
+}

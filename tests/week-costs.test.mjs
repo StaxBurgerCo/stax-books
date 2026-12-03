@@ -55,3 +55,18 @@ test('true profit: the week less loan repayments and other payments that are not
   assert.deepEqual(w.taxAside, { gstCents: 70000 - 12000, withheldCents: 30000, superCents: 24000, totalCents: 112000 });
   assert.equal(payWeeks({ feeds, payrollState, today: '2026-12-02', costs, costsFrom: '2026-09-18' })[0].trueCents, null, 'no figure until the payments have been read');
 });
+
+test('fixed costs are whoever is paid regularly; everyone else is an extra; fryer oil is fixed', async () => {
+  const { regularPayees, pileOf } = await import('../src/week-costs.mjs');
+  const accounts = [{ Code: '310', Name: 'Food', Type: 'DIRECTCOSTS' }, { Code: '420', Name: 'Rent', Type: 'EXPENSE' }, { Code: '800', Name: 'Loan', Type: 'TERMLIAB' }];
+  const bill = (who, date, code, amount) => ({ Type: 'ACCPAY', Status: 'PAID', InvoiceID: `${who}-${date}`, DateString: `${date}T00:00:00`, Contact: { Name: who }, LineAmountTypes: 'Exclusive', LineItems: [{ AccountCode: code, LineAmount: amount, TaxAmount: 0 }] });
+  const spend = (who, date, code, amount) => ({ Type: 'SPEND', Status: 'AUTHORISED', BankTransactionID: `${who}-${date}`, DateString: `${date}T00:00:00`, Contact: { Name: who }, LineAmountTypes: 'Exclusive', LineItems: [{ AccountCode: code, LineAmount: amount, TaxAmount: 0 }] });
+  const invoices = [...['2026-06-01', '2026-07-01', '2026-08-01', '2026-09-01'].map((d) => bill('Made Up Landlord', d, '420', 2000)), bill('Sample Signwriter', '2026-11-10', '420', 900), bill('Sample Signwriter', '2026-11-12', '420', 100),
+    ...['2026-11-02', '2026-11-09', '2026-11-16', '2026-11-23'].map((d) => bill('New Weekly Cleaner', d, '420', 150)), ...['2026-06-01', '2026-07-01', '2026-08-01', '2026-09-01'].map((d) => bill('Sample Meats', d, '310', 500))];
+  const moneyInAndOut = ['2026-08-07', '2026-09-04', '2026-10-02', '2026-11-06'].map((d) => spend('Sample Lender', d, '800', 995));
+  const regular = regularPayees({ invoices, moneyInAndOut, accounts, today: '2026-11-28' });
+  assert.deepEqual(regular, ['made up landlord', 'new weekly cleaner', 'sample lender']);
+  const set = new Set(regular);
+  assert.deepEqual([pileOf('other', 'Made Up Landlord', set), pileOf('other', 'Sample Signwriter', set), pileOf('bank', 'Sample Lender', set), pileOf('bank', 'One Off Fridge', set), pileOf('cos', 'Sample Meats', set), pileOf('cos', 'Fatman Oil Pty Ltd', set)],
+    ['fixed', 'extras', 'fixed', 'extras', 'cos', 'fixed']);
+});

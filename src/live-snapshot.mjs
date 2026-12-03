@@ -9,6 +9,7 @@ import { payrollSnapshot } from './payroll-run.mjs';
 import { approvalKey } from './approvals.mjs';
 import { tillToBank } from './till-to-bank.mjs';
 import { settleFromHistory, historyNote } from './xero-history.mjs';
+import { pileOf } from './week-costs.mjs';
 
 const NAMES = { prospect: 'Prospect', grove: 'Golden Grove' };
 const day = (v) => String(v ?? '').slice(0, 10);
@@ -50,7 +51,8 @@ const ACTION = { 'enter-bill': 'Ready to enter as a bill', 'enter-service-bill':
  * carry GST, so sales before GST are ten elevenths of the till total.
  * @returns {Array<{ weekStart, weekEnd, payDay, days, nightsClosed, salesIncCents, salesCents, wagesCents, superCents, labourCents, labourPct, final }>} oldest first
  */
-export function payWeeks({ feeds = [], payrollState = null, today, toleranceCents = {}, limit = 8, costs = null, costsFrom = null, profit = null, bankOut = null, payees = null }) {
+export function payWeeks({ feeds = [], payrollState = null, today, toleranceCents = {}, limit = 8, costs = null, costsFrom = null, profit = null, bankOut = null, payees = null, regular = null }) {
+  const regularSet = Array.isArray(regular) ? new Set(regular) : null;
   // Two posted pay runs can cover the same dates (a second, unscheduled run for the week). They are one week: their wages add up.
   const byPeriod = new Map();
   for (const r of Object.values(payrollState?.runs ?? {}).filter((x) => x.status === 'POSTED' && x.totals && x.periodStart && x.periodEnd && x.periodEnd < today)) {
@@ -84,6 +86,15 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
       cosCents, otherCents, cosPct: final && read && salesCents > 0 ? Math.round((cosCents / salesCents) * 1000) / 10 : null, resultCents: final && read ? salesCents - cosCents - otherCents - labourCents : null,
       bankOutCents, trueCents: final && read && bankOutCents !== null ? salesCents - cosCents - otherCents - labourCents - bankOutCents : null,
       taxAside: final && gstCents !== null && withheldCents !== null ? { gstCents, withheldCents, superCents, totalCents: gstCents + withheldCents + superCents } : null,
+      // The owner's own four piles after sales: wages, cost of goods, fixed costs (whoever is paid regularly, and loans), extras (the rest).
+      piles: final && read && bankOutCents !== null && regularSet && Array.isArray(payees) ? (() => {
+        const sum = { cos: 0, fixed: 0, extras: 0 }, who = { cos: new Map(), fixed: new Map(), extras: new Map() };
+        for (const p of payees) { if (p.date < r.periodStart || p.date > r.periodEnd) continue; const pile = pileOf(p.group, p.who, regularSet); sum[pile] += p.netCents; who[pile].set(p.who, (who[pile].get(p.who) ?? 0) + p.netCents); }
+        const list = (m) => [...m].map(([w, cents]) => ({ who: w, cents })).sort((a, b) => b.cents - a.cents).slice(0, 40);
+        // Lines with no payee row (rounding, credits that net to nothing) stay with the pile Xero's totals put them in.
+        const rest = cosCents + otherCents + bankOutCents - sum.cos - sum.fixed - sum.extras;
+        return { cosCents: sum.cos, fixedCents: sum.fixed, extrasCents: sum.extras + rest, top: { cos: list(who.cos), fixed: list(who.fixed), extras: list(who.extras) } };
+      })() : null,
       // Who the week's money went to, biggest first, so a total can be opened up.
       top: read && Array.isArray(payees) ? Object.fromEntries(['cos', 'other', 'bank'].map((g) => { const m = new Map(); for (const p of payees) if (p.group === g && p.date >= r.periodStart && p.date <= r.periodEnd) m.set(p.who, (m.get(p.who) ?? 0) + p.netCents); return [g, [...m].map(([who, cents]) => ({ who, cents })).sort((a, b) => b.cents - a.cents).slice(0, 40)]; })) : null,
       xero: x ? { incomeCents: x.incomeCents, costOfSalesCents: x.costOfSalesCents, expensesCents: x.expensesCents, netCents: x.netCents, feesCents: x.feesCents } : null };
@@ -120,7 +131,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   const holds = [], stores = {}, activity = [], prices = [], decidedList = [];
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
-    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: deposits[key]?.costs ?? null, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: deposits[key]?.payees ?? null }),
+    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: deposits[key]?.costs ?? null, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: deposits[key]?.payees ?? null, regular: deposits[key]?.regular ?? null }),
       xeroMonth: deposits[key]?.profit?.month?.proven ? (({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }) => ({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }))(deposits[key].profit.month) : null,
       unreconciled: deposits[key]?.unreconciled ?? null, xeroReadAt: deposits[key]?.at ?? null, takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
       // Card takings against the sales deposits Xero holds: only when both have been read.
