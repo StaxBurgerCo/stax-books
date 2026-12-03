@@ -15,7 +15,7 @@ import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { createXero, xeroDay } from './xero.mjs';
 import { withLedger } from './xero-ledger.mjs';
 import { salesDeposits } from './till-to-bank.mjs';
-import { dailyCosts, dailyBankOut, costsByPayee, regularPayees } from './week-costs.mjs';
+import { dailyCosts, dailyBankOut, costsByPayee, regularPayees, cosHeavyPayees, fixedShare } from './week-costs.mjs';
 import { supplierHistory } from './xero-history.mjs';
 import { bankAllocation } from './bank-allocation.mjs';
 import { profitFromXero, profitPeriods, unreconciledSummary } from './xero-profit.mjs';
@@ -192,7 +192,13 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
           });
           // Who is paid regularly: the fixed costs. From a year of bills and bank lines; from the last 75 days when the year could not be read.
           await part('fixed costs', async () => {
-            if (yearMoney && yearBills) { saved[store].regular = regularPayees({ invoices: yearBills, moneyInAndOut: yearMoney, accounts, today }); saved[store].regularFrom = 'year'; }
+            if (yearMoney && yearBills) {
+              const yearPayees = costsByPayee({ invoices: yearBills, moneyInAndOut: yearMoney, accounts });
+              saved[store].regular = regularPayees({ payees: yearPayees, today }); saved[store].regularFrom = 'year';
+              saved[store].cosHeavy = cosHeavyPayees(yearPayees);
+              // Every fixed cost with its weekly share over the year: the same figure each week.
+              saved[store].fixedShare = fixedShare({ payees: yearPayees, regular: saved[store].regular, cosHeavy: saved[store].cosHeavy, today });
+            }
             else if (docs && saved[store].regularFrom !== 'year') { saved[store].regular = regularPayees({ ...docs, today, minMonths: 3 }); saved[store].regularFrom = 'recent'; }
           });
           // Xero's own profit and loss for each of the last eight weeks and the month to date: wages, fees, journals and all.
@@ -266,7 +272,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         const timer = setInterval(run, 3 * 3600000);
         timer.unref?.();
         // After a restart the read is skipped when every store was read in full within the last two and a half hours: a deploy should not spend Xero's daily allowance.
-        const boot = async () => { const had = await deposits.all(); const fresh = SITES.every((k) => had[k]?.at && now() - Date.parse(had[k].at) < 150 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular); if (fresh) { depositsLast.at = had[SITES[0]].at; depositsLast.counts = Object.fromEntries(SITES.map((k) => [k, had[k].deposits?.length ?? 0])); } else run(); };
+        const boot = async () => { const had = await deposits.all(); const fresh = SITES.every((k) => had[k]?.at && now() - Date.parse(had[k].at) < 150 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular && had[k].fixedShare); if (fresh) { depositsLast.at = had[SITES[0]].at; depositsLast.counts = Object.fromEntries(SITES.map((k) => [k, had[k].deposits?.length ?? 0])); } else run(); };
         setTimeout(() => { boot().catch(run); }, 150000).unref?.();
         stops.push(() => clearInterval(timer));
       }

@@ -368,6 +368,8 @@ function render() {
   const prior = sel && !many ? finals.filter((w) => w.weekEnd < sel.weekEnd).slice(-4) : [];
   const priorWord = prior.length === 1 ? 'the week before' : `the ${prior.length} weeks before`;
   const expectedRuns = ks.length * (many ? block.length : 1);
+  // A pay run posted at $0 (to move Xero's calendar on) is not a second pay.
+  const paidRuns = (sel?.runs ?? []).filter((r) => r.grossCents > 0);
   const period = !sel ? '' : many ? `${block.length} weeks to ${day(sel.weekEnd)}` : `week to ${day(sel.weekEnd)}`;
   // The figure for a pile in a week, and who it was paid to. Until Xero's payees are read there is one pile, "Other bills".
   const val = (w, key) => (key === 'sales' ? w.salesCents : key === 'labour' ? w.labourCents : key === 'cos' ? w.piles?.cosCents ?? w.cosCents : key === 'fixed' ? w.piles?.fixedCents ?? null : key === 'extras' ? w.piles?.extrasCents ?? null : key === 'other' ? w.otherCents : null);
@@ -392,7 +394,7 @@ function render() {
     for (const [key, label] of hasPiles ? [['fixed', 'Fixed costs'], ['extras', 'Extras']] : [['other', 'Other bills']]) {
       const c = val(sel, key); if (c == null) continue;
       const d = against(key);
-      if (key === 'fixed' && sel.piles?.fixedPaidCents != null) { out.push({ key, label, cents: c, tone: '', context: `Even share of the last ${sel.piles.fixedWeeks} weeks · ${W(sel.piles.fixedPaidCents)} paid ${many ? 'in these weeks' : 'this week'}` }); continue; }
+      if (key === 'fixed' && sel.piles?.fixedPaidCents != null) { out.push({ key, label, cents: c, tone: '', context: `${sel.piles.fixedWeeks ? `Even share of the last ${sel.piles.fixedWeeks} weeks` : 'Weekly share over the last year'} · ${W(sel.piles.fixedPaidCents)} paid ${many ? 'in these weeks' : 'this week'}` }); continue; }
       out.push({ key, label, cents: c, upCents: d, tone: key === 'extras' && c > 0 ? 'warn' : '', context: many ? `${share(c)} of sales` : d == null ? `${share(c)} of sales` : d === 0 ? `Same as ${priorWord}` : `${d > 0 ? '▲' : '▼'} ${W(Math.abs(d))} on ${priorWord}` });
     }
     return out;
@@ -418,9 +420,9 @@ function render() {
     const superOn = sel.wagesCents > 0 ? 1 + sel.superCents / sel.wagesCents : 1;
     // Paid against worked: a pay run dated in the week can carry pay that was not worked in it.
     const paidRows = stores.map((st) => {
-      const w = st.worked, runs = (sel.runs ?? []).filter((r) => r.store === st.store);
+      const w = st.worked, runs = paidRuns.filter((r) => r.store === st.store);
       const sw = st.sameWeek, both = sw ? (sw.onBoth > 0 ? ` · <span class="crit">${sw.onBoth} of ${sw.people} people were paid on more than one of them</span>` : ` · different people on each (${sw.paid.join(' and ')})`) : '';
-      const sub = `${runs.length} pay run${runs.length === 1 ? '' : 's'} dated here${runs.length > 1 ? `: ${runs.map((r) => W(r.grossCents)).join(' + ')}` : ''}${both}`;
+      const sub = `${runs.length} pay run${runs.length === 1 ? '' : 's'} dated here${runs.length > 1 ? `: ${runs.map((r) => `${W(r.grossCents)} paid ${day(r.payDay)}`).join(' + ')}` : ''}${both}`;
       if (!w) return row(`${esc(snap.stores[st.store]?.name)} paid ${W(st.wagesCents)}`, `${sub} · hours worked not read from Workforce yet${snap.reads?.worked?.[st.store] ? `: ${esc(snap.reads.worked[st.store])}` : ''}`, '', '', tag(st.store));
       const extra = st.wagesCents - w.grossCents, big = Math.abs(extra) > Math.max(5000, w.grossCents * 0.03);
       return row(`${esc(snap.stores[st.store]?.name)} paid ${W(st.wagesCents)}, worked ${W(w.grossCents)}`, `${sub}${big ? extra > 0 ? ' · the extra is pay that was not worked this week' : ' · less was paid than the hours worked' : ''}`, big ? `${extra > 0 ? '+' : '−'}${W(Math.abs(extra))}` : 'Agrees', big ? 'crit' : 'good', tag(st.store));
@@ -463,7 +465,7 @@ function render() {
   const levers = !sel ? [] : (() => {
     const out = [], by = Object.fromEntries(tiles.map((t) => [t.key, t]));
     const names = (list) => list.slice(0, 3).map((x) => `${esc(x.who)} ${W(x.upCents ?? x.cents)}`).join(', ');
-    if (by.labour?.overCents > 0) out.push({ key: 'labour', cents: by.labour.overCents, title: 'Roster', text: `Over the ${snap.targets.labour}% target. ${W(sel.labourCents - by.labour.overCents)} was the spend for these sales.${(sel.runs ?? []).length > expectedRuns ? ` ${sel.runs.length} pay runs are dated here, not ${expectedRuns}, so another week's pay is in this.` : ''}` });
+    if (by.labour?.overCents > 0) out.push({ key: 'labour', cents: by.labour.overCents, title: 'Roster', text: `Over the ${snap.targets.labour}% target. ${W(sel.labourCents - by.labour.overCents)} was the spend for these sales.${paidRuns.length > expectedRuns ? ` ${paidRuns.length} pay runs are dated here, not ${expectedRuns}, so another week's pay is in this.` : ''}` });
     if (by.cos?.overCents > 0) { const m = movers('cos'); out.push({ key: 'cos', cents: by.cos.overCents, title: 'COGS', text: `Over the ${snap.targets.food}% target.${m.length ? ` Up on their usual week: ${names(m)}.` : ''}` }); }
     if (hasPiles) {
       const m = movers('fixed'), up = m.reduce((t, x) => t + x.upCents, 0);

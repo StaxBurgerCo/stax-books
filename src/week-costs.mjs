@@ -31,6 +31,10 @@ export function dailyCosts({ invoices = [], creditNotes = [], moneyInAndOut = []
 const OFF_PL = new Set(['CURRLIAB', 'LIABILITY', 'TERMLIAB', 'EQUITY', 'FIXED', 'NONCURRENT', 'CURRENT', 'PREPAYMENT', 'INVENTORY']);
 const ALREADY_COUNTED = /gst|payg|withh|super|wage|payroll|integrated client|\bato\b|rounding|suspense|historical/i;
 const BETWEEN_STORES = /\b(stax|prospect|golden grove)\b/i;
+// A payment to the tax office is GST or tax withheld leaving, whatever account it was coded to: the week already carries both.
+const TAX_OFFICE = /\b(ato|australian tax(ation)? office|tax office|deputy commissioner of taxation)\b/i;
+// Running costs that cannot go away, by the name of the Xero account they are coded to.
+const FIXED_ACCOUNT = /rent|lease|electric|power|\bgas\b|water|insurance|subscription|software|cleaning|accounting|bookkeep|advertis|marketing|repairs|maintenance|bank fee|merchant|interest|\bhire\b|telephone|internet|waste|pest|licen[cs]e|council|rates|security|workcover/i;
 
 /**
  * @returns {Array<{ date, group: 'bank' | 'gst', netCents }>} one row per day and group, oldest first
@@ -48,6 +52,7 @@ export function dailyBankOut({ invoices = [], creditNotes = [], moneyInAndOut = 
     const group = kind.get(l.accountCode);
     // Only what goes out: bills, bank payments and the credits against them. Money received is not counted here.
     if (!group || !l.date || !['bill', 'spend money', 'supplier credit note'].includes(l.source)) continue;
+    if (group === 'bank' && TAX_OFFICE.test(l.contact ?? '')) continue;
     const k = `${l.date}|${group}`;
     by.set(k, (by.get(k) ?? 0) + (group === 'gst' ? l.taxCents : l.debitCents));
   }
@@ -56,51 +61,81 @@ export function dailyBankOut({ invoices = [], creditNotes = [], moneyInAndOut = 
 
 /**
  * The same costs by who was paid, so a week's total can be opened up. Names and amounts only.
- * @returns {Array<{ date, group: 'cos' | 'other' | 'bank', who, netCents }>}
+ * @returns {Array<{ date, group: 'cos' | 'other' | 'bank', who, netCents, fixedKind? }>}  fixedKind: coded to an account that is a fixed cost by its name
  */
 export function costsByPayee({ invoices = [], creditNotes = [], moneyInAndOut = [], accounts = [] }) {
   const kind = new Map();
   for (const a of accounts) {
     if (!a.Code) continue;
-    if (GROUP[a.Type] && !PAYROLL.test(a.Name ?? '')) kind.set(String(a.Code), { group: GROUP[a.Type], name: a.Name ?? '' });
+    if (GROUP[a.Type] && !PAYROLL.test(a.Name ?? '')) kind.set(String(a.Code), { group: GROUP[a.Type], name: a.Name ?? '', fixedKind: GROUP[a.Type] === 'other' && FIXED_ACCOUNT.test(a.Name ?? '') });
     else if (OFF_PL.has(a.Type) && !ALREADY_COUNTED.test(a.Name ?? '') && !BETWEEN_STORES.test(a.Name ?? '')) kind.set(String(a.Code), { group: 'bank', name: a.Name ?? '' });
   }
   const by = new Map();
   for (const l of documentLines({ invoices, creditNotes, moneyInAndOut })) {
     const k = kind.get(l.accountCode);
-    if (!k || !l.date || (k.group === 'bank' && !['bill', 'spend money', 'supplier credit note'].includes(l.source))) continue;
+    if (!k || !l.date || (k.group === 'bank' && (!['bill', 'spend money', 'supplier credit note'].includes(l.source) || TAX_OFFICE.test(l.contact ?? '')))) continue;
     // A bank line with no contact is named by the account it was coded to.
-    const who = String(l.contact ?? k.name ?? '').trim().slice(0, 60) || 'No name in Xero', key = `${l.date}|${k.group}|${who}`;
+    const who = String(l.contact ?? k.name ?? '').trim().slice(0, 60) || 'No name in Xero', key = `${l.date}|${k.group}${k.fixedKind ? '+' : ''}|${who}`;
     by.set(key, (by.get(key) ?? 0) + l.debitCents);
   }
-  return [...by].filter(([, c]) => c !== 0).map(([key, netCents]) => { const [date, group, ...who] = key.split('|'); return { date, group, who: who.join('|'), netCents }; }).sort((a, b) => a.date.localeCompare(b.date) || b.netCents - a.netCents);
+  return [...by].filter(([, c]) => c !== 0).map(([key, netCents]) => { const [date, group, ...who] = key.split('|'); return { date, group: group.replace('+', ''), who: who.join('|'), netCents, ...(group.endsWith('+') ? { fixedKind: true } : {}) }; }).sort((a, b) => a.date.localeCompare(b.date) || b.netCents - a.netCents);
 }
 
 // Zaynn, 2 Dec 2026: fryer oil is weekly and cannot go away, so it is a fixed cost even though Xero holds it with food.
 const ALWAYS_FIXED = [/\bfatman\b/i];
 const payeeKey = (who) => String(who ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
+const yearBack = (today) => new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
+
 /**
- * Who is paid regularly: a payee with running costs or bank payments dated in at least four different months of the
- * year read, or in at least four different weeks of the last ten. These are the fixed costs. Everyone else is an extra.
+ * Who is paid regularly and for a steady amount: a payee with running costs or bank payments dated in at least four different
+ * months of the last year (or four different weeks of the last ten), where most payments sit within a quarter of the usual one.
+ * A lease, a loan repayment, a subscription. A shop bought from often for different amounts each time is not one of these.
  * @returns {string[]} payee keys (lower case, letters and digits)
  */
-export function regularPayees({ invoices = [], creditNotes = [], moneyInAndOut = [], accounts = [], today, minMonths = 4 }) {
-  const recent = new Date(Date.parse(`${today}T00:00:00Z`) - 70 * 86400000).toISOString().slice(0, 10);
+export function regularPayees({ invoices = [], creditNotes = [], moneyInAndOut = [], accounts = [], today, minMonths = 4, payees = null }) {
+  const recent = new Date(Date.parse(`${today}T00:00:00Z`) - 70 * 86400000).toISOString().slice(0, 10), from = yearBack(today);
   const seen = new Map();
-  for (const p of costsByPayee({ invoices, creditNotes, moneyInAndOut, accounts })) {
-    if (p.group === 'cos' || p.netCents <= 0) continue;
-    const s = seen.get(payeeKey(p.who)) ?? { months: new Set(), weeks: new Set() };
+  for (const p of payees ?? costsByPayee({ invoices, creditNotes, moneyInAndOut, accounts })) {
+    if (p.group === 'cos' || p.netCents <= 0 || p.date < from) continue;
+    const s = seen.get(payeeKey(p.who)) ?? { months: new Set(), weeks: new Set(), byDay: new Map() };
     seen.set(payeeKey(p.who), s);
     s.months.add(p.date.slice(0, 7));
+    s.byDay.set(p.date, (s.byDay.get(p.date) ?? 0) + p.netCents);
     if (p.date >= recent) s.weeks.add(Math.floor(Date.parse(`${p.date}T00:00:00Z`) / (7 * 86400000)));
   }
-  return [...seen].filter(([, s]) => s.months.size >= minMonths || s.weeks.size >= 4).map(([k]) => k).sort();
+  const steady = (s) => { const v = [...s.byDay.values()].sort((x, y) => x - y), mid = v[Math.floor(v.length / 2)]; return v.filter((x) => Math.abs(x - mid) <= mid * 0.25).length >= v.length * 0.6; };
+  return [...seen].filter(([, s]) => (s.months.size >= minMonths || s.weeks.size >= 4) && steady(s)).map(([k]) => k).sort();
+}
+
+/** Payees whose spend is mostly food, drinks and packaging: all of their running costs count as COGS, whichever account a line was coded to. */
+export function cosHeavyPayees(payees) {
+  const by = new Map();
+  for (const p of payees) { if (p.group === 'bank') continue; const t = by.get(payeeKey(p.who)) ?? { cos: 0, other: 0 }; t[p.group] += p.netCents; by.set(payeeKey(p.who), t); }
+  return [...by].filter(([, t]) => t.cos > t.other && t.other !== 0).map(([k]) => k).sort();
 }
 
 /** Which of the three piles a payee's line belongs to: 'cos', 'fixed' or 'extras'. */
-export function pileOf(group, who, regular) {
+export function pileOf(group, who, regular, { fixedKind = false, cosHeavy = null } = {}) {
   if (ALWAYS_FIXED.some((r) => r.test(who ?? ''))) return 'fixed';
-  if (group === 'cos') return 'cos';
-  return regular.has(payeeKey(who)) ? 'fixed' : 'extras';
+  if (group === 'cos' || (group === 'other' && cosHeavy?.has(payeeKey(who)))) return 'cos';
+  return fixedKind || regular.has(payeeKey(who)) ? 'fixed' : 'extras';
+}
+
+/**
+ * Every fixed cost with its weekly share, from a year of payees: what was paid over the weeks since it was first seen
+ * (at least thirteen), for anyone still being paid in the last hundred days. The same figure every week until a bill changes.
+ * @returns {Array<{ who, cents }>} biggest first
+ */
+export function fixedShare({ payees, regular, cosHeavy = [], today }) {
+  const reg = new Set(regular), heavy = new Set(cosHeavy), from = yearBack(today), live = new Date(Date.parse(`${today}T00:00:00Z`) - 100 * 86400000).toISOString().slice(0, 10);
+  const by = new Map();
+  for (const p of payees) {
+    if (p.date < from || p.date > today || pileOf(p.group, p.who, reg, { fixedKind: p.fixedKind, cosHeavy: heavy }) !== 'fixed') continue;
+    const t = by.get(p.who) ?? { cents: 0, first: p.date, last: p.date };
+    t.cents += p.netCents; if (p.date < t.first) t.first = p.date; if (p.date > t.last) t.last = p.date;
+    by.set(p.who, t);
+  }
+  const weeks = (t) => Math.max(13, (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${t.first}T00:00:00Z`)) / (7 * 86400000));
+  return [...by].filter(([, t]) => t.last >= live && t.cents > 0).map(([who, t]) => ({ who, cents: Math.round(t.cents / weeks(t)) })).filter((x) => x.cents > 0).sort((a, b) => b.cents - a.cents);
 }

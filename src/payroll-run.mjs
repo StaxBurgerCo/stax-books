@@ -137,11 +137,13 @@ export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, en
     // Pay runs already posted (by Books, or by a person in Xero): remember them for super and for what a salary is.
     for (const summary of list.filter((r) => r.status === 'POSTED' && r.paymentDate >= addDays(today, -120))) {
       const known = state.runs[summary.id];
-      if (known?.status === 'POSTED' && known.totals) continue;
+      // A posted run can be reverted in Xero and posted again with different pay. It is read again whenever Xero's own stamp on it has moved.
+      if (known?.status === 'POSTED' && known.totals && known.updated === summary.updated) continue;
+      if (known?.status === 'POSTED' && known.totals && !known.updated && summary.paymentDate < addDays(today, -45)) { known.updated = summary.updated; continue; }
       const full = await loadPayRun(xero, summary.id);
       for (const p of full.payslips) { if (p.salaryLines.length && !p.lines.length) state.salaryCents[p.employeeId] = p.grossCents; if (!((state.paid ??= {})[p.employeeId] >= full.paymentDate)) state.paid[p.employeeId] = full.paymentDate; }
       if (known?.rates) Object.assign(state.rates, known.rates);
-      state.runs[summary.id] = { ...(known ?? {}), id: full.id, periodStart: full.periodStart, periodEnd: full.periodEnd, paymentDate: full.paymentDate, status: 'POSTED', state: 'posted', postedBy: known?.postedBy ?? 'xero', superCents: full.superCents, holds: [], waiting: null,
+      state.runs[summary.id] = { ...(known ?? {}), id: full.id, periodStart: full.periodStart, periodEnd: full.periodEnd, paymentDate: full.paymentDate, status: 'POSTED', state: 'posted', updated: summary.updated, postedBy: known?.postedBy ?? 'xero', superCents: full.superCents, holds: [], waiting: null,
         totals: { headCount: full.payslips.length, grossCents: full.wagesCents, taxCents: full.taxCents, superCents: full.superCents, netCents: full.netCents } };
     }
     // Two posted pay runs for the same dates: how many people were paid on both. Read once per pair (one call a run), counts only.
@@ -156,7 +158,7 @@ export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, en
       for (const r of same) paidOn.push(new Set(payRunFromXero(await xero.payRun(r.id)).payslips.filter((p) => p.wagesCents > 0 && p.employeeId).map((p) => p.employeeId)));
       const counts = new Map();
       for (const set of paidOn) for (const id of set) counts.set(id, (counts.get(id) ?? 0) + 1);
-      state.sameWeek[k] = { sig, runs: same.length, paid: paidOn.map((s) => s.size), onBoth: [...counts.values()].filter((n) => n > 1).length, people: counts.size };
+      state.sameWeek[k] = { sig, runs: same.length, zero: same.map((r) => r.wagesCents === 0), paid: paidOn.map((s) => s.size), onBoth: [...counts.values()].filter((n) => n > 1).length, people: counts.size };
     }
     // Employees, once a day: leave balances, and who has an end date.
     if (state.leaveReadOn !== today) {
@@ -174,8 +176,9 @@ export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, en
       state.leaving = leaving;
       state.leaveReadOn = today;
     }
-    // Drafts that Xero no longer lists were deleted there.
+    // Drafts that Xero no longer lists were deleted there. So were posted runs that were reverted and removed: Xero's list is the whole truth.
     const listed = new Set(list.map((r) => r.id));
+    if (list.length) for (const [id, r] of Object.entries(state.runs)) if (r.status === 'POSTED' && r.paymentDate >= addDays(today, -120) && !listed.has(id)) delete state.runs[id];
     for (const [id, r] of Object.entries(state.runs)) if (r.status === 'DRAFT' && !listed.has(id)) delete state.runs[id];
     for (const summary of list.filter((r) => r.status === 'DRAFT')) await checkDraft({ site, xero, summary, state, today, tenantId });
 
