@@ -24,6 +24,8 @@ export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, to
     if (['not-closed', 'not-read'].includes(n.status)) { if (n.status === 'not-closed') nights.push({ date: n.date, closed: false }); continue; }
     for (const l of n.lines) tillBy.set(l.tender, (tillBy.get(l.tender) ?? 0) + (l.tillCents ?? 0));
     const cash = n.lines.find((l) => l.tender === 'cash');
+    // A count of nothing against cash the till took is a count that was never entered, not a till that was empty.
+    if (cash && cash.countedCents === 0 && cash.tillCents > 0) cash.countedCents = null;
     if (!cash) { nights.push({ date: n.date, closed: true, tillCents: 0, countedCents: null, differenceCents: null, note: 'No cash line in the close.' }); continue; }
     const floatUnknown = n.flags.some((f) => f.startsWith('Cash float unknown')), takenOut = n.flags.some((f) => f.startsWith('Money was taken out'));
     // A difference is only a fact when the count is clean: the float was entered and nothing was taken out at close.
@@ -49,7 +51,7 @@ export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, to
   if (gaps.length) {
     const sorted = gaps.map((n) => n.gapCents).sort((a, b) => a - b), usual = sorted[Math.floor((sorted.length - 1) / 2)];
     const off = gaps.filter((n) => Math.abs(n.gapCents - usual) > FLOAT_STEADY_CENTS);
-    const steady = usual > 0 && gaps.length >= 7 && (gaps.length - off.length) / gaps.length >= 0.7;
+    const steady = usual > 0 && gaps.length >= 7 && (gaps.length - off.length) / gaps.length >= 0.5;
     float = { nights: gaps.length, lowCents: sorted[0], highCents: sorted.at(-1), usualCents: usual, withinNights: gaps.length - off.length, steady,
       offNights: steady ? off.map((n) => ({ date: n.date, gapCents: n.gapCents, offCents: n.gapCents - usual })) : [],
       offShortCents: steady ? off.filter((n) => n.gapCents < usual).reduce((t, n) => t + n.gapCents - usual, 0) : null, offOverCents: steady ? off.filter((n) => n.gapCents > usual).reduce((t, n) => t + n.gapCents - usual, 0) : null };

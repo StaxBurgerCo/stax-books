@@ -233,7 +233,7 @@ test('an invoice read under an old rule gets today\'s answer: by-weight lines an
   const { rejudge } = await import('../src/live-snapshot.mjs');
   const base = (issues, lines = []) => ({ kind: 'invoice', invoice: { number: 'A-10', lines }, check: { issues }, decision: { action: 'query-supplier', ready: true, why: 'old', reasons: issues.map((i) => i.code) } });
   const weight = base([{ code: 'line-sum', to: 'supplier', sku: 'CH1', message: '"Sample chicken R.W": 1 at 1200 cents is not 63601 cents.' }], [{ sku: 'CH1', qty: 1, unitCents: 1200, lineCents: 63601 }]);
-  assert.equal(rejudge(weight).decision.action, 'file');
+  assert.equal(rejudge(weight).decision.action, 'enter-bill');
   assert.match(rejudge(weight).decision.why, /by weight/);
   assert.match(rejudge(base([{ code: 'duplicate', to: 'supplier', message: 'Looks like a copy of invoice A-10, already entered.' }])).decision.why, /second copy/);
   assert.equal(rejudge(base([{ code: 'duplicate', to: 'supplier', message: 'Looks like a copy of invoice A-08, already entered.' }])).decision.action, 'file');

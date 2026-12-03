@@ -163,7 +163,9 @@ export function rejudge(r) {
     return true;
   });
   if (real.length) return r;
-  return { ...r, decision: { ...d, action: 'file', ready: true, amountCents: 0, reasons: [], why: copy ? 'A second copy of an invoice Books already holds.' : 'Billed by weight and the sums are right. Nothing to ask the supplier.' } };
+  // A copy is filed. A correct invoice is still a bill: ready, like any other.
+  return { ...r, decision: copy ? { ...d, action: 'file', ready: true, amountCents: 0, reasons: [], why: 'A second copy of an invoice Books already holds.' }
+    : { ...d, action: 'enter-bill', ready: true, amountCents: r.invoice?.totalCents ?? d.amountCents ?? 0, reasons: [], why: 'Billed by weight and the sums are right. Nothing to ask the supplier.' } };
 }
 
 const OTHER_STAX = /\bstax\b/i;
