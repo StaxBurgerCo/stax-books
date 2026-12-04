@@ -40,3 +40,7 @@ on both, then compare 12 months through `sharedPnl` before and after: every tota
   supplier: a new Fatman line with no item detail is held. Past lump lines keep the side the bookkeeper chose.
 - A line that describes work done, a hire or rent is never placed by a product word in it. Delivery
   charges on any bill go to 4490 Freight and courier.
+- 4230 Menu development (Zaynn, 4 Dec 2026): Foodland shopping is for trying new menu items. A Foodland
+  line that reads as food, drink, packaging or kitchen smallwares goes to 4230, cleaning to 4340, delivery
+  to 4490; any other line is held and asked about. GST is taken per line from the invoice. Past Foodland
+  lines in Xero keep the account they were coded to.
