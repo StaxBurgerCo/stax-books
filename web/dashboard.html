@@ -120,6 +120,7 @@
   .sum { grid-column: span 12; display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); gap: 12px; }
   /* A box whose figure is good or bad is tinted that colour, as a Workforce day card is. */
   .tile.band, .card.band { background: linear-gradient(135deg, hsl(var(--b) / .26), hsl(var(--b) / .06) 78%), hsl(var(--card) / .5); border-color: hsl(var(--b) / .42); }
+  .pace { padding-top: 12px; padding-bottom: 12px; } .paceline { display: flex; flex-wrap: wrap; gap: 8px 48px; margin-top: 4px; } .paceline .fig { font-size: 24px; font-weight: 700; }
   .sum .tile.on { border-color: hsl(var(--brand) / .7); }
   .weekbar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   .weekbar .pick { display: inline-flex; align-items: center; gap: 4px; }
@@ -407,20 +408,23 @@ function render() {
   const uResult = sel && !many ? (() => { const v = prior.map((w) => w.trueCents ?? w.resultCents).filter((x) => x != null); return v.length === prior.length && v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null; })() : null;
   const share = (c) => (sel && c != null && sel.salesCents > 0 ? `${((c / sel.salesCents) * 100).toFixed(1)}%` : '');
   const against = (key) => { const u = usual(key), c = sel ? val(sel, key) : null; return u == null || c == null ? null : c - u; };
+  const usualPct = (key) => { const v = prior.map((w) => val(w, key)), sales = prior.reduce((a, w) => a + (w.salesCents ?? 0), 0); return prior.length && v.every((x) => x != null) && sales > 0 ? (v.reduce((a, b) => a + b, 0) / sales) * 100 : null; };
+  const move = (d, upIsGood, text) => `<span class="${d === 0 ? '' : (d > 0) === upIsGood ? 'good' : 'crit'}">${d > 0 ? '▲' : d < 0 ? '▼' : ''} ${text}</span>`;
+  const pts = (key, pct) => { const u = usualPct(key); if (many || u == null || pct == null) return ''; const d = Math.round((pct - u) * 10) / 10; return d === 0 ? `Same ${vs}` : `${move(d, false, `${Math.abs(d).toFixed(1)} pts`)} ${vs}`; };
   // The five tiles of the sum. Each has a label, a figure and one line that gives the figure its meaning.
   const tiles = !sel ? [] : (() => {
     const target = (pct) => Math.round((sel.salesCents * pct) / 100), out = [];
     const dSales = against('sales');
     out.push({ key: 'sales', label: 'Sales', cents: sel.salesCents, tone: '', band: !many && dSales != null ? (dSales >= 0 ? 'good' : 'crit') : '', context: many ? `${W(Math.round(sel.salesCents / block.length))} a week` : dSales == null ? '' : `<span class="${dSales >= 0 ? 'good' : 'crit'}">${dSales >= 0 ? '▲' : '▼'} ${W(Math.abs(dSales))}</span> ${vs}` });
     const lab = sel.labourCents - target(snap.targets.labour);
-    out.push({ key: 'labour', label: 'Wages', cents: sel.labourCents, overCents: lab, tone: tone(sel.labourPct, snap.targets.labour), chip: `${sel.labourPct.toFixed(1)}%`, context: `Target ${snap.targets.labour}%` });
+    out.push({ key: 'labour', label: 'Wages', cents: sel.labourCents, overCents: lab, tone: tone(sel.labourPct, snap.targets.labour), chip: `${sel.labourPct.toFixed(1)}%`, context: [pts('labour', sel.labourPct), `Target ${snap.targets.labour}%`].filter(Boolean).join(' · ') });
     const cos = val(sel, 'cos');
-    if (cos != null) { const pct = sel.salesCents > 0 ? Math.round((cos / sel.salesCents) * 1000) / 10 : null; out.push({ key: 'cos', label: 'COGS', cents: cos, overCents: cos - target(snap.targets.food), tone: tone(pct, snap.targets.food), chip: pct == null ? '' : `${pct.toFixed(1)}%`, context: `Target ${snap.targets.food}%` }); }
+    if (cos != null) { const pct = sel.salesCents > 0 ? Math.round((cos / sel.salesCents) * 1000) / 10 : null; out.push({ key: 'cos', label: 'COGS', cents: cos, overCents: cos - target(snap.targets.food), tone: tone(pct, snap.targets.food), chip: pct == null ? '' : `${pct.toFixed(1)}%`, context: [pts('cos', pct), `Target ${snap.targets.food}%`].filter(Boolean).join(' · ') }); }
     for (const [key, label] of hasPiles ? [['fixed', 'Fixed costs'], ['extras', 'Extras']] : [['other', 'Other bills']]) {
       const c = val(sel, key); if (c == null) continue;
       const d = against(key);
-      if (key === 'fixed' && sel.piles?.fixedPaidCents != null) { out.push({ key, label, cents: c, tone: '', context: `${W(sel.piles.fixedPaidCents)} paid ${many ? 'in these weeks' : 'this week'}` }); continue; }
-      out.push({ key, label, cents: c, upCents: d, tone: key === 'extras' && c > 0 ? 'warn' : '', context: many ? `${share(c)} of sales` : d == null ? `${share(c)} of sales` : d === 0 ? `Same ${vs}` : `${d > 0 ? '▲' : '▼'} ${W(Math.abs(d))} ${vs}` });
+      if (key === 'fixed' && sel.piles?.fixedPaidCents != null) { out.push({ key, label, cents: c, tone: '', context: [pts('fixed', sel.salesCents > 0 ? (c / sel.salesCents) * 100 : null), `${share(c)} of sales`].filter(Boolean).join(' · ') }); continue; }
+      out.push({ key, label, cents: c, upCents: d, tone: key === 'extras' && c > 0 ? 'warn' : '', context: many ? `${share(c)} of sales` : d == null ? `${share(c)} of sales` : d === 0 ? `Same ${vs}` : `${move(d, false, W(Math.abs(d)))} ${vs}` });
     }
     return out;
   })();
@@ -478,11 +482,27 @@ function render() {
   const WHO = { sales: 'week by week', labour: 'what is in it', cos: 'who was paid', fixed: 'every bill counted, with its share', extras: 'who was paid', other: 'who was paid' };
   const at = one ? finals.indexOf(one) : -1;
   const weekBar = !sel ? '' : `<div class="weekbar"><div class="pick"><button data-step="-1" aria-label="Week before" ${at <= 0 ? 'disabled' : ''}>‹</button><b>${many ? `${day(sel.weekStart)} to ${day(sel.weekEnd)}` : `${day(one.weekStart)} to ${day(one.weekEnd)}`}</b><button data-step="1" aria-label="Week after" ${at >= finals.length - 1 ? 'disabled' : ''}>›</button></div><span class="span" role="group" aria-label="How much to show"><button data-span="1" aria-pressed="${span === 1}">Week</button><button data-span="4" aria-pressed="${span === 4}">4 weeks</button></span></div>`;
+  // What the week would have made with wages and COGS exactly on their targets, on these sales and these fixed costs and extras.
+  const onTarget = sel && hasPiles && resultCents != null && sel.salesCents > 0 ? Math.round(sel.salesCents * (1 - (snap.targets.labour + snap.targets.food) / 100)) - sel.piles.fixedCents - sel.piles.extrasCents : null;
+  // The week still being traded: sales so far against the same days of the weeks before, and where the week is heading at that rate.
+  const pace = (() => {
+    const open = ks.map((k) => snap.stores[k].openWeek); if (!open.every((o) => o?.daySales?.length)) return null;
+    const dow = (d) => new Date(`${d}T00:00:00Z`).getUTCDay(), usualDay = new Map();
+    for (const k of ks) { const past = (snap.stores[k].payWeeks ?? []).filter((w) => w.final && w.daySales?.length).slice(-4); if (!past.length) return null;
+      for (let n = 0; n < 7; n++) { const v = past.map((w) => w.daySales.find((x) => dow(x.date) === n)?.salesCents).filter((x) => x != null); usualDay.set(n, (usualDay.get(n) ?? 0) + (v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0)); } }
+    const dates = [...new Set(open.flatMap((o) => o.daySales.map((x) => x.date)))].filter((d) => open.every((o) => o.daySales.some((x) => x.date === d))).sort(); if (!dates.length) return null;
+    const soFar = open.reduce((a, o) => a + o.daySales.filter((x) => dates.includes(x.date)).reduce((b, x) => b + x.salesCents, 0), 0), done = new Set(dates.map(dow));
+    const same = Math.round([...done].reduce((a, n) => a + usualDay.get(n), 0)), rest = Math.round([0, 1, 2, 3, 4, 5, 6].filter((n) => !done.has(n)).reduce((a, n) => a + usualDay.get(n), 0));
+    return { from: dates[0], to: dates.at(-1), nights: dates.length, soFar, same, heading: soFar + rest, usual: same + rest };
+  })();
+  const paceBlock = !pace ? '' : `<section class="card pace"><div class="label"><span>This week so far · ${day(pace.from)}${pace.nights > 1 ? ` to ${day(pace.to)}` : ''}</span></div>
+    <div class="paceline"><div><div class="fig">${W(pace.soFar)}</div><div class="context">${move(pace.soFar - pace.same, true, W(Math.abs(pace.soFar - pace.same)))} vs the same days</div></div>
+    ${pace.nights < 7 ? `<div><div class="fig">${W(pace.heading)}</div><div class="context">Heading for · ${move(pace.heading - pace.usual, true, W(Math.abs(pace.heading - pace.usual)))} vs a usual week</div></div>` : ''}</div></section>`;
   const heroBlock = !sel ? '' : `<section class="card feature ${resultCents == null ? '' : `band ${resultCents >= 0 ? 'good' : 'crit'}`}" id="hero">
       <div class="label"><span>${sel.trueCents != null ? 'True profit' : 'Profit before loans'} · ${period}</span></div>
       <div class="strong">${W(resultCents)}</div>
       ${(many ? block : [one]).some((w) => w.nightsMissing > 0) ? `<div class="context" style="margin:4px 0">${((n) => `<span class="crit">${n} night${n === 1 ? '' : 's'} not closed</span>`)((many ? block : [one]).reduce((a, w) => a + (w.nightsMissing ?? 0), 0))}</div>` : ''}
-      <div class="context">${[many ? `${W(Math.round(resultCents / block.length))} a week` : uResult == null ? '' : `<span class="${resultCents >= uResult ? 'good' : 'crit'}">${resultCents >= uResult ? '▲' : '▼'} ${W(Math.abs(resultCents - uResult))}</span> ${vs}`, sel.taxAsideCents == null ? '' : `Set aside for tax and super ${W(sel.taxAsideCents)}`, hasPiles ? '' : `Fixed costs and extras not read from Xero yet${snap.reads?.bank?.state === 'failed' ? `: ${esc(snap.reads.bank.detail)}` : ''}`].filter(Boolean).join(' · ')}</div>
+      <div class="context">${[many ? `${W(Math.round(resultCents / block.length))} a week` : uResult == null ? '' : `<span class="${resultCents >= uResult ? 'good' : 'crit'}">${resultCents >= uResult ? '▲' : '▼'} ${W(Math.abs(resultCents - uResult))}</span> ${vs}`, onTarget == null ? '' : `${move(resultCents - onTarget, true, W(Math.abs(resultCents - onTarget)))} vs target`, sel.taxAsideCents == null ? '' : `Tax and super ${W(sel.taxAsideCents)}`, hasPiles ? '' : `Fixed costs and extras not read from Xero yet${snap.reads?.bank?.state === 'failed' ? `: ${esc(snap.reads.bank.detail)}` : ''}`].filter(Boolean).join(' · ')}</div>
     </section>
     <div class="sum" style="--n:${tiles.length}">${tiles.map((t, n) => `<div class="tile pick ${t.tone && t.key !== 'extras' ? `band ${t.tone}` : ''} ${openLine === t.key ? 'on' : ''}" data-line="${t.key}" tabindex="0" role="button" aria-expanded="${openLine === t.key}"><div class="label" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>${t.label}</span>${t.chip && t.tone ? `<span class="${t.tone}" style="text-transform:none;letter-spacing:0">${t.chip}</span>` : ''}</div><div class="fig">${W(t.cents)}</div><div class="context">${t.context}</div></div>`).join('')}</div>
     ${openTile ? `<section class="card"><div class="label"><span>${openTile.label} · ${WHO[openTile.key]} · ${period}</span><span>${W(openTile.cents)}</span></div>${detail(openTile)}</section>` : ''}`;
@@ -504,9 +524,10 @@ function render() {
       ${levers.length ? `<div class="rows" style="margin-top:8px">${levers.map((l) => `<div class="row lever" data-line="${l.key}" tabindex="0" role="button"><div class="main"><b>${l.title}</b><span style="white-space:normal">${l.text}</span></div><div class="fig ${l.key === 'extras' ? 'warn' : 'crit'}">${W(l.cents)}</div><span class="chev">›</span></div>`).join('')}</div>` : '<div class="strong good">Nothing</div>'}
     </section>`;
   const anyPiles = finals.some((w) => w.piles);
+  const avgSales = finals.length > 1 ? finals.reduce((a, w) => a + w.salesCents, 0) / finals.length : null;
   const liveWeeks = !payWeeks.length ? '' : `<section class="card sec-weeks"><div class="label"><span>Week by week</span><span>${finals.length} final</span></div>
     <div class="scroll" style="margin-top:8px"><table class="weeks"><thead><tr><th>Week</th><th>Sales</th><th>Wages</th><th>COGS</th>${anyPiles ? '<th class="wide">Fixed</th><th class="wide">Extras</th>' : '<th class="wide">Other bills</th>'}<th>True profit</th></tr></thead><tbody>${[...payWeeks].reverse().map((w) => { const cos = val(w, 'cos'), cosPct = cos != null && w.salesCents > 0 ? Math.round((cos / w.salesCents) * 1000) / 10 : null, left = w.trueCents ?? w.resultCents; return w.final
-      ? `<tr class="pick ${block.some((x) => x.weekEnd === w.weekEnd) ? 'on' : ''}" data-week="${w.weekEnd}" tabindex="0" role="button" aria-pressed="${one?.weekEnd === w.weekEnd}"><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td>${W(w.salesCents)}</td><td class="${tone(w.labourPct, snap.targets.labour)}"><i>${w.labourPct.toFixed(1)}%</i></td><td class="${cosPct == null ? '' : tone(cosPct, snap.targets.food)}">${cosPct == null ? '' : `<i>${cosPct.toFixed(1)}%</i>`}</td>${anyPiles ? `<td class="wide">${w.piles ? W(w.piles.fixedCents) : ''}</td><td class="wide">${w.piles ? W(w.piles.extrasCents) : ''}</td>` : `<td class="wide">${w.otherCents == null ? '' : W(w.otherCents)}</td>`}<td class="${left == null ? '' : left < 0 ? 'crit' : 'good'}">${left == null ? '' : `<i>${W(left)}</i>`}</td></tr>`
+      ? `<tr class="pick ${block.some((x) => x.weekEnd === w.weekEnd) ? 'on' : ''}" data-week="${w.weekEnd}" tabindex="0" role="button" aria-pressed="${one?.weekEnd === w.weekEnd}"><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td class="${avgSales == null ? '' : w.salesCents >= avgSales ? 'good' : 'crit'}"><i>${W(w.salesCents)}</i></td><td class="${tone(w.labourPct, snap.targets.labour)}"><i>${w.labourPct.toFixed(1)}%</i></td><td class="${cosPct == null ? '' : tone(cosPct, snap.targets.food)}">${cosPct == null ? '' : `<i>${cosPct.toFixed(1)}%</i>`}</td>${anyPiles ? `<td class="wide">${w.piles ? W(w.piles.fixedCents) : ''}</td><td class="wide">${w.piles ? W(w.piles.extrasCents) : ''}</td>` : `<td class="wide">${w.otherCents == null ? '' : W(w.otherCents)}</td>`}<td class="${left == null ? '' : left < 0 ? 'crit' : 'good'}">${left == null ? '' : `<i>${W(left)}</i>`}</td></tr>`
       : !w.nightsClosed ? '' : `<tr class="open"><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td colspan="${anyPiles ? 6 : 5}"><span class="warn">Not final</span> ${w.nightsClosed} of ${w.days} nights closed at the till</td></tr>`; }).join('')}</tbody></table></div></section>`;
   // Card takings to bank: each night's card total against a card deposit of exactly that amount in Xero.
   const cardStores = ks.filter((k) => snap.stores[k].cardBank);
@@ -523,7 +544,7 @@ function render() {
   const up = last && prev ? last.profitCents - prev.profitCents : 0;
   const salesPct = last && prev ? ((last.salesCents - prev.salesCents) / prev.salesCents) * 100 : 0;
 
-  $('grid').innerHTML = `${weekBar}${heroBlock}${leverBlock}
+  $('grid').innerHTML = `${weekBar}${paceBlock}${heroBlock}${leverBlock}
     <section class="card sec-needs ${holds.some((h) => h.level === 'crit') ? 'urgent' : holds.length ? 'attention' : ''}">
       <div class="label"><span>Needs you</span><span>${holds.length && heldTotal ? money(heldTotal, { whole: true }) + ' waiting' : ''}</span></div>
       ${holds.length ? `<div class="rows" style="margin-top:8px">${needGroups.map((g) => `<details class="need" data-need="${esc(g.key)}" ${openNeeds.has(g.key) ? 'open' : ''}><summary>${g.stores.length === 1 ? tag(g.stores[0]) : ''}<div class="main"><b>${esc(g.who)} <span class="${g.level}" style="margin-left:6px">${g.level === 'crit' ? 'Urgent' : 'To check'}</span></b><span style="color:hsl(var(--muted-foreground))">${esc(g.sub)}</span></div>${g.cents ? `<span class="fig">${money(g.cents, { whole: true })}</span>` : ''}<span class="chev">›</span></summary>
