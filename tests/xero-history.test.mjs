@@ -55,10 +55,10 @@ test('live snapshot: a held invoice Xero already answers is not put to the owner
   const { buildLiveSnapshot } = await import('../src/live-snapshot.mjs');
   const stored = (number, cents, reasons, over = {}) => ({ at: '2026-12-02T01:00:00Z', supplier: null, ...held(number, cents, reasons), decision: { action: 'ask-owner', ready: false, reasons, why: `Sample Forest Foods invoice ${number}: First invoice from a sender that is not a known supplier.` }, ...over });
   const invoiceResults = [stored('OM-90', 63900, ['unknown-supplier']), stored('OM-NEW', 44500, ['unknown-supplier']), stored('OM-BIG', 250000, ['no-order']), stored('OM-91', 10000, ['unknown-supplier']),
-    stored('OM-BANK', 5000, ['unknown-supplier'], { decision: { action: 'ask-owner', urgent: true, reasons: ['unknown-supplier'], why: 'The sender says their bank details have changed.' } })];
+    stored('OM-BANK', 5000, ['unknown-supplier'], { decision: { action: 'ask-owner', urgent: true, reasons: ['unknown-supplier'], why: 'Bank details to confirm' } })];
   const snap = buildLiveSnapshot({ today: '2026-12-03', invoiceResults, deposits: { prospect: { history } } });
-  assert.deepEqual(snap.holds.map((h) => [h.ref, h.kind]), [['OM-BANK', 'The sender says their bank details have changed.'],
-    ['OM-BIG', '$2,500.00 is more than any of their 8 bills in Xero in the last year (the largest was $800.00).'], ['OM-91', 'Xero has this bill as a draft for $92.00, but the invoice says $100.00.']]);
+  assert.deepEqual(snap.holds.map((h) => [h.ref, h.kind]), [['OM-BANK', 'Bank details to confirm'],
+    ['OM-BIG', 'Bigger than their usual bill'], ['OM-91', 'Total differs from Xero']]);
   assert.deepEqual(snap.stores.prospect.invoices, { paid: 0, queued: 2, held: 3 });
   assert.ok(snap.activity.some((a) => a.result === 'Already in Xero, approved.'));
   // Without the history nothing is settled: all five stay with the owner.
