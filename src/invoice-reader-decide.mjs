@@ -71,6 +71,19 @@ export function decide(result, { register = [], knownInvoices = [], limits = {},
   const total = result.invoice?.totalCents ?? 0;
   if (result.bill?.status === 'ready') return d('enter-bill', `${who} invoice ${result.invoice.number} for ${formatCents(total)} matches its order and adds up.`, { ...tag, amountCents: total });
 
+  // A photo of a shop receipt (a supermarket, a hardware shop): bought and paid for over the counter, so there is no order to match, nobody
+  // to pay and no bank details to hold. Books keeps what it read (the lines and the GST) and it is matched to the card or cash line in Xero.
+  // Only when the shop is not a supplier ordered from in Workforce: a paper invoice from one of those takes the usual road below.
+  if (result.message?.from === 'photo-upload' && !result.supplier) {
+    const AT_THE_SHOP = new Set(['no-order', 'unknown-supplier', 'new-sender', 'supplier-not-confirmed']);
+    const left = all.filter((i) => !AT_THE_SHOP.has(i.code));
+    const number = result.invoice?.number ?? '', gst = result.invoice?.gstCents ?? 0;
+    if (left.length && left.every((i) => i.code === 'duplicate')) return d('file', `${who} receipt ${number}: a second photo of a receipt Books already holds.`, tag);
+    if (left.length) return d('ask-owner', `Receipt ${number} from ${who} for ${formatCents(total)}: ${left[0].message} Check the photo against the paper.`, { ...tag, amountCents: total, receipt: true, reasons: left.map((i) => i.code) });
+    return d('file', `Receipt ${number} from ${who} for ${formatCents(total)}, ${gst > 0 ? `with ${formatCents(gst)} GST to claim` : 'with no GST shown'}. Paid at the shop, so there is no order to match and nothing to pay. It is matched to the card or cash line in Xero.`,
+      { ...tag, amountCents: total, gstCents: gst, receipt: true });
+  }
+
   const service = known?.entry.kind === 'service';
   // A business the register knows by its ABN that is not a Workforce supplier is never ordered from there, so no order can match.
   const outsideWorkforce = known?.by === 'abn' && !result.supplier;
