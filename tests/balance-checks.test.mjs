@@ -27,3 +27,12 @@ test('loan mirror: the two files must say the same thing about the loan between 
   assert.deepEqual([out.state, out.differenceCents], ['look', 131300]);
   assert.equal(loanMirror({ prospect: { accounts, rows: [] }, grove }).state, 'unknown');
 });
+
+test('loan between the companies: the lines one file holds and the other does not are what the gap is', async () => {
+  const { loanUnmatched } = await import('../src/balance-checks.mjs');
+  const out = loanUnmatched(
+    [{ date: '2026-09-01', cents: 500000 }, { date: '2026-10-02', cents: 22000 }, { date: '2026-11-01', cents: -100000 }],
+    [{ date: '2026-09-03', cents: -500000 }, { date: '2026-11-05', cents: 100000 }, { date: '2026-06-01', cents: -500000 }]);
+  assert.deepEqual(out, { prospect: [{ date: '2026-10-02', cents: 22000 }], grove: [{ date: '2026-06-01', cents: -500000 }] });
+  assert.deepEqual(loanUnmatched(), { prospect: [], grove: [] });
+});

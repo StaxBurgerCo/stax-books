@@ -129,11 +129,11 @@ function merged(holds) {
     if (h.approveKey || h.area !== 'invoices') { out.set(`${k}|${out.size}`, { ...h, count: 1 }); continue; }
     if (!had) { out.set(k, { ...h, count: 1 }); continue; }
     had.count += 1; had.cents = (had.cents ?? 0) + (h.cents ?? 0);
-    had.detail = `${had.count} invoices${[had.ref, h.ref].every(Boolean) ? ` (${[...new Set([...(had.refs ?? [had.ref]), h.ref])].slice(0, 6).join(', ')})` : ''}. ${String(h.detail ?? '')}`.slice(0, 500);
+    had.detail = `${had.count} ${/statement/i.test(h.kind) ? 'statements' : 'invoices'}${[had.ref, h.ref].every(Boolean) ? ` (${[...new Set([...(had.refs ?? [had.ref]), h.ref])].slice(0, 6).join(', ')})` : ''}. ${String(h.detail ?? '')}`.slice(0, 500);
     had.refs = [...new Set([...(had.refs ?? [had.ref]), h.ref].filter(Boolean))];
     delete had.approveKey; had.ref = null;
   }
-  return [...out.values()].map((h) => (h.count > 1 ? { ...h, who: `${h.who} · ${h.count} invoices` } : h));
+  return [...out.values()].map((h) => (h.count > 1 ? { ...h, who: `${h.who} · ${h.count} ${/statement/i.test(h.kind) ? 'statements' : 'invoices'}` } : h));
 }
 
 /**
@@ -227,7 +227,8 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     const store = NAMES[r.store] ? r.store : null;
     if (!store || !['invoice', 'credit-note', 'statement', 'unreadable', 'bank-notice'].includes(r.kind)) continue;
     const who = r.supplier?.name ?? r.decision?.supplier?.name ?? r.issuer?.name ?? r.message?.from ?? 'Unknown sender';
-    const id = `${store}|${who}|${r.invoice?.number ?? r.message?.subject ?? r.at}`;
+    // A statement has no number: its date and what it says is owing tell two statements apart (the same key the Invoices page uses).
+    const id = r.kind === 'statement' ? `${store}|${who}|statement|${String(r.statement?.date ?? '').slice(0, 10)}|${r.statement?.owingCents ?? r.decision?.amountCents ?? ''}` : `${store}|${who}|${r.invoice?.number ?? r.message?.subject ?? r.at}`;
     if (seen.has(id)) continue;
     seen.add(id);
     const d = r.decision ?? null;

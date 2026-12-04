@@ -142,7 +142,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         : !s ? ['running', 'First run has not finished yet.']
         : s.failed ? ['failed', `Could not check Xero: ${s.failed}`]
         : ['running', `Last run: ${s.entered} entered, ${s.wouldEnter} would be entered once writing is on, ${s.inXero} already in Xero, ${s.cannot} could not be built.`];
-      return { name: 'Bills into Xero', every: 'Every 30 minutes', state: line[0], detail: line[1], at: billsLast.at };
+      return { name: 'Bills into Xero', every: 'Every hour', state: line[0], detail: line[1], at: billsLast.at };
     },
   };
 
