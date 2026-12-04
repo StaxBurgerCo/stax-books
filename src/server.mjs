@@ -120,11 +120,12 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
     };
     return {
       get: (store) => kept.get(store) ?? {},
-      start(store, link, today, fresh = false) {
+      /** partOk: a copy kept from before a restart will do, even without the part left off the disk (only the page that needs that part asks again). */
+      start(store, link, today, fresh = false, { partOk = false } = {}) {
         const e = kept.get(store) ?? {};
         if (e.pending) return e.pending;
         if (low(link)) { if ((!e.read || !whole(e.read)) && !e.error) kept.set(store, { ...e, error: 'Xero\'s calls for today are nearly used up, so this page waits until they are back.', errorAt: now() }); return null; }
-        const old = !e.read || now() - e.read.at > keepMs || !whole(e.read); // a copy from the disk can lack a part the page needs
+        const old = !e.read || now() - e.read.at > keepMs || (!partOk && !whole(e.read)); // a copy from the disk can lack a part the page needs
         if (!fresh && (!old || (e.error && now() - e.errorAt < 120000))) return null;
         const turn = (lines.get(store) ?? Promise.resolve()).then(() => load(store, link, today));
         e.pending = turn.then((read) => { kept.set(store, { read }); keep(); }, (error) => { kept.set(store, { read: e.read, error: String(error?.message ?? error), errorAt: now() }); });
@@ -144,8 +145,11 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   };
   const READING = 'Reading this from Xero now. The first read can take a few minutes. This page refreshes itself.';
   const again = (to) => ({ Refresh: `8; url=${to}` });
+  const notesFile = hosted ? `${env.BOOKS_DATA_DIR ?? './private'}/page-read-bill-notes.json` : null;
   const billNotes = new Map();
-  const paymentReads = behind(2 * 3600000, async (store, link, today) => {
+  if (notesFile) try { for (const [k, v] of Object.entries(JSON.parse(readFileSync(notesFile, 'utf8')))) billNotes.set(k, v); } catch { /* none kept yet */ }
+  const keepNotes = () => { if (notesFile) try { mkdirSync(env.BOOKS_DATA_DIR ?? './private', { recursive: true }); writeFileSync(`${notesFile}.tmp`, JSON.stringify(Object.fromEntries(billNotes))); renameSync(`${notesFile}.tmp`, notesFile); } catch { /* kept in memory */ } };
+  const paymentReads = behind(6 * 3600000, async (store, link, today) => {
     const from = new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
     let read;
     {
@@ -155,13 +159,13 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       try {
         const all = await client.bills({ modifiedSince: now() - 90 * 86400000 }), histories = {};
         // Xero's notes on a bill only change when the bill does, so each is asked for once per change, not on every read.
-        for (const b of billsToTrace(all, 8)) { const k = `${b.InvoiceID}|${b.UpdatedDateUTC ?? ''}`; if (!billNotes.has(k)) { if (billNotes.size > 400) billNotes.clear(); billNotes.set(k, await client.billHistory(b.InvoiceID)); } histories[b.InvoiceID] = billNotes.get(k); }
+        for (const b of billsToTrace(all, 8)) { const k = `${b.InvoiceID}|${b.UpdatedDateUTC ?? ''}`; if (!billNotes.has(k)) { if (billNotes.size > 400) billNotes.clear(); billNotes.set(k, await client.billHistory(b.InvoiceID)); keepNotes(); } histories[b.InvoiceID] = billNotes.get(k); }
         read.flow = billFlow({ bills: all, histories, today });
       } catch (error) { read.flowError = String(error?.message ?? error); }
     }
     return read;
   }, { name: 'payments', forDisk: ({ contacts, ...read }) => read, whole: (read) => Boolean(read.contacts) });
-  const basReads = behind(2 * 3600000, async (store, link, today) => {
+  const basReads = behind(12 * 3600000, async (store, link, today) => {
     let read;
     {
       const client = reader(link, 'payments');
@@ -204,7 +208,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
     const warm = () => {
       const links = linksNow(), today = adelaideDay(now());
       for (const store of STORES) if (links[store]) {
-        paymentReads.start(store, links[store], today, paymentReads.get(store).read?.fromDisk === true); basReads.start(store, links[store], today);
+        // A restart keeps the copies on disk and asks Xero nothing until they are old (4 Dec 2026: a deploy cost 10 to 12 calls a store here).
+        paymentReads.start(store, links[store], today, false, { partOk: true }); basReads.start(store, links[store], today);
         // What each cost is, month by month: read by itself once a day, and straight away for a store that has none.
         if (!low(links[store]) && costsReading[store] !== 'reading' && (!costsSaved?.reports?.[store] || now() - Date.parse(costsSaved.readAt ?? 0) > 20 * 3600000)) readCosts(store);
       }
@@ -448,7 +453,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         const pay = payrollSnapshot((await runs?.liveData?.())?.payroll ?? null, { today });
         const links = linksNow();
         let reading = false;
-        await waitBriefly(STORES.flatMap((store) => (links[store] ? [paymentReads.start(store, links[store], today, fresh), basReads.start(store, links[store], today, fresh)] : [])));
+        await waitBriefly(STORES.flatMap((store) => (links[store] ? [paymentReads.start(store, links[store], today, fresh, { partOk: true }), basReads.start(store, links[store], today, fresh)] : [])));
         for (const store of STORES) {
           if (!links[store]) { out.push({ store, error: 'Xero is not connected for this store.' }); continue; }
           const p = paymentReads.get(store), b = basReads.get(store);
