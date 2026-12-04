@@ -228,7 +228,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     if (!store || !['invoice', 'credit-note', 'statement', 'unreadable', 'bank-notice'].includes(r.kind)) continue;
     const who = r.supplier?.name ?? r.decision?.supplier?.name ?? r.issuer?.name ?? r.message?.from ?? 'Unknown sender';
     // A statement has no number: its date and what it says is owing tell two statements apart (the same key the Invoices page uses).
-    const id = r.kind === 'statement' ? `${store}|${who}|statement|${String(r.statement?.date ?? '').slice(0, 10)}|${r.statement?.owingCents ?? r.decision?.amountCents ?? ''}` : `${store}|${who}|${r.invoice?.number ?? r.message?.subject ?? r.at}`;
+    const id = r.kind === 'statement' ? `${store}|${who}|statement|${String(r.invoice?.date ?? r.statement?.date ?? '').slice(0, 10)}|${r.invoice?.totalCents ?? r.statement?.owingCents ?? r.decision?.amountCents ?? ''}` : `${store}|${who}|${r.invoice?.number ?? r.message?.subject ?? r.at}`;
     if (seen.has(id)) continue;
     seen.add(id);
     const d = r.decision ?? null;

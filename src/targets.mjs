@@ -163,7 +163,7 @@ export function targetsPage({ stores, nav = '', note = '', ok = false, feedOn = 
     if (d <= 0) return `<span class="pill good">on target</span>`;
     return `<span class="pill bad">${(d / 100).toFixed(1)} points over${overCents ? ` · ${whole(overCents)} a week` : ''}</span>`;
   };
-  const line = (name, what, t, a, weekCents, overCents) => `<div class="row"><div class="main"><b>${name} ${pc(t)}${weekCents ? ` <span class="wk">${whole(weekCents)} a week</span>` : ''}</b><span>${what}${a === null ? '' : ` Over the last year ${pc(a)}.`}</span></div>${gap(a, t, overCents)}</div>`;
+  const line = (name, what, t, a, weekCents, overCents) => `<div class="row"><div class="main"><b>${name} ${pc(t)}${weekCents ? ` <span class="wk">${whole(weekCents)} a week</span>` : ''}</b><span>${a === null ? '' : `Last year ${pc(a)}`}</span></div>${gap(a, t, overCents)}</div>`;
   const card = ([store, s]) => {
     const period = s.period ? `${monthName(s.period.from)} to ${monthName(s.period.to)}` : '';
     const suppliers = s.purchases.suppliers.length ? `<details class="sup"><summary>Each supplier's share</summary><table><thead><tr><th scope="col"></th><th scope="col">Now</th><th scope="col">Target</th></tr></thead><tbody>
@@ -180,7 +180,7 @@ export function targetsPage({ stores, nav = '', note = '', ok = false, feedOn = 
         <button class="btn primary" type="submit">Save</button></form></details>
       <p class="sub foot">${period ? `Real figures: ${period}, ${s.period.source === 'xero' ? `read from Xero${s.period.checked ? ' and agreeing with its profit to the cent' : ' (some months do not agree with Xero yet)'}` : 'from the earlier look-only Xero read. Press Read the latest from Xero on Costs to refresh them'}.` : 'No real figures read yet.'}</p></div>`;
   };
-  return `${nav}<h1>Targets</h1><p class="sub">Each target is a share of sales before GST. Workforce holds the roster and the supplier orders to them${feedOn ? '' : ' once its link to Books is switched on'}.</p>
+  return `${nav}<h1>Targets</h1><details class="about"><summary>About this page</summary><p class="sub">Each target is a share of sales before GST. Workforce holds the roster and the supplier orders to them${feedOn ? '' : ' once its link to Books is switched on'}. Wages include super and WorkCover. Food, drinks and packaging is what is bought, not what is used. The usual range for both together is 55 to 60%.</p></details>
     ${note ? `<p class="note ${ok ? 'ok' : ''}" role="${ok ? 'status' : 'alert'}">${esc(note)}</p>` : ''}
     <div class="pair">${Object.entries(stores).map(card).join('')}</div>
     <style>
