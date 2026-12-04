@@ -1,0 +1,67 @@
+// Running COGS for the week in progress: what has been bought so far (invoices read, plus orders placed in Workforce that have no
+// invoice yet) against 35% of what the week is heading to sell, and what to do about it. Pure: no reads, no writes.
+// Every figure is before GST. Orders are valued at the prices on the order, so an order with an unpriced line is counted and flagged.
+
+import { plainPayee } from './week-costs.mjs';
+
+const DAY = 86400000;
+const at = (d) => Date.parse(`${d}T00:00:00Z`);
+/** One business under its different names: the first word of its plain name ("Nice 'n' Fresh - South" and "Nice n Fresh" are both "nice").
+    A first word many businesses share (a place, "fresh", "premium") takes the second word with it. */
+const SHARED = new Set(['adelaide', 'australian', 'australia', 'south', 'north', 'golden', 'national', 'premium', 'fresh', 'sa', 'st', 'city', 'royal', 'sample', 'made']);
+export const supplierKey = (name) => { const w = plainPayee(name).toLowerCase().replace(/^the\s+/, '').replace(/'/g, '').replace(/[^a-z0-9]+/g, ' ').trim().split(' '); return SHARED.has(w[0]) && w[1] ? `${w[0]} ${w[1]}` : w[0] ?? ''; };
+
+/**
+ * @param {object} o
+ * @param {{ weekStart, weekEnd, days: Array<{ date, closed, salesCents, forecastCents }> }} o.week
+ * @param {Array<{ supplier, date, cents }>} o.invoices   goods invoiced this week, before GST (credits negative)
+ * @param {Array<{ supplier, delivery, cents, unpriced }>} o.orders  orders placed in Workforce for delivery this week
+ * @param {Array<{ who, date, group, netCents }>} o.payees  what was paid for goods in the weeks before (group 'cos'), from Xero
+ * @param {string|null} o.payeesFrom  the first day `payees` covers
+ * @param {number} o.targetBp  purchases target in hundredths of a percent of sales (3500 = 35%)
+ * @returns {null | { targetBp, salesSoFarCents, headingCents, budgetCents, invoicedCents, onOrderCents, countedCents, stockCents, expectedCents, roomCents,
+ *   state: 'ok' | 'tight' | 'over' | 'no-sales', trim: { name, overUsualCents } | null, unpricedOrders, suppliers: Array<{ name, invoicedCents, onOrderCents, usualCents, stockCents }> }}
+ */
+export function runningCogs({ week, invoices = [], orders = [], payees = [], payeesFrom = null, targetBp = 3500 }) {
+  if (!week?.days?.length) return null;
+  const inWeek = (d) => d >= week.weekStart && d <= week.weekEnd;
+  const by = new Map();
+  const row = (name) => { const k = supplierKey(name); if (!k) return null; if (!by.has(k)) by.set(k, { name: plainPayee(name), invoices: [], invoicedCents: 0, onOrderCents: 0 }); return by.get(k); };
+  for (const i of invoices) { if (!inWeek(String(i.date ?? '')) || !Number.isInteger(i.cents)) continue; const r = row(i.supplier); if (r) { r.invoices.push(i.date); r.invoicedCents += i.cents; } }
+  let unpricedOrders = 0;
+  for (const o of orders) {
+    if (!inWeek(String(o.delivery ?? '')) || !Number.isInteger(o.cents)) continue;
+    const r = row(o.supplier); if (!r) continue;
+    // An order is covered once an invoice from the same supplier is dated from the day before delivery to three days after.
+    if (r.invoices.some((d) => at(d) >= at(o.delivery) - DAY && at(d) <= at(o.delivery) + 3 * DAY)) continue;
+    r.onOrderCents += o.cents; if (o.unpriced) unpricedOrders += 1;
+  }
+  // What each supplier usually costs in a week, from the weeks Xero holds before this one, and in how many of those weeks they were paid.
+  const before = payees.filter((p) => p.group === 'cos' && p.date < week.weekStart && (!payeesFrom || p.date >= payeesFrom));
+  const first = payeesFrom ?? before.map((p) => p.date).sort()[0] ?? null;
+  const weeks = first ? Math.max(1, Math.round((at(week.weekStart) - at(first)) / (7 * DAY))) : 0;
+  const usual = new Map();
+  for (const p of before) { const k = supplierKey(p.who), u = usual.get(k) ?? { name: plainPayee(p.who), cents: 0, weeks: new Set() }; u.cents += p.netCents; u.weeks.add(Math.floor(at(p.date) / (7 * DAY))); usual.set(k, u); }
+  const usualOf = (k) => (weeks >= 4 && usual.has(k) ? Math.max(0, Math.round(usual.get(k).cents / weeks)) : 0);
+
+  const suppliers = [...by].map(([k, r]) => {
+    const total = r.invoicedCents + r.onOrderCents, u = usualOf(k), often = weeks ? (usual.get(k)?.weeks.size ?? 0) / weeks : 0;
+    // Bought in bulk now and then (a fortnight or a month of drinks at once): a usual week of it is this week's cost, the rest is stock on the shelf.
+    const stockCents = u > 0 && often <= 0.7 && total >= u * 1.8 ? total - u : 0;
+    return { key: k, name: r.name, invoicedCents: r.invoicedCents, onOrderCents: r.onOrderCents, usualCents: u, stockCents };
+  }).filter((s) => s.invoicedCents !== 0 || s.onOrderCents !== 0).sort((a, b) => (b.invoicedCents + b.onOrderCents) - (a.invoicedCents + a.onOrderCents));
+  const sum = (f) => suppliers.reduce((t, s) => t + f(s), 0);
+  const invoicedCents = sum((s) => s.invoicedCents), onOrderCents = sum((s) => s.onOrderCents), stockCents = sum((s) => s.stockCents), countedCents = invoicedCents + onOrderCents - stockCents;
+  // Suppliers bought from most weeks who have not shown up yet this week: their usual week is still to come.
+  const expectedCents = [...usual].filter(([k, u]) => !by.has(k) && weeks >= 4 && u.weeks.size / weeks >= 0.6).reduce((t, [k]) => t + usualOf(k), 0);
+
+  const salesSoFarCents = week.days.reduce((t, d) => t + (d.closed ? d.salesCents ?? 0 : 0), 0);
+  const open = week.days.filter((d) => !d.closed), headingCents = open.every((d) => Number.isInteger(d.forecastCents)) ? salesSoFarCents + open.reduce((t, d) => t + d.forecastCents, 0) : null;
+  const budgetCents = headingCents === null ? null : Math.round((headingCents * targetBp) / 10000);
+  const roomCents = budgetCents === null ? null : budgetCents - countedCents;
+  const state = budgetCents === null ? 'no-sales' : roomCents < 0 ? 'over' : roomCents < expectedCents ? 'tight' : 'ok';
+  const over = suppliers.filter((s) => !s.stockCents && s.usualCents > 0).map((s) => ({ name: s.name, overUsualCents: s.invoicedCents + s.onOrderCents - s.usualCents })).sort((a, b) => b.overUsualCents - a.overUsualCents)[0];
+  return { targetBp, salesSoFarCents, headingCents, budgetCents, invoicedCents, onOrderCents, countedCents, stockCents, expectedCents, roomCents, state,
+    trim: state !== 'ok' && state !== 'no-sales' && over?.overUsualCents > 0 ? over : null, unpricedOrders,
+    suppliers: suppliers.slice(0, 12).map(({ key, ...s }) => s) };
+}

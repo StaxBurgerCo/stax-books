@@ -86,7 +86,7 @@ export function costsByPayee({ invoices = [], creditNotes = [], moneyInAndOut = 
 
 // Zaynn, 2 Dec 2026: fryer oil is weekly and cannot go away, so it is a fixed cost even though Xero holds it with food.
 // Fixed whatever the pattern of payments: the fryer oil, card machine fees (never stock, whichever account they are coded to), and insurance and workers compensation cover (paid in uneven instalments).
-const ALWAYS_FIXED = [/\bfatman\b/i, /\btyro\b/i, /\breturn to work\b/i, /\bwork ?cover\b/i, /\binsurance\b/i, /\bnrma\b/i];
+const ALWAYS_FIXED = [/\bfatman\b/i, /\btyro\b/i, /\breturn to work\b/i, /\bwork ?cover\b/i, /\binsurance\b/i, /\bnrma\b/i, /\bland tax\b/i, /\brevenue ?sa\b/i, /\bcouncil\b/i, /\bcity of\b/i];
 const ALWAYS_COS = [/coca.?cola|\bccep\b|\bmycca\b|\bcca\b/i];
 const payeeKey = (who) => String(who ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 

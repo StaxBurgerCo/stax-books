@@ -3,6 +3,7 @@
 // Nothing here is estimated. A part Books cannot yet work out from real, matched figures (weekly profit,
 // till to bank, the payment run) is left out and the dashboard says so, rather than showing a guess.
 
+import { runningCogs } from './running-cogs.mjs';
 import { nightlySnapshot } from './snapshot.mjs';
 import { nightlyReport, datesBetween } from './nightly-close.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
@@ -124,6 +125,15 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
     const share = [...by].map(([who, cents]) => ({ who, cents: Math.round(cents / full.length) })).filter((x) => x.cents !== 0).sort((a, b) => b.cents - a.cents);
     for (const w of full) { w.piles.fixedPaidCents = w.piles.fixedCents; w.piles.fixedCents = even; w.piles.fixedWeeks = full.length; w.piles.fixedShare = share; if (w.trueCents !== null) w.trueCents += w.piles.fixedPaidCents - even; }
   }
+  // Company income tax, set aside each week so True profit is the full picture (owner, 4 Dec 2026). Each store is its own company, taxed at the
+  // base rate for a small company (25%) on what it made before money that is not a cost (loan and owner money out of the bank). A losing week
+  // sets nothing aside. It is a provision, not the tax return: the accountant's figure for the year replaces it.
+  for (const w of weeks) {
+    if (w.trueCents === null || w.trueCents === undefined) continue;
+    const baseCents = w.trueCents + (w.bankOutCents ?? 0), cents = Math.max(0, Math.round((baseCents * COMPANY_TAX_BP) / 10000));
+    w.incomeTax = { rateBp: COMPANY_TAX_BP, baseCents, cents };
+    w.afterTaxCents = w.trueCents - cents;
+  }
   return weeks;
 }
 
@@ -150,6 +160,7 @@ export function openWeek({ feeds = [], today, toleranceCents = {}, site = null, 
 }
 
 export const SUPER_PAID_TO = '2026-12-04';
+export const COMPANY_TAX_BP = 2500;
 
 /** Lines that say the same thing about the same supplier become one line with a count and the total. */
 function merged(holds) {
@@ -224,8 +235,8 @@ export function withReimbursements(deposits, names = NAMES) {
   return out;
 }
 
-export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, deposits = {}, approvals = {}, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 5000 } }) {
-  const holds = [], stores = {}, activity = [], prices = [], decidedList = [];
+export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, deposits = {}, orders = [], ordersAt = null, purchasesBp = { prospect: 3500, grove: 3500 }, approvals = {}, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 5000 } }) {
+  const holds = [], stores = {}, activity = [], prices = [], decidedList = [], bought = {};
   const paidBack = withReimbursements(deposits);
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
@@ -267,7 +278,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     const cents = Number.isInteger(r.invoice?.totalCents) ? r.invoice.totalCents : Number.isInteger(d?.amountCents) ? d.amountCents : 0;
     // Goods invoiced on a day of the week in progress, before GST, for the rolling count (a service bill such as rent is not a purchase).
     const openDay = (r.kind === 'invoice' || r.kind === 'credit-note') && d?.action !== 'enter-service-bill' && Number.isInteger(r.invoice?.totalCents) ? stores[store].openWeek?.days.find((x) => x.date === String(r.invoice.date ?? '').slice(0, 10)) : null;
-    if (openDay) openDay.purchasesCents = (openDay.purchasesCents ?? 0) + (r.kind === 'credit-note' ? -1 : 1) * (r.invoice.totalCents - (Number.isInteger(r.invoice.gstCents) ? r.invoice.gstCents : 0));
+    if (openDay) { const ex = (r.kind === 'credit-note' ? -1 : 1) * (r.invoice.totalCents - (Number.isInteger(r.invoice.gstCents) ? r.invoice.gstCents : 0)); openDay.purchasesCents = (openDay.purchasesCents ?? 0) + ex; (bought[store] ??= []).push({ supplier: who, date: openDay.date, cents: ex }); }
     let forOwner = d ? d.action === 'ask-owner' : r.forOwner === true || r.kind === 'unreadable';
     // Anything about bank details can never be approved from here: it is settled on the Payees page, by phone.
     const aboutBank = d?.urgent === true || r.freezeSupplier === true || [...(r.flags ?? []), ...(r.check?.issues ?? [])].some((f) => /bank/.test(String(f?.code ?? f)));
@@ -304,6 +315,11 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
       result: decided === 'approved' ? 'Approved by you' : decided === 'set-aside' ? 'Set aside by you' : answered ? settled.why : d ? ACTION[d.action] ?? d.action : ready ? 'Ready' : 'Held' });
   }
 
+  // Running COGS for the week in progress: invoices read plus Workforce orders not yet invoiced, against the purchases target on where the week is heading.
+  for (const key of Object.keys(NAMES)) {
+    const cogs = stores[key].openWeek && runningCogs({ week: stores[key].openWeek, invoices: bought[key] ?? [], orders: orders.filter((o) => o.site === key), payees: paidBack[key].payees ?? [], payeesFrom: deposits[key]?.from ?? null, targetBp: purchasesBp[key] ?? 3500 });
+    if (cogs) stores[key].openWeek.cogs = { ...cogs, ordersAt };
+  }
   const pay = payroll ? payrollSnapshot(payroll, { today }) : null;
   // Payroll: one line per store for super, whatever the checks found and however many pay runs it covers.
   // Xero's own figure for super still owed is the one shown when Xero gives it; otherwise the late pay runs.

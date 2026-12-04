@@ -354,7 +354,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       if (get && path === '/api/dashboard') {
         // The hosted service shows what Books has really read. Sample numbers are only for a laptop, or BOOKS_DASHBOARD=sample.
         if (runs?.liveData && env.BOOKS_DASHBOARD !== 'sample') { const live = await runs.liveData(), jobs = runs.status?.() ?? [], job = (name) => { const j = jobs.find((x) => x.name === name); return j ? { state: j.state, detail: j.detail } : null; };
-          return send(res, 200, plainSnapshot({ ...buildLiveSnapshot({ ...live, approvals: approvals.all(), settings, targets: { labour: targets.get('prospect').wagesBp / 100, food: targets.get('prospect').purchasesBp / 100 } }), reads: { bank: job('Sales money in the bank'), worked: Object.fromEntries(STORES.map((k) => [k, live.payroll?.stores?.[k]?.workedNote ?? live.payroll?.stores?.[k]?.error ?? null])) }, signedIn: access.state === 'ready' })); }
+          return send(res, 200, plainSnapshot({ ...buildLiveSnapshot({ ...live, purchasesBp: { prospect: targets.get('prospect').purchasesBp, grove: targets.get('grove').purchasesBp }, approvals: approvals.all(), settings, targets: { labour: targets.get('prospect').wagesBp / 100, food: targets.get('prospect').purchasesBp / 100 } }), reads: { bank: job('Sales money in the bank'), worked: Object.fromEntries(STORES.map((k) => [k, live.payroll?.stores?.[k]?.workedNote ?? live.payroll?.stores?.[k]?.error ?? null])) }, signedIn: access.state === 'ready' })); }
         const snapshot = buildSnapshot(await loadBooks(), settings);
         return send(res, 200, { ...snapshot, payroll: payrollSnapshot(samplePayroll(snapshot.asOf), { today: snapshot.asOf }), signedIn: access.state === 'ready' });
       }

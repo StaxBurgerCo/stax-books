@@ -6,7 +6,7 @@
 
 import { createInvoiceRun, openInvoiceStore } from './mailbox-run.mjs';
 import { createInvoiceReader } from './invoice-reader.mjs';
-import { workforceBooksLoader } from './workforce-feed.mjs';
+import { workforceBooksLoader, fetchWorkforceFeed } from './workforce-feed.mjs';
 import { fetchCloseFeed } from './kitchen-feed.mjs';
 import { createCloseStore } from './close-store.mjs';
 import { addDays, pullCloses } from './nightly-close.mjs';
@@ -38,6 +38,7 @@ const wholeCents = (value, fallback) => (Number.isInteger(Number(value)) && Numb
 export function createRuns({ env = process.env, mail = null, xero = null, payees = null, approvals = () => ({}), invoiceStore: givenInvoiceStore = null, audit, settings, fetcher = fetch, now = () => Date.now() }) {
   const dataDir = env.BOOKS_DATA_DIR ?? './private';
   const last = { feedError: null, closes: null, closesError: null };
+  const weekOrders = { asked: 0, at: null, orders: [] };
 
   // Supplier invoices. The Workforce price list is not trusted (Zaynn, 28 Nov 2026), so catalogueTrusted stays off.
   const limits = () => ({ perBillCents: wholeCents(env.BOOKS_PER_BILL_CAP_CENTS, 150000), extraChargeCents: wholeCents(env.BOOKS_EXTRA_CHARGE_CENTS, 0), priceToleranceCents: 0 });
@@ -238,11 +239,23 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
     /** What Books has really read, for the dashboard (src/live-snapshot.mjs). No bank details are in any of it. */
     async liveData() {
       const today = env.BOOKS_TODAY ?? adelaideToday(now());
+      // Orders placed in Workforce for delivery this week and next, valued at the prices on the order, for the running COGS. Asked for at most
+      // every ten minutes (it is Workforce, not Xero); the last good answer is kept when Workforce does not answer.
+      if (feedSet && now() - (weekOrders.asked ?? 0) > 10 * 60000) {
+        weekOrders.asked = now();
+        try {
+          const feed = await fetchWorkforceFeed({ baseUrl: env.BOOKS_WORKFORCE_URL, token: env.BOOKS_WORKFORCE_FEED_TOKEN, from: new Date(Date.parse(`${today}T00:00:00Z`) - 8 * 86400000).toISOString().slice(0, 10), fetcher });
+          const names = new Map(feed.suppliers.map((s) => [s.id, s.name]));
+          weekOrders.at = new Date(now()).toISOString();
+          weekOrders.orders = feed.orders.filter((o) => o.status !== 'cancelled').map((o) => ({ site: o.site, supplier: names.get(o.supplier) ?? o.supplier, delivery: o.delivery,
+            cents: Math.round((o.lines ?? []).reduce((t, l) => t + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0) * 100), unpriced: (o.lines ?? []).some((l) => !(Number(l.unitPrice) > 0)) }));
+        } catch { /* the last good answer stands */ }
+      }
       const closesBy = {};
       for (const site of SITES) closesBy[site] = closeStore ? (await closeStore.all(site)).map((c) => c.feed) : [];
       let pay = null;
       try { pay = JSON.parse(await readFile(`${dataDir}/payroll.json`, 'utf8')); } catch { /* no pay run checked yet */ }
-      return { today, closes: closesBy, invoiceResults: invoiceStore?.list(300) ?? [], payroll: pay, deposits: await deposits.all() };
+      return { today, closes: closesBy, invoiceResults: invoiceStore?.list(300) ?? [], payroll: pay, deposits: await deposits.all(), orders: weekOrders.orders, ordersAt: weekOrders.at };
     },
     /** After the confirmed payee list changes: invoices held only for that are read again on the next run. Returns how many. */
     payeesChanged: () => invoiceStore?.forgetWaitingOnPayees?.() ?? 0,
