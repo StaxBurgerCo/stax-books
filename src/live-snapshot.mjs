@@ -39,7 +39,15 @@ export function invoicedPrices(invoiceResults = []) {
 }
 
 // The reason on the line itself: the first sentence, kept short.
-const short = (why) => { const first = String(why).split(/(?<=[.!?])\s/)[0] ?? ''; return first.length > 110 ? `${first.slice(0, 107)}…` : first; };
+// A hold is named in a few words (owner, 4 Dec 2026: a line should explain itself); the full sentence stays in the detail that opens.
+const KINDS = [[/bank details?/i, 'Bank details to confirm'], [/no workforce order|no order matches/i, 'No order matches'], [/no account rule|no account in/i, 'No account for a line'],
+  [/copy of invoice|second copy/i, 'Looks like a copy'], [/could not (be )?read|cannot read/i, 'Could not read it'], [/not on the order/i, 'Item not on the order'],
+  [/does not add up|is not \d+ cents/i, 'Sums do not add up'], [/new sending address|new sender/i, 'New sending address'], [/supplier (is )?not (known|confirmed)|unknown supplier/i, 'Supplier not confirmed'], [/over the cap/i, 'Over the cap'], [/more than any of their/i, 'Bigger than their usual bill'], [/but the invoice says/i, 'Total differs from Xero']];
+const short = (why) => {
+  const first = String(why).split(/(?<=[.!?])\s/)[0] ?? '';
+  const named = KINDS.find(([re]) => re.test(first))?.[1];
+  return named ?? (first.length > 60 ? `${first.slice(0, 57)}…` : first);
+};
 
 const ACTION = { 'enter-bill': 'Ready to enter as a bill', 'enter-service-bill': 'Ready to enter as a bill, no order needed', 'query-supplier': 'Query to the supplier', 'apply-credit': 'Credit to apply',
   'reconcile-statement': 'Statement to check', 'ask-owner': 'Held for you', file: 'Filed, nothing to do' };
@@ -119,6 +127,16 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
   return weeks;
 }
 
+/** The week in progress (Monday to Sunday): sales before GST for each night already closed at the till. Null before the first close of the week. */
+export function openWeek({ feeds = [], today, toleranceCents = {} }) {
+  const t = Date.parse(`${today}T00:00:00Z`), back = (new Date(t).getUTCDay() + 6) % 7, iso = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const weekStart = iso(t - back * 86400000), weekEnd = iso(t + (6 - back) * 86400000);
+  if (!feeds.length || back === 0) return null;
+  const closed = nightlyReport({ feeds, dates: datesBetween(weekStart, iso(t - 86400000)), today, toleranceCents }).nights.filter((n) => !['not-closed', 'not-read'].includes(n.status));
+  if (!closed.length) return null;
+  return { weekStart, weekEnd, daySales: closed.map((n) => ({ date: n.date, salesCents: Math.round((n.lines.reduce((x, l) => x + (l.tillCents ?? 0), 0) * 10) / 11) })) };
+}
+
 /** Lines that say the same thing about the same supplier become one line with a count and the total. */
 function merged(holds) {
   const out = new Map();
@@ -129,11 +147,11 @@ function merged(holds) {
     if (h.approveKey || h.area !== 'invoices') { out.set(`${k}|${out.size}`, { ...h, count: 1 }); continue; }
     if (!had) { out.set(k, { ...h, count: 1 }); continue; }
     had.count += 1; had.cents = (had.cents ?? 0) + (h.cents ?? 0);
-    had.detail = `${had.count} ${/statement/i.test(h.kind) ? 'statements' : 'invoices'}${[had.ref, h.ref].every(Boolean) ? ` (${[...new Set([...(had.refs ?? [had.ref]), h.ref])].slice(0, 6).join(', ')})` : ''}. ${String(h.detail ?? '')}`.slice(0, 500);
+    had.detail = `${had.count} ${h.paper === 'statement' ? 'statements' : 'invoices'}${[had.ref, h.ref].every(Boolean) ? ` (${[...new Set([...(had.refs ?? [had.ref]), h.ref])].slice(0, 6).join(', ')})` : ''}. ${String(h.detail ?? '')}`.slice(0, 500);
     had.refs = [...new Set([...(had.refs ?? [had.ref]), h.ref].filter(Boolean))];
     delete had.approveKey; had.ref = null;
   }
-  return [...out.values()].map((h) => (h.count > 1 ? { ...h, who: `${h.who} · ${h.count} ${/statement/i.test(h.kind) ? 'statements' : 'invoices'}` } : h));
+  return [...out.values()].map((h) => (h.count > 1 ? { ...h, who: `${h.who} · ${h.count} ${h.paper === 'statement' ? 'statements' : 'invoices'}` } : h));
 }
 
 /**
@@ -197,7 +215,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   const paidBack = withReimbursements(deposits);
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
-    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: paidBack[key].costs, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: paidBack[key].payees, regular: deposits[key]?.regular, cosHeavy: deposits[key]?.cosHeavy ?? null, fixedShare: (deposits[key]?.fixedShare ?? null)?.filter((x) => !OTHER_STAX.test(x.who ?? '')) ?? null }),
+    stores[key] = { name, weeks: [], openWeek: openWeek({ feeds: closes[key] ?? [], today, toleranceCents: closeTolerance }), payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: paidBack[key].costs, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: paidBack[key].payees, regular: deposits[key]?.regular, cosHeavy: deposits[key]?.cosHeavy ?? null, fixedShare: (deposits[key]?.fixedShare ?? null)?.filter((x) => !OTHER_STAX.test(x.who ?? '')) ?? null }),
       xeroMonth: deposits[key]?.profit?.month?.proven ? (({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }) => ({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }))(deposits[key].profit.month) : null,
       unreconciled: deposits[key]?.unreconciled ?? null, xeroReadAt: deposits[key]?.at ?? null, takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
       // Card takings against the sales deposits Xero holds: only when both have been read.
@@ -252,7 +270,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
       const fact = settled || aboutBank ? null : historyNote(r, deposits[store]?.history ?? null);
       const why = String(settled?.why ?? [d?.why ?? r.summary ?? r.bill?.heldFor?.[0] ?? '', fact].filter(Boolean).join(' ')).replace(/\s+/g, ' ').trim();
       holds.push({ store, who, kind: short(why) || (r.kind === 'unreadable' ? 'Could not read the invoice' : r.kind === 'statement' ? 'Statement to check' : 'Held'), level: d?.urgent ? 'crit' : 'warn', cents,
-        detail: why.slice(0, 400), ref: r.invoice?.number ?? null, area: 'invoices',
+        detail: why.slice(0, 400), ref: r.invoice?.number ?? null, area: 'invoices', paper: r.kind,
         ...(r.kind === 'invoice' && r.invoice?.number && !aboutBank ? { approveKey: key } : {}) });
     }
     // Price changes are against what the same supplier last invoiced for the item (the price list is built from invoices).

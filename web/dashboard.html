@@ -308,7 +308,7 @@ function render() {
       const kindOf = (h) => String(h.kind).replace(/^.{0,60}?\binvoice\s+\S+(?:\s\/\s\S+)?:\s*/, '');
       const kinds = [...new Set(g.items.map(kindOf))], stores = [...new Set(g.items.map((h) => h.store))];
       const close = g.items[0].area === 'close', n = close ? stores.length : g.items.reduce((t, h) => t + (h.count ?? 1), 0);
-      const thing = close ? 'store' : g.items.every((h) => /statement/i.test(h.kind)) ? 'statement' : g.items[0].area === 'invoices' ? 'invoice' : 'item';
+      const thing = close ? 'store' : g.items.every((h) => h.paper === 'statement' || /statement/i.test(h.kind)) ? 'statement' : g.items[0].area === 'invoices' ? 'invoice' : 'item';
       return { ...g, stores, area: g.items[0].area, level: g.items.some((h) => h.level === 'crit') ? 'crit' : 'warn',
         sub: g.items.length === 1 ? kindOf(g.items[0]) : kinds.length === 1 ? `${n} ${thing}${n === 1 ? '' : 's'} · ${kinds[0]}` : `${n} ${thing}${n === 1 ? '' : 's'} to look at` };
     }).sort((a, b) => (a.level === 'crit' ? 0 : 1) - (b.level === 'crit' ? 0 : 1) || b.cents - a.cents);

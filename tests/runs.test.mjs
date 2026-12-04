@@ -148,7 +148,7 @@ test('live snapshot: Needs you says the reason on each line, merges repeats and 
   const paper = snap.holds.filter((h) => h.who.startsWith('Sample Paper'));
   assert.equal(paper.length, 1);
   assert.equal(paper[0].who, 'Sample Paper · 2 invoices');
-  assert.equal(paper[0].kind, 'Sample Paper says their bank details have changed.');
+  assert.equal(paper[0].kind, 'Bank details to confirm');
   assert.equal(paper[0].cents, 12000);
   assert.match(paper[0].detail, /P-1, P-2/);
   const sup = snap.holds.filter((h) => h.who === 'Super');
