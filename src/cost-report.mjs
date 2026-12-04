@@ -118,7 +118,7 @@ export function costsPage({ saved, view = 'both', month = null, reading = {}, ca
   const have = Object.keys(STORE_NAMES).filter((s) => reports[s]);
   const busy = Object.entries(reading).filter(([, v]) => v === 'reading').map(([s]) => STORE_NAMES[s]);
   const failed = Object.entries(reading).filter(([, v]) => String(v).startsWith('failed')).map(([s, v]) => `${STORE_NAMES[s]}: ${String(v).slice(8)}`);
-  const head = `${nav}<h1>What each cost is</h1><p class="sub">Each month's figures from Xero, laid out on the detailed account list, before GST. Read only: nothing is changed in Xero.</p>
+  const head = `${nav}<h1>What each cost is</h1><details class="about"><summary>About this page</summary><p class="sub">Each month's figures from Xero, laid out on the detailed account list, before GST. Read only: nothing is changed in Xero. The change bubbles compare with the month before. Lines called "not split" hold bills that reached Xero as one amount with no item detail.</p></details>
     ${busy.length ? `<p class="note ok" role="status">Reading ${esc(busy.join(' and '))} from Xero. This takes a few minutes; refresh the page to see it.</p>` : ''}
     ${failed.map((f) => `<p class="note" role="alert">${esc(f)}</p>`).join('')}
     ${canRead ? `<form method="post" action="costs/read" style="margin:0 0 12px"><button class="btn" type="submit"${busy.length ? ' disabled' : ''}>Read the latest from Xero</button>${saved?.readAt ? `<span class="sub" style="margin-left:12px">Last read ${esc(new Date(saved.readAt).toLocaleString('en-AU', { timeZone: 'Australia/Adelaide', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))}</span>` : ''}</form>` : '<p class="sub">Connect each store to Xero on the Connections page first.</p>'}`;
@@ -174,7 +174,7 @@ export function costsPage({ saved, view = 'both', month = null, reading = {}, ca
   return `${head}${tabs}${monthLinks}${tiles}${check}
     ${problems.map((p) => `<p class="note" role="alert">${esc(p.why)}</p>`).join('')}
     ${['sales', ...COST_GROUPS].map(block).join('')}
-    <p class="sub">12 months: sales ${money(yearSales)}, profit ${money(yearNet)} (${pct(yearNet, yearSales)}). ▲ and ▼ compare with ${prev ? monthName(prev, true) : 'the month before'}. Lines called "not split" hold bills that reached Xero as one amount with no item detail.</p>
+    <p class="sub">12 months: sales ${money(yearSales)} · profit ${money(yearNet)} (${pct(yearNet, yearSales)})</p>
     <style>
       .tabs { display: flex; gap: 6px; overflow-x: auto; margin: 4px 0 8px; padding-bottom: 2px; scrollbar-width: none; } .tabs::-webkit-scrollbar { display: none; }
       .tabs a { flex: none; min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--hair); display: inline-flex; align-items: center; color: hsl(var(--muted-foreground)); text-decoration: none; font-size: 13px; }
