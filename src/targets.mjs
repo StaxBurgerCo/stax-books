@@ -163,17 +163,21 @@ export function targetsPage({ stores, nav = '', note = '', ok = false, feedOn = 
     if (d <= 0) return `<span class="pill good">on target</span>`;
     return `<span class="pill bad">${(d / 100).toFixed(1)} points over${overCents ? ` · ${whole(overCents)} a week` : ''}</span>`;
   };
-  const line = (name, what, t, a, weekCents, overCents) => `<div class="row"><div class="main"><b>${name} ${pc(t)}${weekCents ? ` <span class="wk">${whole(weekCents)} a week</span>` : ''}</b><span>${a === null ? '' : `Last year ${pc(a)}`}</span></div>${gap(a, t, overCents)}</div>`;
+  // One half of a store card, as on the Workforce sales card: a big figure, a few words, a thin bar and what the bar is of.
+  const half = (name, t, a, weekCents, overCents) => { const d = a === null ? null : a - t, share = a === null || !t ? null : a / t;
+    return `<div class="half"><div class="label">${name}</div><div class="amt"><b>${a === null ? pc(t) : pc(a)}</b>${d === null ? '<span class="mv">no figure yet</span>' : d <= 0 ? `<span class="mv up">${d === 0 ? 'on target' : `▼ ${(-d / 100).toFixed(1)} points under`}</span>` : `<span class="mv dn">▲ ${(d / 100).toFixed(1)} points over${overCents ? ` · ${whole(overCents)} a week` : ''}</span>`}</div>
+      ${share === null ? '' : `<div class="bar"><i class="${share > 1 ? 'dn' : 'up'}" style="width:${Math.min(100, Math.max(2, share * 100)).toFixed(0)}%"></i></div>`}<div class="cap">${a === null ? 'Target' : `Last year · target <b>${pc(t)}</b>`}${weekCents ? ` · ${whole(weekCents)} a week` : ''}</div></div>`; };
   const card = ([store, s]) => {
     const period = s.period ? `${monthName(s.period.from)} to ${monthName(s.period.to)}` : '';
     const suppliers = s.purchases.suppliers.length ? `<details class="sup"><summary>Each supplier's share</summary><table><thead><tr><th scope="col"></th><th scope="col">Now</th><th scope="col">Target</th></tr></thead><tbody>
       ${s.purchases.suppliers.map((x) => `<tr><th scope="row">${esc(x.name)}</th><td>${pc(x.actualBp)}</td><td>${pc(x.targetBp)}</td></tr>`).join('')}</tbody></table></details>` : '';
     const weeks = s.payWeeks.length ? `<details class="sup"><summary>Real pay weeks</summary><table><thead><tr><th scope="col">Week ending</th><th scope="col">Sales</th><th scope="col">Wages</th></tr></thead><tbody>
       ${s.payWeeks.map((w) => `<tr><th scope="row">${dayName(w.weekEnd)}</th><td>${whole(w.salesCents)}</td><td>${w.labourBp > s.wages.targetBp ? `<span class="pill bad">${pc(w.labourBp)}</span>` : pc(w.labourBp)}</td></tr>`).join('')}</tbody></table></details>` : '';
-    return `<div class="card"><div class="label">${STORE_NAMES[store]}${s.weeklySalesCents ? ` · sales ${whole(s.weeklySalesCents)} a week` : ''}</div>
-      ${line('Wages', 'Wages with super and WorkCover.', s.wages.targetBp, s.wages.actualBp, s.weekly?.wagesCents, s.weekly?.wagesOverCents)}
-      ${line('Food, drinks and packaging', 'What is bought, not what is used.', s.purchases.targetBp, s.purchases.actualBp, s.weekly?.purchasesCents, s.weekly?.purchasesOverCents)}
-      ${line('Both together', 'The usual range is 55 to 60%.', s.primeTargetBp, s.primeActualBp, null, null)}
+    const over = s.primeActualBp === null ? null : s.primeActualBp - s.primeTargetBp, tone = over === null ? '' : over <= 0 ? 'good' : over <= 200 ? 'warn' : 'bad';
+    return `<div class="card pcard ${tone}"><div class="phead"><b>${STORE_NAMES[store]}</b>${s.weeklySalesCents ? `<span class="pill ${tone}">Sales ${whole(s.weeklySalesCents)} a week</span>` : ''}</div><div class="halves">
+      ${half('Wages', s.wages.targetBp, s.wages.actualBp, s.weekly?.wagesCents, s.weekly?.wagesOverCents)}
+      ${half('Food, drinks and packaging', s.purchases.targetBp, s.purchases.actualBp, s.weekly?.purchasesCents, s.weekly?.purchasesOverCents)}
+      ${half('Both together', s.primeTargetBp, s.primeActualBp, null, null)}</div>
       ${suppliers}${weeks}
       <details class="sup"><summary>Change ${STORE_NAMES[store]}'s targets</summary><form method="post" action="targets" class="set"><input type="hidden" name="store" value="${store}">
         <label>Wages %<input name="wages" inputmode="decimal" value="${s.wages.targetBp / 100}" required></label><label>Food, drinks and packaging %<input name="purchases" inputmode="decimal" value="${s.purchases.targetBp / 100}" required></label>
@@ -184,6 +188,13 @@ export function targetsPage({ stores, nav = '', note = '', ok = false, feedOn = 
     ${note ? `<p class="note ${ok ? 'ok' : ''}" role="${ok ? 'status' : 'alert'}">${esc(note)}</p>` : ''}
     <div class="pair">${Object.entries(stores).map(card).join('')}</div>
     <style>
+      .pcard.good, .pcard.warn, .pcard.bad { background: linear-gradient(135deg, hsl(var(--t) / .2), hsl(var(--t) / .04) 70%), hsl(var(--card)); border-color: hsl(var(--t) / .45); } .pcard.good { --t: var(--good); } .pcard.warn { --t: var(--warn); } .pcard.bad { --t: var(--critical); }
+      .phead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; margin-bottom: 10px; } .half .cap b { color: hsl(var(--foreground)); font-weight: 600; } .phead b { font-size: 17px; font-weight: 600; }
+      .halves { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px 28px; padding-bottom: 14px; } .half { min-width: 0; } .half .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .half .amt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; } .half .amt b { font-size: 26px; line-height: 34px; font-weight: 600; font-variant-numeric: tabular-nums; }
+      .half .mv { font-size: 14px; font-weight: 600; color: hsl(var(--muted-foreground)); } .half .mv.up { color: hsl(var(--good)); } .half .mv.dn { color: hsl(var(--critical)); }
+      .half .bar { margin-top: 2px; height: 6px; border-radius: 999px; overflow: hidden; background: hsl(var(--muted)); } .half .bar i { display: block; height: 100%; border-radius: 999px; background: hsl(var(--good)); } .half .bar i.dn { background: hsl(var(--critical)); }
+      .half .cap { margin-top: 4px; font-size: 11px; color: hsl(var(--muted-foreground)); }
       .wk { font-weight: 400; color: hsl(var(--muted-foreground)); font-size: 12px; margin-left: 6px; }
       details.sup { border-top: 1px solid var(--hair); } details.sup summary { list-style: none; cursor: pointer; min-height: 44px; display: flex; align-items: center; color: hsl(var(--muted-foreground)); font-size: 13px; } details.sup summary::-webkit-details-marker { display: none; }
       details.sup summary::before { content: '▸ '; white-space: pre; } details.sup[open] summary::before { content: '▾ '; }

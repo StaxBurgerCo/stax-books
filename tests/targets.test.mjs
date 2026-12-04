@@ -86,8 +86,8 @@ test('the page says each target, what it is now and how far over', () => {
   targets.set('prospect', { wages: '22', purchases: '35' }, '2026-12-02T00:00:00.000Z');
   const stores = buildTargets({ targets, reports: { prospect: report } });
   const html = targetsPage({ stores, feedOn: true });
-  assert.match(html, /Wages 22\.0%/);
-  assert.match(html, /Last year 25\.0%/);
+  assert.match(html, /target <b>22\.0%/);
+  assert.match(html, /<b>25\.0%<\/b>/);
   assert.match(html, /3\.0 points over · \$\d/);
   assert.match(html, /Made Up Wholesale<\/th><td>20\.0%<\/td><td>17\.5%/);
   assert.match(html, /Golden Grove/);
