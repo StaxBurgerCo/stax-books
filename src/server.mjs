@@ -34,6 +34,7 @@ import { balanceChecks, loanMirror } from './balance-checks.mjs';
 import { documentLines } from './xero-audit.mjs';
 import { basWorking, taxSetup, statementPeriods, statementDue } from './bas-working.mjs';
 import { taxPrompts } from './tax-prompts.mjs';
+import { createPhotoUploads, createUploadAccess, UPLOAD_STORES, UPLOAD_TYPES, MAX_UPLOAD_BYTES } from './photo-uploads.mjs';
 import { profitFromXero } from './xero-profit.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
@@ -236,7 +237,10 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
     setInterval(warm, 3600000).unref();
   }
   const approvals = openApprovals({ file: `${env.BOOKS_DATA_DIR ?? './private'}/approvals.json` });
-  if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, xero, payees, approvals: () => approvals.all(), audit, settings, fetcher, now });
+  // Photos of paper invoices sent from a phone, read by the invoice run like one more mailbox for each store.
+  const photos = createPhotoUploads({ dir: `${env.BOOKS_DATA_DIR ?? './private'}/photo-uploads`, now });
+  const uploadAccess = createUploadAccess({ key: env.BOOKS_KEY ?? '', feedSecret: env.BOOKS_WORKFORCE_FEED_TOKEN ?? '', hosted, now });
+  if (!runs && hosted && access.state === 'ready') runs = createRuns({ env, mail, xero, payees, photoBoxes: photos.boxes(), approvals: () => approvals.all(), audit, settings, fetcher, now });
   const stopRuns = startRuns && runs ? runs.start() : null;
   // What each cost is, month by month (src/cost-report.mjs). Read from Xero only when the owner asks, kept on the data disk.
   const costsFile = `${env.BOOKS_DATA_DIR ?? './private'}/cost-report.json`;
@@ -352,6 +356,26 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       // The Stax icon for the browser tab and the phone's home screen, the same one Workforce uses. Open to anyone: it is only the logo.
       if (get && ['/favicon.ico', '/favicon.png', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'].includes(path)) {
         return send(res, 200, await readFile(`${webDir}${path.startsWith('/apple') ? 'apple-touch-icon.png' : 'favicon.png'}`), 'image/png', { 'cache-control': 'public, max-age=86400' });
+      }
+      // Take photo: open to a phone that came through Workforce's signed link (or to the owner), and to nobody else. It can add a photo and nothing more.
+      if (path === '/upload') {
+        const ticket = get ? url.searchParams.get('t') : null;
+        if (ticket) { const cookie = uploadAccess.fromTicket(ticket); return cookie ? redirect(res, 'upload', { 'set-cookie': cookie }) : page(res, 403, 'Take photo', uploadShut()); }
+        const who = uploadAccess.allowed(req) ?? (access.state === 'ready' && access.signedIn(req) ? { who: 'owner' } : null);
+        if (!who) return get ? page(res, 403, 'Take photo', uploadShut()) : send(res, 401, { error: 'Open Take photo from Workforce first.' });
+        if (get) return page(res, 200, 'Take photo', uploadPage(photos.list(6)));
+        if (req.method !== 'POST') return send(res, 405, { error: 'Not allowed.' });
+        if (!sameSite(req)) return send(res, 403, { error: 'Not allowed.' });
+        if (photos.count(now() - 3600000) >= 80) return send(res, 429, { error: 'Too many photos this hour. Try again later.' });
+        const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase(), store = String(req.headers['x-store'] ?? '');
+        if (!UPLOAD_TYPES[type]) return send(res, 415, { error: 'That is not a photo or a PDF.' });
+        const chunks = []; let size = 0;
+        for await (const chunk of req) { size += chunk.length; if (size > MAX_UPLOAD_BYTES) return send(res, 413, { error: 'That file is too large.' }); chunks.push(chunk); }
+        try {
+          const kept = photos.add({ store, type, data: Buffer.concat(chunks), who: who.who });
+          if (!kept.again) audit.record({ store, action: 'received:invoice-photo', mode: settings.mode, actor: who.who, detail: { id: kept.id, bytes: size, type } });
+          return send(res, 200, { ok: true, again: kept.again });
+        } catch (error) { return send(res, error.status ?? 400, { error: error.status ? error.message : 'Not sent. Try again.' }); }
       }
       if (path === '/login') {
         if (get) return page(res, 200, 'Sign in', loginForm());
@@ -845,6 +869,44 @@ const payeesPage = (list, note, ok) => `${nav('payees')}<h1>Payees</h1>
 const loginForm = (problem = '') => `<div class="signin"><form method="post" action="login" class="card"><h1>Stax Books</h1><p class="sub">Owner only</p>${noteLine(problem, false)}
   <label for="p" style="margin-top:0">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus><button class="btn primary" type="submit">Sign in</button></form></div>`;
 
+// The one page a store's senior people open from Workforce: pick the store, take the photo, done. It shows no figures and links nowhere.
+const uploadShut = () => `<h1>Take photo</h1><p class="sub">Open this from Workforce: Books tab, Take photo. The link in Workforce signs this phone in for 30 days.</p>`;
+const uploadPage = (recent) => `<h1>Take photo</h1><p class="sub">Photograph a paper invoice or docket. It goes straight to Books.</p>
+<div class="card" style="padding-bottom:16px"><div class="label">Store</div>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">${Object.entries(UPLOAD_STORES).map(([k, name]) => `<button class="btn" type="button" data-store="${k}">${esc(name)}</button>`).join('')}</div>
+<label class="btn primary" for="cam" style="width:100%;min-height:64px;font-size:17px">Take photo</label><input id="cam" type="file" accept="image/*" capture="environment" hidden>
+<label class="btn" for="pick" style="width:100%;margin-top:8px">Choose from this phone</label><input id="pick" type="file" accept="image/*,application/pdf" multiple hidden>
+<div id="log" aria-live="polite" style="margin-top:10px"></div></div>
+<div class="card" style="padding-bottom:12px"><div class="label">Sent lately</div>${recent.length ? recent.map((m) => `<div class="row"><div class="main"><b style="font-weight:500">${esc(UPLOAD_STORES[m.store] ?? m.store)}</b><span>${esc(new Date(m.at).toLocaleString('en-AU', { timeZone: 'Australia/Adelaide', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))}</span></div></div>`).join('') : '<p class="sub" style="margin:0">Nothing yet.</p>'}</div>
+<script>(() => {
+  let store = null; try { store = localStorage.getItem('books-upload-store'); } catch {}
+  const buttons = [...document.querySelectorAll('[data-store]')], log = document.getElementById('log');
+  const show = () => buttons.forEach((b) => { const on = b.dataset.store === store; b.style.background = on ? 'hsl(var(--brand))' : 'none'; b.style.color = on ? '#121212' : 'inherit'; b.setAttribute('aria-pressed', on); });
+  buttons.forEach((b) => b.addEventListener('click', () => { store = b.dataset.store; try { localStorage.setItem('books-upload-store', store); } catch {} show(); }));
+  show();
+  const line = (text) => { const d = document.createElement('div'); d.className = 'row'; d.textContent = text; log.prepend(d); return d; };
+  // A phone photo is far bigger than a reading needs: it is made smaller here before it is sent.
+  // Read as a data: address, the only kind of picture this page's own rules let it load.
+  const smaller = (file) => new Promise((done, fail) => { const img = new Image(), reader = new FileReader();
+    img.onload = () => { const k = Math.min(1, 2200 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); c.toBlob((b) => (b ? done(b) : fail(new Error('no picture'))), 'image/jpeg', 0.85); };
+    img.onerror = () => fail(new Error('no picture')); reader.onerror = () => fail(new Error('no picture'));
+    reader.onload = () => { img.src = reader.result; }; reader.readAsDataURL(file); });
+  const sendAll = async (input) => {
+    const files = [...input.files]; input.value = '';
+    if (!store) { line('Pick the store first.'); return; }
+    for (const file of files) {
+      const row = line('Sending...');
+      try {
+        const pdf = file.type === 'application/pdf', body = pdf ? file : await smaller(file);
+        const r = await fetch('upload', { method: 'POST', headers: { 'content-type': pdf ? 'application/pdf' : 'image/jpeg', 'x-store': store }, body });
+        const out = await r.json().catch(() => ({}));
+        row.textContent = r.ok ? (out.again ? 'Already sent, not sent twice.' : 'Sent. Books reads it within 15 minutes.') : (out.error || 'Not sent. Try again.');
+      } catch { row.textContent = 'Not sent. Check the signal and try again.'; }
+    }
+  };
+  for (const id of ['cam', 'pick']) document.getElementById(id).addEventListener('change', (e) => sendAll(e.target));
+})();</script>`;
 const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="robots" content="noindex"><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><title>${esc(title)} · Stax Books</title><style>
   :root { --background: 0 0% 7%; --foreground: 0 0% 94%; --card: 0 0% 10%; --muted: 0 0% 18%; --muted-foreground: 0 0% 62%; --border: 0 0% 25%; --hair: #ffffff14; --brand: 45 86% 56%; --good: 142 55% 45%; --warn: 28 95% 55%; --critical: 0 84% 55%; }
   * { box-sizing: border-box; }

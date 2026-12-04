@@ -35,7 +35,7 @@ const wholeCents = (value, fallback) => (Number.isInteger(Number(value)) && Numb
  *   audit, settings  the audit log and the Books settings (mode, paused)
  * @returns {{ invoices, closes, start(): () => void, status(): Array<{ name, state: 'running'|'waiting'|'failed', detail }> }}
  */
-export function createRuns({ env = process.env, mail = null, xero = null, payees = null, approvals = () => ({}), invoiceStore: givenInvoiceStore = null, audit, settings, fetcher = fetch, now = () => Date.now() }) {
+export function createRuns({ env = process.env, mail = null, xero = null, payees = null, approvals = () => ({}), invoiceStore: givenInvoiceStore = null, photoBoxes = [], audit, settings, fetcher = fetch, now = () => Date.now() }) {
   const dataDir = env.BOOKS_DATA_DIR ?? './private';
   const last = { feedError: null, closes: null, closesError: null };
   const weekOrders = { asked: 0, at: null, orders: [] };
@@ -47,7 +47,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
     onError: (error) => { last.feedError = String(error?.message ?? error); } });
   const reader = createInvoiceReader({ apiKey: env.ANTHROPIC_API_KEY ?? '', fetcher });
   const invoiceStore = givenInvoiceStore ?? (mail ? openInvoiceStore(env.BOOKS_INVOICE_DB ?? `${dataDir}/invoices.sqlite`) : null);
-  const invoices = mail ? createInvoiceRun({ mailboxes: Object.values(mail), reader, store: invoiceStore, audit, settings, fetcher, now,
+  const invoices = mail ? createInvoiceRun({ mailboxes: [...Object.values(mail), ...photoBoxes], reader, store: invoiceStore, audit, settings, fetcher, now,
     loadInvoiceBooks: async () => { last.feedError = null; return loadInvoiceBooks(); } }) : null;
 
   // Till closes.
