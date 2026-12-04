@@ -46,7 +46,7 @@ test('server: the Due page lists known money out per store from look-only reads 
     const signIn = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password: PASSWORD }) });
     const cookie = signIn.headers.get('set-cookie').split(';')[0];
     const html = await (await fetch(`${base}/due`, { headers: { cookie } })).text();
-    for (const text of ['Prospect · $321.50 known', '1 supplier bill due in the week of', 'could not read the pay runs', 'Xero is not connected for this store.', 'not a cash position']) assert.ok(html.includes(text), text);
+    for (const text of ['Known to pay</div><div class="amt"><b>$321.50', '1 supplier bill due in the week of', 'could not read the pay runs', 'Xero is not connected for this store.', 'not a cash position']) assert.ok(html.includes(text), text);
     assert.ok(calls.every((c) => c.startsWith('GET ')));
   } finally { server.close(); }
 });
