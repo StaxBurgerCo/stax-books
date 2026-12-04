@@ -243,6 +243,8 @@ let openWeek = null;
 let openLine = null;
 // How much is in view: one week, or four weeks added together so that the timing of bills and pay runs evens out.
 let span = 1;
+// The week being traded is in view until another week is picked.
+let live = true;
 const $ = (id) => document.getElementById(id);
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -383,8 +385,27 @@ function render() {
   const topList = (title, list, total) => (!list?.length ? '' : `<div><div class="label" style="display:flex;justify-content:space-between"><span>${title}</span><span>${total == null ? '' : money(total, { whole: true })}</span></div>${list.slice(0, 8).map(topRow).join('')}${list.length > 8 ? `<details class="more"><summary>${list.length - 8} more · ${money(list.slice(8).reduce((t, p) => t + p.cents, 0), { whole: true })}</summary>${list.slice(8).map(topRow).join('')}</details>` : ''}</div>`);
   // One week is in view at a time: the newest final week until another is picked in the table.
   // The page is one sum: Sales less Wages, COGS, Fixed costs and Extras. Fixed costs are whoever is paid regularly, and loans.
+  const paceFor = (ks) => {
+    const open = ks.map((k) => snap.stores[k].openWeek); if (!open.every((o) => o?.days?.length)) return null;
+    const dow = (d) => new Date(`${d}T00:00:00Z`).getUTCDay(), usualDay = new Map(); let haveUsual = true;
+    for (const k of ks) { const past = (snap.stores[k].payWeeks ?? []).filter((w) => w.final && w.daySales?.length).slice(-4); if (!past.length) { haveUsual = false; break; }
+      for (let n = 0; n < 7; n++) { const v = past.map((w) => w.daySales.find((x) => dow(x.date) === n)?.salesCents).filter((x) => x != null); usualDay.set(n, (usualDay.get(n) ?? 0) + (v.length ? v.reduce((p, q) => p + q, 0) / v.length : 0)); } }
+    const add = (rows, f) => (rows.every((r) => r?.[f] != null) ? rows.reduce((t, r) => t + r[f], 0) : null);
+    const days = open[0].days.map((d0) => { const rows = open.map((o) => o.days.find((x) => x.date === d0.date)), closed = rows.every((r) => r?.closed && r.salesCents != null);
+      return { date: d0.date, closed, sales: closed ? add(rows, 'salesCents') : null, forecast: add(rows, 'forecastCents'), wages: add(rows, 'wagesCents'), rostered: rows.some((r) => r?.wagesBasis === 'rostered'), purchases: add(rows, 'purchasesCents'), usual: haveUsual ? Math.round(usualDay.get(dow(d0.date))) : null }; });
+    const done = days.filter((d) => d.closed), left = days.filter((d) => !d.closed); if (!done.length) return null;
+    const tot = (rows, f) => (rows.every((d) => d[f] != null) ? rows.reduce((t, d) => t + d[f], 0) : null);
+    const soFar = tot(done, 'sales'), fSoFar = tot(done, 'forecast'), uSoFar = tot(done, 'usual'), fLeft = tot(left, 'forecast'), uLeft = tot(left, 'usual');
+    const rest = left.length ? fLeft ?? uLeft : 0;
+    return { days, done, soFar, fSoFar, uSoFar, wages: tot(done, 'wages'), purchases: tot(done, 'purchases'), heading: rest == null ? null : soFar + rest, fWeek: tot(days, 'forecast'), uWeek: tot(days, 'usual'), byForecast: left.length > 0 && fLeft != null };
+  };
+  const cogsOf = (keys) => { const cs = keys.map((k) => snap.stores[k].openWeek?.cogs); if (!cs.every((c) => c && c.state !== 'no-sales')) return null; const t = (f) => cs.reduce((a, c) => a + (c[f] ?? 0), 0);
+    const trims = cs.map((c) => c.trim).filter(Boolean).sort((a, b) => b.overUsualCents - a.overUsualCents); return { budget: t('budgetCents'), counted: t('countedCents'), room: t('roomCents'), stock: t('stockCents'), onOrder: t('onOrderCents'), invoiced: t('invoicedCents'), trim: trims[0] ?? null, pct: cs[0].targetBp / 100 }; };
+  // The week being traded is a week like any other on this page: picked by default, with every figure a running one.
+  const pace = paceFor(ks), runCogs = pace ? cogsOf(ks) : null;
+  const running = live && span === 1 && pace ? { running: true, final: false, weekStart: snap.stores[ks[0]].openWeek.weekStart ?? pace.days[0].date, weekEnd: snap.stores[ks[0]].openWeek.weekEnd ?? pace.days.at(-1).date, salesCents: pace.soFar, labourCents: pace.wages ?? 0, labourPct: pace.wages != null && pace.soFar > 0 ? Math.round((pace.wages / pace.soFar) * 1000) / 10 : 0, cosCents: runCogs?.counted ?? pace.purchases ?? null, otherCents: null, resultCents: null, trueCents: null, nightsMissing: 0, runs: [] } : null;
   const finals = payWeeks.filter((w) => w.final);
-  const one = finals.find((w) => w.weekEnd === openWeek) ?? lastWeek ?? null;
+  const one = running ?? finals.find((w) => w.weekEnd === openWeek) ?? lastWeek ?? null;
   const block = !one ? [] : [...finals.filter((w) => w.weekEnd < one.weekEnd).slice(-(span - 1)), one].slice(-span);
   const W = (n) => money(n, { whole: true });
   const sumWeeks = (ws) => {
@@ -399,12 +420,12 @@ function render() {
   const many = span > 1 && block.length > 1;
   const sel = !one ? null : many ? sumWeeks(block) : one;
   // A single week is read against the weeks before it. A block of weeks is read against the targets only.
-  const prior = sel && !many ? finals.filter((w) => w.weekEnd < sel.weekEnd).slice(-4) : [];
+  const prior = sel && !many ? finals.filter((w) => running || w.weekEnd < sel.weekEnd).slice(-4) : [];
   const priorWord = prior.length === 1 ? 'the week before' : `the ${prior.length} weeks before`, vs = prior.length === 1 ? 'vs last week' : `vs ${prior.length} weeks`;
   const expectedRuns = ks.length * (many ? block.length : 1);
   // A pay run posted at $0 (to move Xero's calendar on) is not a second pay.
   const paidRuns = (sel?.runs ?? []).filter((r) => r.grossCents > 0);
-  const period = !sel ? '' : many ? `${block.length} weeks to ${day(sel.weekEnd)}` : `week to ${day(sel.weekEnd)}`;
+  const period = !sel ? '' : running ? 'this week' : many ? `${block.length} weeks to ${day(sel.weekEnd)}` : `week to ${day(sel.weekEnd)}`;
   // The figure for a pile in a week, and who it was paid to. Until Xero's payees are read there is one pile, "Other bills".
   const val = (w, key) => (key === 'sales' ? w.salesCents : key === 'labour' ? w.labourCents : key === 'cos' ? w.piles?.cosCents ?? w.cosCents : key === 'fixed' ? w.piles?.fixedCents ?? null : key === 'extras' ? w.piles?.extrasCents ?? null : key === 'other' ? w.otherCents : null);
   const paid = (w, key) => w.piles?.top?.[key] ?? w.top?.[key] ?? null;
@@ -423,11 +444,11 @@ function render() {
   const tiles = !sel ? [] : (() => {
     const target = (pct) => Math.round((sel.salesCents * pct) / 100), out = [];
     const dSales = against('sales');
-    out.push({ key: 'sales', label: 'Sales', cents: sel.salesCents, ref: many ? null : usual('sales'), cap: 'usual week', up: true, tone: '', band: !many && dSales != null ? (dSales >= 0 ? 'good' : 'crit') : '', context: many ? `${W(Math.round(sel.salesCents / block.length))} a week` : dSales == null ? '' : `<span class="${dSales >= 0 ? 'good' : 'crit'}">${dSales >= 0 ? '▲' : '▼'} ${W(Math.abs(dSales))}</span> ${vs}` });
+    out.push({ key: 'sales', label: running ? 'Sales so far' : 'Sales', cents: sel.salesCents, ref: running ? pace.fSoFar ?? pace.uSoFar : many ? null : usual('sales'), cap: running ? (pace.fSoFar != null ? 'forecast so far' : 'usual so far') : 'usual week', up: true, tone: '', band: !many && dSales != null ? (dSales >= 0 ? 'good' : 'crit') : '', context: many ? `${W(Math.round(sel.salesCents / block.length))} a week` : dSales == null ? '' : `<span class="${dSales >= 0 ? 'good' : 'crit'}">${dSales >= 0 ? '▲' : '▼'} ${W(Math.abs(dSales))}</span> ${vs}` });
     const lab = sel.labourCents - target(snap.targets.labour);
-    out.push({ key: 'labour', label: 'Wages', cents: sel.labourCents, ref: target(snap.targets.labour), cap: `target (${snap.targets.labour}%)`, overCents: lab, tone: tone(sel.labourPct, snap.targets.labour), chip: `${sel.labourPct.toFixed(1)}%`, context: [pts('labour', sel.labourPct), `Target ${snap.targets.labour}%`].filter(Boolean).join(' · ') });
+    out.push({ key: 'labour', label: running ? 'Wages so far' : 'Wages', cents: sel.labourCents, ref: target(snap.targets.labour), cap: `target (${snap.targets.labour}%)`, overCents: lab, tone: tone(sel.labourPct, snap.targets.labour), chip: `${sel.labourPct.toFixed(1)}%`, context: [pts('labour', sel.labourPct), `Target ${snap.targets.labour}%`].filter(Boolean).join(' · ') });
     const cos = val(sel, 'cos');
-    if (cos != null) { const pct = sel.salesCents > 0 ? Math.round((cos / sel.salesCents) * 1000) / 10 : null; out.push({ key: 'cos', label: 'COGS', cents: cos, ref: target(snap.targets.food), cap: `target (${snap.targets.food}%)`, overCents: cos - target(snap.targets.food), tone: tone(pct, snap.targets.food), chip: pct == null ? '' : `${pct.toFixed(1)}%`, context: [pts('cos', pct), `Target ${snap.targets.food}%`].filter(Boolean).join(' · ') }); }
+    if (cos != null) { const pct = sel.salesCents > 0 ? Math.round((cos / sel.salesCents) * 1000) / 10 : null; out.push({ key: 'cos', label: running ? 'COGS so far' : 'COGS', cents: cos, ref: running && runCogs?.budget > 0 ? runCogs.budget : target(snap.targets.food), cap: running && runCogs?.budget > 0 ? `week's budget (${snap.targets.food}%)` : `target (${snap.targets.food}%)`, overCents: running && runCogs ? -runCogs.room : cos - target(snap.targets.food), tone: running && runCogs ? (runCogs.room < 0 ? 'crit' : 'good') : tone(pct, snap.targets.food), chip: running && runCogs ? '' : pct == null ? '' : `${pct.toFixed(1)}%`, context: [pts('cos', pct), `Target ${snap.targets.food}%`].filter(Boolean).join(' · ') }); }
     for (const [key, label] of hasPiles ? [['fixed', 'Fixed costs'], ['extras', 'Extras']] : [['other', 'Other bills']]) {
       const c = val(sel, key); if (c == null) continue;
       const d = against(key);
@@ -436,7 +457,7 @@ function render() {
     }
     return out;
   })();
-  const openTile = tiles.find((t) => t.key === openLine) ?? null;
+  const openTile = running ? null : tiles.find((t) => t.key === openLine) ?? null;
   const whoRows = (key) => { const u = usualBy(key), list = paid(sel, key); return !list ? '<div class="empty">Not read from Xero yet.</div>' : !list.length ? '<div class="empty">Nothing in this pile.</div>' : `<div class="rows" style="margin-top:8px">${list.slice(0, 30).map((x) => { const was = u?.get(x.who), d = u ? x.cents - (was ?? 0) : null; return `<div class="row"><div class="main"><b style="font-weight:500">${esc(x.who)}</b>${u ? `<span>${was == null ? `Not paid in ${priorWord}` : `Usual week ${W(was)}`}${d && was != null ? ` · <span class="${d > 0 ? 'crit' : 'good'}">${d > 0 ? '▲' : '▼'} ${W(Math.abs(d))}</span>` : ''}</span>` : ''}</div><div class="fig">${W(x.cents)}</div></div>`; }).join('')}</div>`; };
   const detail = (t) => t.key === 'sales' ? `<div class="rows" style="margin-top:8px">${(many ? [...block].reverse() : [sel, ...[...prior].reverse()]).map((w) => `<div class="row"><div class="main"><b style="font-weight:500">${day(w.weekStart)} to ${day(w.weekEnd)}</b></div><div class="fig">${W(w.salesCents)}</div></div>`).join('')}</div>`
     : t.key === 'labour' ? wagesDetail()
@@ -488,27 +509,12 @@ function render() {
     return `${head}<div class="label" style="margin-top:16px">Paid against worked · gross</div><div class="rows">${paidRows}</div>${days}${kinds}${who}`;
   }
   const WHO = { sales: 'week by week', labour: 'what is in it', cos: 'who was paid', fixed: 'every bill counted, with its share', extras: 'who was paid', other: 'who was paid' };
-  const at = one ? finals.indexOf(one) : -1;
-  const weekBar = !sel ? '' : `<div class="weekbar"><div class="pick"><button data-step="-1" aria-label="Week before" ${at <= 0 ? 'disabled' : ''}>‹</button><b>${many ? `${day(sel.weekStart)} to ${day(sel.weekEnd)}` : `${day(one.weekStart)} to ${day(one.weekEnd)}`}</b><button data-step="1" aria-label="Week after" ${at >= finals.length - 1 ? 'disabled' : ''}>›</button></div><span class="span" role="group" aria-label="How much to show"><button data-span="1" aria-pressed="${span === 1}">Week</button><button data-span="4" aria-pressed="${span === 4}">4 weeks</button></span></div>`;
+  const at = running ? finals.length : one ? finals.indexOf(one) : -1;
+  const weekBar = !sel ? '' : `<div class="weekbar"><div class="pick"><button data-step="-1" aria-label="Week before" ${at <= 0 ? 'disabled' : ''}>‹</button><b>${running ? 'This week · ' : ''}${many ? `${day(sel.weekStart)} to ${day(sel.weekEnd)}` : `${day(one.weekStart)} to ${day(one.weekEnd)}`}</b><button data-step="1" aria-label="Week after" ${running || (at >= finals.length - 1 && !pace) ? 'disabled' : ''}>›</button></div><span class="span" role="group" aria-label="How much to show"><button data-span="1" aria-pressed="${span === 1}">Week</button><button data-span="4" aria-pressed="${span === 4}">4 weeks</button></span></div>`;
   // What the week would have made with wages and COGS exactly on their targets, on these sales and these fixed costs and extras.
   const onTargetBefore = sel && hasPiles && resultCents != null && sel.salesCents > 0 ? Math.round(sel.salesCents * (1 - (snap.targets.labour + snap.targets.food) / 100)) - sel.piles.fixedCents - sel.piles.extrasCents : null, onTarget = onTargetBefore == null || sel.afterTaxCents == null ? onTargetBefore : onTargetBefore - Math.max(0, Math.round(onTargetBefore * 0.25));
   // The week still being traded, counted up day by day. Each store's feed gives seven days: sales once the night is closed,
   // Workforce's forecast, the wages worked (or rostered, for a day not yet worked) and the purchases invoiced that day.
-  const paceFor = (ks) => {
-    const open = ks.map((k) => snap.stores[k].openWeek); if (!open.every((o) => o?.days?.length)) return null;
-    const dow = (d) => new Date(`${d}T00:00:00Z`).getUTCDay(), usualDay = new Map(); let haveUsual = true;
-    for (const k of ks) { const past = (snap.stores[k].payWeeks ?? []).filter((w) => w.final && w.daySales?.length).slice(-4); if (!past.length) { haveUsual = false; break; }
-      for (let n = 0; n < 7; n++) { const v = past.map((w) => w.daySales.find((x) => dow(x.date) === n)?.salesCents).filter((x) => x != null); usualDay.set(n, (usualDay.get(n) ?? 0) + (v.length ? v.reduce((p, q) => p + q, 0) / v.length : 0)); } }
-    const add = (rows, f) => (rows.every((r) => r?.[f] != null) ? rows.reduce((t, r) => t + r[f], 0) : null);
-    const days = open[0].days.map((d0) => { const rows = open.map((o) => o.days.find((x) => x.date === d0.date)), closed = rows.every((r) => r?.closed && r.salesCents != null);
-      return { date: d0.date, closed, sales: closed ? add(rows, 'salesCents') : null, forecast: add(rows, 'forecastCents'), wages: add(rows, 'wagesCents'), rostered: rows.some((r) => r?.wagesBasis === 'rostered'), purchases: add(rows, 'purchasesCents'), usual: haveUsual ? Math.round(usualDay.get(dow(d0.date))) : null }; });
-    const done = days.filter((d) => d.closed), left = days.filter((d) => !d.closed); if (!done.length) return null;
-    const tot = (rows, f) => (rows.every((d) => d[f] != null) ? rows.reduce((t, d) => t + d[f], 0) : null);
-    const soFar = tot(done, 'sales'), fSoFar = tot(done, 'forecast'), uSoFar = tot(done, 'usual'), fLeft = tot(left, 'forecast'), uLeft = tot(left, 'usual');
-    const rest = left.length ? fLeft ?? uLeft : 0;
-    return { days, done, soFar, fSoFar, uSoFar, wages: tot(done, 'wages'), purchases: tot(done, 'purchases'), heading: rest == null ? null : soFar + rest, fWeek: tot(days, 'forecast'), uWeek: tot(days, 'usual'), byForecast: left.length > 0 && fLeft != null };
-  };
-  const pace = paceFor(ks);
   const pctOf = (c, sales) => (c == null || !sales ? null : Math.round((c / sales) * 1000) / 10);
   // The Workforce sales card: a name and one bubble, then halves of a big figure, a few words, a thin bar and what the bar is of.
   const STOPS = [[-50, 0, 86, 62], [-25, 24, 95, 58], [0, 48, 92, 56], [25, 96, 55, 52], [50, 152, 62, 48]];
@@ -517,8 +523,6 @@ function render() {
     return `<div class="half">${title ? `<div class="label"><span>${title}</span></div>` : ''}<div class="amt"><b>${cents == null ? '—' : W(cents)}</b>${pct == null ? '' : `<span class="mv ${flat ? '' : good ? 'up' : 'dn'}">${flat ? 'on track' : `${pct > 0 ? '▲' : '▼'} ${Math.abs(pct)}% ${upIsGood ? (pct > 0 ? 'ahead' : 'behind') : pct > 0 ? 'over' : 'under'}`}</span>`}</div>
       ${share == null ? '' : `<div class="bar"><i class="${upIsGood ? (share >= 1 ? 'good' : '') : share > 1.03 ? 'crit' : 'good'}" style="width:${Math.min(100, Math.max(2, share * 100))}%"></i></div><div class="cap"><b>${Math.round(share * 100)}%</b> of ${cap}</div>`}</div>`; };
   const wd = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'short', timeZone: 'UTC' });
-  const cogsOf = (keys) => { const cs = keys.map((k) => snap.stores[k].openWeek?.cogs); if (!cs.every((c) => c && c.state !== 'no-sales')) return null; const t = (f) => cs.reduce((a, c) => a + (c[f] ?? 0), 0);
-    const trims = cs.map((c) => c.trim).filter(Boolean).sort((a, b) => b.overUsualCents - a.overUsualCents); return { budget: t('budgetCents'), counted: t('countedCents'), room: t('roomCents'), stock: t('stockCents'), onOrder: t('onOrderCents'), invoiced: t('invoicedCents'), trim: trims[0] ?? null, pct: cs[0].targetBp / 100 }; };
   const cogsHalf = (c) => `<div class="half"><div class="label"><span>COGS this week</span></div><div class="amt"><b>${W(c.counted)}</b><span class="mv ${c.room < 0 ? 'dn' : 'up'}">${c.room < 0 ? `over ${W(-c.room)}` : `room ${W(c.room)}`}</span></div>
       ${c.budget > 0 ? `<div class="bar"><i class="${c.room < 0 ? 'crit' : 'good'}" style="width:${Math.min(100, Math.max(2, (c.counted / c.budget) * 100))}%"></i></div><div class="cap"><b>${Math.round((c.counted / c.budget) * 100)}%</b> of ${W(c.budget)} budget (${c.pct}%) · ${W(c.invoiced)} invoiced · ${W(c.onOrder)} on order</div>` : ''}${c.trim ? `<div class="cap trim">Trim the next ${esc(c.trim.name)} order</div>` : ''}</div>`;
   const paceCard = (name, p, keys) => { if (!p) return ''; const cogs = cogsOf(keys);
@@ -531,18 +535,22 @@ function render() {
       ${p.wages == null ? '' : half('Wages so far', p.wages, wMove, false, wShare, `${W(wDue)} target (${snap.targets.labour}%)`)}
       ${cogs ? cogsHalf(cogs) : p.purchases == null ? '' : half('Purchases so far', p.purchases, pMove, false, pShare, `${W(pDue)} target (${snap.targets.food}%)`)}
     </div></section>`; };
-  const paceBlock = !pace ? '' : (() => {
+  const paceBlock = !running ? '' : (() => {
     const dayRow = (d) => { const base = d.forecast ?? d.usual, diff = d.closed && base != null ? d.sales - base : null, w = d.closed ? pctOf(d.wages, d.sales) : null;
       return `<tr class="${d.closed ? '' : 'open'}"><td>${day(d.date)}</td><td>${d.closed ? W(d.sales) : ''}</td><td>${base == null ? '' : W(base)}</td><td>${diff == null ? '' : move(diff, true, W(Math.abs(diff)))}</td><td class="${w == null ? '' : tone(w, snap.targets.labour)}">${w == null ? (d.wages == null ? '' : `${W(d.wages)}${d.rostered ? ' rostered' : ''}`) : `<i>${w.toFixed(1)}%</i>`}</td><td class="wide">${d.purchases == null ? '' : W(d.purchases)}</td></tr>`; };
     const cards = [...(ks.length > 1 ? ks.map((k) => paceCard(esc(snap.stores[k].name), paceFor([k]), [k])) : []), paceCard(ks.length > 1 ? 'Both stores' : esc(snap.stores[ks[0]].name), pace, ks)].filter(Boolean);
     return `<div class="pacegrid" style="--n:${cards.length}">${cards.join('')}</div>
       <details class="card fold rolling"><summary><span class="label">This week by day</span><span class="headline"><span>${pace.done.length} of 7 days closed</span></span></summary><div class="scroll"><table class="weeks"><thead><tr><th>Day</th><th>Sales</th><th>${pace.days.some((d) => d.forecast != null) ? 'Forecast' : 'Usual'}</th><th></th><th>Wages</th><th class="wide">Purchases</th></tr></thead><tbody>${pace.days.map(dayRow).join('')}</tbody></table></div></details>`;
   })();
-  const heroBlock = !sel ? '' : `<section class="card feature ${resultCents == null ? '' : `band ${resultCents >= 0 ? 'good' : 'crit'}`}" id="hero">
-      <div class="label"><span>${sel.trueCents != null ? 'True profit' : 'Profit before loans'} · ${period}</span></div>
-      <div class="strong">${W(resultCents)}</div>
+  // The running week's profit: closed sales less wages, COGS counted and the fixed costs' share for the days done. Before income tax.
+  const runFixed = running && lastWeek?.piles?.fixedCents != null ? Math.round((lastWeek.piles.fixedCents * pace.done.length) / 7) : null;
+  const runProfit = running && runFixed != null && sel.cosCents != null && pace.wages != null ? sel.salesCents - sel.labourCents - sel.cosCents - runFixed : null;
+  const heroCents = running ? runProfit : resultCents;
+  const heroBlock = !sel ? '' : `<section class="card feature ${heroCents == null ? '' : `band ${heroCents >= 0 ? 'good' : 'crit'}`}" id="hero">
+      <div class="label"><span>${running ? 'True profit so far' : sel.trueCents != null ? 'True profit' : 'Profit before loans'} · ${period}</span></div>
+      <div class="strong">${W(heroCents)}</div>
       ${(many ? block : [one]).some((w) => w.nightsMissing > 0) ? `<div class="context" style="margin:4px 0">${((n) => `<span class="crit">${n} night${n === 1 ? '' : 's'} not closed</span>`)((many ? block : [one]).reduce((a, w) => a + (w.nightsMissing ?? 0), 0))}</div>` : ''}
-      <div class="context">${[many ? `${W(Math.round(resultCents / block.length))} a week` : uResult == null ? '' : `<span class="${resultCents >= uResult ? 'good' : 'crit'}">${resultCents >= uResult ? '▲' : '▼'} ${W(Math.abs(resultCents - uResult))}</span> ${vs}`, onTarget == null ? '' : `${move(resultCents - onTarget, true, W(Math.abs(resultCents - onTarget)))} vs target`, sel.taxAsideCents == null ? '' : `Tax and super ${W(sel.taxAsideCents)}`, sel.incomeTaxCents == null ? '' : `Income tax ${W(sel.incomeTaxCents)}`, hasPiles ? '' : `Fixed costs and extras not read from Xero yet${snap.reads?.bank?.state === 'failed' ? `: ${esc(snap.reads.bank.detail)}` : ''}`].filter(Boolean).join(' · ')}</div>
+      <div class="context">${(running ? [`${pace.done.length} of 7 days`, runFixed == null ? '' : `Fixed costs ${W(runFixed)}`, runProfit == null ? '' : 'Before income tax'] : [many ? `${W(Math.round(resultCents / block.length))} a week` : uResult == null ? '' : `<span class="${resultCents >= uResult ? 'good' : 'crit'}">${resultCents >= uResult ? '▲' : '▼'} ${W(Math.abs(resultCents - uResult))}</span> ${vs}`, onTarget == null ? '' : `${move(resultCents - onTarget, true, W(Math.abs(resultCents - onTarget)))} vs target`, sel.taxAsideCents == null ? '' : `Tax and super ${W(sel.taxAsideCents)}`, sel.incomeTaxCents == null ? '' : `Income tax ${W(sel.incomeTaxCents)}`, hasPiles ? '' : `Fixed costs and extras not read from Xero yet${snap.reads?.bank?.state === 'failed' ? `: ${esc(snap.reads.bank.detail)}` : ''}`]).filter(Boolean).join(' · ')}</div>
     </section>
     <div class="sum" style="--n:${tiles.length}">${tiles.map((t, n) => `<div class="tile pick ${t.tone && t.key !== 'extras' ? `band ${t.tone}` : ''} ${openLine === t.key ? 'on' : ''}" data-line="${t.key}" tabindex="0" role="button" aria-expanded="${openLine === t.key}"><div class="label" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>${t.label}</span>${t.chip && t.tone ? `<span class="${t.tone}" style="text-transform:none;letter-spacing:0">${t.chip}</span>` : ''}</div>${t.ref > 0 ? half('', t.cents, Math.round((t.cents / t.ref - 1) * 100), !!t.up, t.cents / t.ref, `${W(t.ref)} ${t.cap}`) : `<div class="fig">${W(t.cents)}</div><div class="context">${t.context}</div>`}</div>`).join('')}</div>
     ${openTile ? `<section class="card"><div class="label"><span>${openTile.label} · ${WHO[openTile.key]} · ${period}</span><span>${W(openTile.cents)}</span></div>${detail(openTile)}</section>` : ''}`;
@@ -551,7 +559,7 @@ function render() {
     const out = [], by = Object.fromEntries(tiles.map((t) => [t.key, t]));
     const names = (list) => list.slice(0, 3).map((x) => `${esc(x.who)} ${W(x.upCents ?? x.cents)}`).join(' · ');
     if (by.labour?.overCents > 0) out.push({ key: 'labour', cents: by.labour.overCents, title: 'Roster', text: `Over the ${snap.targets.labour}% target${paidRuns.length > expectedRuns ? ` · ${paidRuns.length} pay runs dated here, not ${expectedRuns}` : ''}` });
-    if (by.cos?.overCents > 0) { const m = movers('cos'); out.push({ key: 'cos', cents: by.cos.overCents, title: 'COGS', text: `Over the ${snap.targets.food}% target${m.length ? ` · ${names(m)}` : ''}` }); }
+    if (by.cos?.overCents > 0) { const m = movers('cos'); out.push({ key: 'cos', cents: by.cos.overCents, title: 'COGS', text: running && runCogs ? `Over the week's budget${runCogs.trim ? ` · Trim the next ${esc(runCogs.trim.name)} order` : ''}` : `Over the ${snap.targets.food}% target${m.length ? ` · ${names(m)}` : ''}` }); }
     if (hasPiles) {
       const m = movers('fixed'), up = m.reduce((t, x) => t + x.upCents, 0);
       if (up > 0 && sel.piles?.fixedPaidCents == null) out.push({ key: 'fixed', cents: up, title: 'Fixed costs', text: `Up: ${names(m)}` });
@@ -672,15 +680,15 @@ function render() {
 
   for (const el of document.querySelectorAll('[data-week]')) {
     const go = () => {
-      openWeek = el.dataset.week; openLine = null;
+      openWeek = el.dataset.week; live = false; openLine = null;
       render();
       document.getElementById('hero')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     };
     el.addEventListener('click', go);
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
   }
-  for (const el of document.querySelectorAll('[data-step]')) el.addEventListener('click', () => { const next = finals[at + Number(el.dataset.step)]; if (next) { openWeek = next.weekEnd; render(); } });
-  for (const el of document.querySelectorAll('[data-span]')) el.addEventListener('click', () => { span = Number(el.dataset.span); openLine = null; render(); });
+  for (const el of document.querySelectorAll('[data-step]')) el.addEventListener('click', () => { const next = finals[at + Number(el.dataset.step)]; if (next) { live = false; openWeek = next.weekEnd; openLine = null; render(); } else if (Number(el.dataset.step) > 0) { live = true; span = 1; openLine = null; render(); } });
+  for (const el of document.querySelectorAll('[data-span]')) el.addEventListener('click', () => { span = Number(el.dataset.span); if (span > 1) live = false; openLine = null; render(); });
   for (const el of document.querySelectorAll('[data-line]')) {
     const go = () => {
       const lever = el.classList.contains('lever');
