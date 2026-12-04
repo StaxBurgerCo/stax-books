@@ -16,6 +16,7 @@ const WITH_GST = new Set(['INPUT', 'CAPEXINPUT', 'GSTONIMPORTS', 'GSTONCAPIMPORT
 const NO_GST = new Set(['EXEMPTEXPENSES', 'EXEMPTCAPITAL', 'BASEXCLUDED', 'NONE', 'INPUTTAXED']);
 // What a takeaway shop buys that carries GST whoever sells it. Most fresh food carries none, so food words are left out on purpose.
 const TAXABLE_WORDS = [
+  [/\b(rent|rental|lease|outgoings|deft|real estate|property group|realty)\b/i, 'shop rent'],
   [/\b(packag\w*|carton|cartons|clamshell|napkin|napkins|serviette\w*|straws?|cups?|lids?|bags?|foil|cling|wrap|gloves?|paper towel\w*|tray|trays|labels?)\b/i, 'packaging'],
   [/\b(coca|coke|cca|sprite|fanta|pepsi|schweppes|soft drinks?|post ?mix|syrup|energy drink|red bull|iced tea|juice)\b/i, 'drinks'],
   [/\b(merchant|tyro|eftpos|terminal)\b/i, 'card fees'],
@@ -44,18 +45,21 @@ export function taxPrompts({ basis, today, period, invoices = [], moneyInAndOut 
   // 1. Bills to pay before the period ends. Cash basis only: on accruals the credit already counted on the bill's date.
   let payBefore = null;
   if (basis === 'cash') {
-    const by = new Map();
+    const by = new Map(), staleBefore = addDays(today, -60);
     for (const b of invoices) {
       if (b?.Type !== 'ACCPAY' || b.Status !== 'AUTHORISED' || TAX_OFFICE.test(b.Contact?.Name ?? '')) continue;
       const due = cents(b.AmountDue), total = cents(b.Total), gst = total > 0 ? Math.round((cents(b.TotalTax) * due) / total) : 0;
       if (!(due > 0) || !(gst > 0)) continue;
-      const k = key(b.Contact?.Name) || 'unnamed', r = by.get(k) ?? { who: plainPayee(b.Contact?.Name ?? '').slice(0, 60) || 'No name in Xero', bills: 0, owingCents: 0, gstCents: 0, oldest: null };
+      const k = key(b.Contact?.Name) || 'unnamed', r = by.get(k) ?? { who: plainPayee(b.Contact?.Name ?? '').slice(0, 60) || 'No name in Xero', bills: 0, owingCents: 0, gstCents: 0, oldest: null, oldBills: 0, oldGstCents: 0 };
       const date = xeroDay(b.DateString ?? b.Date);
       r.bills += 1; r.owingCents += due; r.gstCents += gst; if (date && (!r.oldest || date < r.oldest)) r.oldest = date;
+      // A bill still open two months on has most likely been paid (a direct debit, say) and never matched in Xero: the ask is to match it, not pay it.
+      if (date && date < staleBefore) { r.oldBills += 1; r.oldGstCents += gst; }
       by.set(k, r);
     }
     const suppliers = [...by.values()].sort((a, b) => b.gstCents - a.gstCents || a.who.localeCompare(b.who));
     payBefore = { by: period.to, bills: suppliers.reduce((t, s) => t + s.bills, 0), owingCents: suppliers.reduce((t, s) => t + s.owingCents, 0), gstCents: suppliers.reduce((t, s) => t + s.gstCents, 0),
+      oldBills: suppliers.reduce((t, s) => t + s.oldBills, 0), oldGstCents: suppliers.reduce((t, s) => t + s.oldGstCents, 0),
       // The cheapest credit first: the most GST for each dollar paid out.
       suppliers: suppliers.slice(0, 15) };
   }
