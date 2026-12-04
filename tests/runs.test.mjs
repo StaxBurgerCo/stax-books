@@ -153,7 +153,7 @@ test('live snapshot: Needs you says the reason on each line, merges repeats and 
   assert.match(paper[0].detail, /P-1, P-2/);
   const sup = snap.holds.filter((h) => h.who === 'Super');
   assert.equal(sup.length, 1);
-  assert.equal(sup[0].kind, 'Books cannot see the super payments for 4 pay runs');
+  assert.equal(sup[0].kind, 'Paid, to match in Xero');
   assert.equal(sup[0].level, 'warn');
   assert.equal(sup[0].cents, 400000);
 });

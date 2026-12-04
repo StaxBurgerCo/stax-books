@@ -5,7 +5,7 @@ import { moneyOut } from '../src/money-out.mjs';
 const bill = (due, amount, extra = {}) => ({ Type: 'ACCPAY', Status: 'AUTHORISED', DateString: `${new Date().toISOString().slice(0, 10)}T00:00:00`, AmountDue: amount, ...(due ? { DueDateString: `${due}T00:00:00` } : {}), ...extra });
 
 test('money out: known amounts by date from unpaid bills, the next pay run, super and the activity statement; nothing forecast', () => {
-  const out = moneyOut({ today: '2026-12-02',
+  const out = moneyOut({ today: '2026-12-02', superPaidTo: null,
     bills: [bill('2026-11-20', 100), bill('2026-11-28', 50.5), bill('2026-12-03', 200), bill('2026-12-04', 300), bill('2026-12-10', 400), bill(null, 70), bill('2026-12-05', 999, { Status: 'PAID' }), bill('2026-12-05', 999, { Type: 'ACCREC' }), bill('2026-12-05', 0)],
     payroll: { next: { payDay: '2026-12-08', netCents: 1500000, staff: 21 }, super: { runs: [
       { payDay: '2026-11-10', superCents: 180000, dueOn: '2026-11-19', sendBy: '2026-11-16', status: 'unseen' }, { payDay: '2026-12-01', superCents: 190000, dueOn: '2026-12-10', sendBy: '2026-12-07', status: 'waiting' },

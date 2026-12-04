@@ -160,3 +160,13 @@ test('the counted cash that must reach the bank is the count without the float',
   const r = nightlyReport({ feeds: feeds2, dates: ['2026-11-28'], today: '2026-11-30', bank: [{ id: 'c1', date: '2026-11-28', tender: 'cash', amountCents: 20000 }], rules: { cash: { settleDays: 7 } } });
   assert.deepEqual([r.nights[0].status, r.nights[0].bank, r.nights[0].proven], ['ok', 'matched', true]);
 });
+
+test('nightly report: a night with no close before a close holding two nights of takings was closed with the next night', () => {
+  const night = (d, cents, id) => feed(d, [close(id, `${d}T11:10:00Z`, [pay('EFTPOS', cents, cents)])]);
+  const week = [night('2026-11-23', 500000, 'a'), night('2026-11-24', 480000, 'b'), feed('2026-11-25', []), night('2026-11-26', 1070000, 'c'), night('2026-11-27', 600000, 'd')];
+  const out = nightlyReport({ feeds: week, dates: ['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27'], today: '2026-12-01' });
+  assert.deepEqual(out.nights.map((n) => n.status), ['ok', 'ok', 'with-next', 'ok', 'ok']);
+  // An ordinary night after a missed close leaves the missed night as not closed.
+  const plain = week.map((f) => (f.date === '2026-11-26' ? night('2026-11-26', 520000, 'c') : f));
+  assert.equal(nightlyReport({ feeds: plain, dates: ['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27'], today: '2026-12-01' }).nights[2].status, 'not-closed');
+});

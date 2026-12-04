@@ -61,7 +61,7 @@ export function tillToBank({ feeds = [], deposits = [], today, days = 28, within
   const bankedTo = cards.length ? cards[cards.length - 1].date : null;
   const used = new Set(), nights = [], tillBy = new Map();
   for (const n of report.nights) {
-    if (['not-closed', 'not-read'].includes(n.status)) continue;
+    if (['not-closed', 'not-read', 'with-next'].includes(n.status)) continue;
     for (const l of n.lines) if (l.tender !== 'eftpos') tillBy.set(l.tender, (tillBy.get(l.tender) ?? 0) + (l.countedCents ?? l.tillCents ?? 0));
     const card = n.lines.find((l) => l.tender === 'eftpos');
     const cardCents = card ? card.countedCents ?? card.tillCents : null;

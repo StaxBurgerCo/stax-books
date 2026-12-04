@@ -91,7 +91,7 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
     // Xero's own profit and loss for exactly these dates, when it was read and its parts add up to Xero's net profit line.
     const x = (profit?.weeks ?? []).find((w) => w.from === r.periodStart && w.to === r.periodEnd && w.proven) ?? null;
     return { weekStart: r.periodStart, weekEnd: r.periodEnd, payDay: r.paymentDate, runs: r.parts,
-      sameWeek: payrollState?.sameWeek?.[`${r.periodStart}|${r.periodEnd}`] ? (({ sig, ...x }) => x)(payrollState.sameWeek[`${r.periodStart}|${r.periodEnd}`]) : null, nightsMissing, daySales: closed.map((n) => ({ date: n.date, salesCents: Math.round((n.lines.reduce((s, l) => s + (l.tillCents ?? 0), 0) * 10) / 11) })), worked: payrollState?.worked?.[r.periodStart] ?? null, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
+      sameWeek: payrollState?.sameWeek?.[`${r.periodStart}|${r.periodEnd}`] ? (({ sig, ...x }) => x)(payrollState.sameWeek[`${r.periodStart}|${r.periodEnd}`]) : null, nightsMissing, daySales: closed.map((n) => ({ date: n.date, ...(n.status === 'with-next' ? { withNext: true } : {}), salesCents: Math.round((n.lines.reduce((s, l) => s + (l.tillCents ?? 0), 0) * 10) / 11) })), worked: payrollState?.worked?.[r.periodStart] ?? null, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
       labourPct: final && salesCents > 0 ? Math.round((labourCents / salesCents) * 1000) / 10 : null, final,
       cosCents, otherCents, cosPct: final && read && salesCents > 0 ? Math.round((cosCents / salesCents) * 1000) / 10 : null, resultCents: final && read ? salesCents - cosCents - otherCents - labourCents : null,
       bankOutCents, trueCents: final && read && bankOutCents !== null ? salesCents - cosCents - otherCents - labourCents - bankOutCents : null,
@@ -136,6 +136,8 @@ export function openWeek({ feeds = [], today, toleranceCents = {} }) {
   if (!closed.length) return null;
   return { weekStart, weekEnd, daySales: closed.map((n) => ({ date: n.date, salesCents: Math.round((n.lines.reduce((x, l) => x + (l.tillCents ?? 0), 0) * 10) / 11) })) };
 }
+
+export const SUPER_PAID_TO = '2026-12-04';
 
 /** Lines that say the same thing about the same supplier become one line with a count and the total. */
 function merged(holds) {
@@ -301,6 +303,14 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     const first = owed ?? late[0] ?? list[0];
     const said = [...new Set((owed ? [owed, ...list.filter((h) => h !== owed && h.kind !== 'Late')] : list).map((h) => String(h.detail ?? '').trim()).filter(Boolean))];
     const lateNote = late.length ? `${late.length} pay run${late.length === 1 ? ' is' : 's are'} past the date super was due.` : '';
+    // The owner's word (4 Dec 2026): the super Xero shows as owed up to that day has been paid and is waiting to be matched in Xero.
+    // Only a pay run due after that day can be late again.
+    const dueOf = (h) => /due in the funds by (\d{4}-\d{2}-\d{2})/.exec(h.detail ?? '')?.[1] ?? null;
+    if ((owed || late.length) && late.every((h) => (dueOf(h) ?? '0') <= SUPER_PAID_TO)) {
+      holds.push({ ...first, level: 'warn', kind: 'Paid, to match in Xero', cents: owed ? owed.cents : late.reduce((t, h) => t + (h.cents ?? 0), 0),
+        detail: `Paid, by your word on 4 Dec. Xero still shows it owed until each payment is matched to the super payable account in Xero's bank reconciliation.${late.length ? ` It covers ${late.length} pay run${late.length === 1 ? '' : 's'}.` : ''}` });
+      continue;
+    }
     holds.push({ ...first, level: !owed && unseen >= 3 ? 'warn' : list.some((h) => h.level === 'crit') ? 'crit' : first.level,
       kind: owed ? owed.kind : late.length > 1 ? (unseen >= 3 ? `Books cannot see the super payments for ${unseen} pay runs` : `Late, ${late.length} pay runs`) : first.kind,
       cents: owed ? owed.cents : late.length ? late.reduce((t, h) => t + (h.cents ?? 0), 0) : first.cents,

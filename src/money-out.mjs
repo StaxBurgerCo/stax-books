@@ -19,7 +19,7 @@ const monday = (date) => addDays(date, -((new Date(`${date}T00:00:00Z`).getUTCDa
  *   item: { date, kind: 'bills'|'pay'|'super'|'bas', what, detail, cents, overdue, firm }
  *   firm false = a figure still moving (a period not finished)
  */
-export function moneyOut({ today, bills = null, payroll = null, bas = null, weeks = 13 }) {
+export function moneyOut({ today, bills = null, payroll = null, bas = null, weeks = 13, superPaidTo = '2026-12-04' }) {
   const items = [], missing = [];
 
   if (!bills) missing.push('the unpaid bills in Xero');
@@ -49,6 +49,8 @@ export function moneyOut({ today, bills = null, payroll = null, bas = null, week
     else for (const r of payroll.super.runs ?? []) {
       if (!['waiting', 'due', 'urgent', 'late', 'unseen'].includes(r.status) || !(r.superCents > 0)) continue;
       const late = r.dueOn < today;
+      // Paid and waiting to be matched in Xero (owner, 4 Dec 2026): not money to send again.
+      if (late && superPaidTo && r.dueOn <= superPaidTo) continue;
       // Two pay runs paid on the same day are one super payment to make.
       const twin = items.find((i) => i.kind === 'super' && i.payDay === r.payDay && i.overdue === late);
       if (twin) { twin.cents += r.superCents; continue; }
