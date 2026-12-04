@@ -169,7 +169,7 @@ export function targetsPage({ stores, nav = '', note = '', ok = false, feedOn = 
     const suppliers = s.purchases.suppliers.length ? `<details class="sup"><summary>Each supplier's share</summary><table><thead><tr><th scope="col"></th><th scope="col">Now</th><th scope="col">Target</th></tr></thead><tbody>
       ${s.purchases.suppliers.map((x) => `<tr><th scope="row">${esc(x.name)}</th><td>${pc(x.actualBp)}</td><td>${pc(x.targetBp)}</td></tr>`).join('')}</tbody></table></details>` : '';
     const weeks = s.payWeeks.length ? `<details class="sup"><summary>Real pay weeks</summary><table><thead><tr><th scope="col">Week ending</th><th scope="col">Sales</th><th scope="col">Wages</th></tr></thead><tbody>
-      ${s.payWeeks.map((w) => `<tr><th scope="row">${dayName(w.weekEnd)}</th><td>${whole(w.salesCents)}</td><td class="${w.labourBp > s.wages.targetBp ? 'over' : ''}">${pc(w.labourBp)}</td></tr>`).join('')}</tbody></table></details>` : '';
+      ${s.payWeeks.map((w) => `<tr><th scope="row">${dayName(w.weekEnd)}</th><td>${whole(w.salesCents)}</td><td>${w.labourBp > s.wages.targetBp ? `<span class="pill bad">${pc(w.labourBp)}</span>` : pc(w.labourBp)}</td></tr>`).join('')}</tbody></table></details>` : '';
     return `<div class="card"><div class="label">${STORE_NAMES[store]}${s.weeklySalesCents ? ` · sales ${whole(s.weeklySalesCents)} a week` : ''}</div>
       ${line('Wages', 'Wages with super and WorkCover.', s.wages.targetBp, s.wages.actualBp, s.weekly?.wagesCents, s.weekly?.wagesOverCents)}
       ${line('Food, drinks and packaging', 'What is bought, not what is used.', s.purchases.targetBp, s.purchases.actualBp, s.weekly?.purchasesCents, s.weekly?.purchasesOverCents)}
@@ -182,13 +182,14 @@ export function targetsPage({ stores, nav = '', note = '', ok = false, feedOn = 
   };
   return `${nav}<h1>Targets</h1><p class="sub">Each target is a share of sales before GST. Workforce holds the roster and the supplier orders to them${feedOn ? '' : ' once its link to Books is switched on'}.</p>
     ${note ? `<p class="note ${ok ? 'ok' : ''}" role="${ok ? 'status' : 'alert'}">${esc(note)}</p>` : ''}
-    ${Object.entries(stores).map(card).join('')}
+    <div class="pair">${Object.entries(stores).map(card).join('')}</div>
     <style>
       .wk { font-weight: 400; color: hsl(var(--muted-foreground)); font-size: 12px; margin-left: 6px; }
       details.sup { border-top: 1px solid var(--hair); } details.sup summary { list-style: none; cursor: pointer; min-height: 44px; display: flex; align-items: center; color: hsl(var(--muted-foreground)); font-size: 13px; } details.sup summary::-webkit-details-marker { display: none; }
       details.sup summary::before { content: '▸ '; white-space: pre; } details.sup[open] summary::before { content: '▾ '; }
       table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 10px; } th, td { padding: 6px 0; border-top: 1px solid var(--hair); text-align: right; font-weight: 400; } th[scope=row] { text-align: left; overflow-wrap: anywhere; padding-right: 8px; } td { padding-left: 12px; white-space: nowrap; width: 1%; }
-      thead th { color: hsl(var(--muted-foreground)); font-size: 11px; border-top: 0; } td.over { color: hsl(var(--critical)); font-weight: 600; }
+      thead th { color: hsl(var(--muted-foreground)); font-size: 11px; border-top: 0; }
+      @media (min-width: 1100px) { table { font-size: 15px; } th, td { padding: 10px 0; } thead th { font-size: 13px; } tbody tr:hover > * { background: hsl(var(--foreground) / .04); } details.sup summary { font-size: 14px; } .wk { font-size: 13.5px; } .foot { font-size: 13px; } }
       form.set { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-bottom: 14px; align-items: end; } form.set label { margin: 0; display: grid; gap: 4px; } form.set .btn { grid-column: 1 / -1; }
       .foot { padding: 10px 0 12px; margin: 0; border-top: 1px solid var(--hair); font-size: 12px; }
     </style>`;
