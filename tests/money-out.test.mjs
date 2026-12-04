@@ -50,3 +50,12 @@ test('server: the Due page lists known money out per store from look-only reads 
     assert.ok(calls.every((c) => c.startsWith('GET ')));
   } finally { server.close(); }
 });
+
+test('money out: overdue tax office bills are one owing line outside the weeks, and super already paid is not money to send', () => {
+  const b = (name, due, total) => ({ Type: 'ACCPAY', Status: 'AUTHORISED', AmountDue: total, DueDateString: `${due}T00:00:00`, Contact: { Name: name } });
+  const out = moneyOut({ today: '2026-12-04', bills: [b('ATO', '2026-08-01', 5000), b('Australian Taxation Office', '2026-10-28', 7000), b('Sample Foods', '2026-11-01', 100)],
+    payroll: { super: { runs: [{ payDay: '2026-11-10', superCents: 180000, dueOn: '2026-11-19', sendBy: '2026-11-16', status: 'unseen' }] } }, bas: [] });
+  assert.deepEqual(out.items.map((i) => [i.kind, i.cents, i.overdue]), [['tax', 1200000, false], ['bills', 10000, true]]);
+  assert.equal(out.weeks[0].cents, 10000);
+  assert.equal(out.overdueCents, 10000);
+});

@@ -25,12 +25,14 @@ export function moneyOut({ today, bills = null, payroll = null, bas = null, week
   if (!bills) missing.push('the unpaid bills in Xero');
   else {
     const byWeek = new Map();
-    let overdue = 0, overdueN = 0, undated = 0, undatedN = 0;
+    let overdue = 0, overdueN = 0, undated = 0, undatedN = 0, tax = 0, taxN = 0;
     for (const b of bills) {
       if (b?.Type !== 'ACCPAY' || b.Status !== 'AUTHORISED') continue;
       const cents = figureCents(b.AmountDue);
       if (!Number.isInteger(cents) || cents <= 0) continue;
       const due = xeroDay(b.DueDateString ?? b.DueDate);
+      // Tax office bills past their date are owing under a payment plan the owner arranges (4 Dec 2026): one line, apart from the suppliers.
+      if (due && due < today && /\b(ato|australian tax(ation)? office|tax office)\b/i.test(b.Contact?.Name ?? '')) { tax += cents; taxN += 1; continue; }
       if (!due) { undated += cents; undatedN += 1; } else if (due < today) { overdue += cents; overdueN += 1; } else {
         const w = byWeek.get(monday(due)) ?? { cents: 0, n: 0 };
         w.cents += cents; w.n += 1; byWeek.set(monday(due), w);
@@ -38,6 +40,7 @@ export function moneyOut({ today, bills = null, payroll = null, bas = null, week
     }
     const n = (count) => `${count} supplier bill${count === 1 ? '' : 's'}`;
     if (overdueN) items.push({ date: today, kind: 'bills', what: `${n(overdueN)} past their due date`, detail: 'Approved in Xero and not paid.', cents: overdue, overdue: true, firm: true });
+    if (taxN) items.push({ date: today, kind: 'tax', what: `Tax office, ${taxN} bill${taxN === 1 ? '' : 's'} owing`, detail: 'Owing, for a payment plan with the tax office.', cents: tax, overdue: false, firm: true, plan: true });
     if (undatedN) items.push({ date: today, kind: 'bills', what: `${n(undatedN)} with no due date in Xero`, detail: 'Approved in Xero and not paid.', cents: undated, overdue: false, firm: true });
     for (const [week, w] of byWeek) items.push({ date: week < today ? today : week, kind: 'bills', what: `${n(w.n)} due in the week of ${week}`, detail: 'Approved in Xero and not paid.', cents: w.cents, overdue: false, firm: true });
   }
@@ -68,6 +71,6 @@ export function moneyOut({ today, bills = null, payroll = null, bas = null, week
   const first = monday(today);
   const buckets = Array.from({ length: weeks }, (_, i) => ({ week: addDays(first, i * 7), cents: 0, items: 0 }));
   let later = 0;
-  for (const it of items) { const i = Math.floor((Date.parse(`${monday(it.date)}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`)) / (7 * 86400000)); if (i >= 0 && i < weeks) { buckets[i].cents += it.cents; buckets[i].items += 1; } else later += it.cents; }
+  for (const it of items) { if (it.plan) continue; /* a payment plan has no week yet */ const i = Math.floor((Date.parse(`${monday(it.date)}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`)) / (7 * 86400000)); if (i >= 0 && i < weeks) { buckets[i].cents += it.cents; buckets[i].items += 1; } else later += it.cents; }
   return { items, weeks: buckets, laterCents: later, totalCents: items.reduce((t, i) => t + i.cents, 0), overdueCents: items.filter((i) => i.overdue).reduce((t, i) => t + i.cents, 0), missing };
 }
