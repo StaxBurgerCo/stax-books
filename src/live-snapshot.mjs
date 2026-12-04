@@ -154,7 +154,7 @@ export function openWeek({ feeds = [], today, toleranceCents = {}, site = null, 
   const days = datesBetween(weekStart, weekEnd).map((date) => {
     const p = planned.find((d) => d.date === date);
     return { date, closed: sales.has(date), salesCents: sales.get(date) ?? null, forecastCents: Number.isInteger(p?.forecastIncCents) ? Math.round((p.forecastIncCents * 10) / 11) : null,
-      wagesCents: Number.isInteger(p?.wagesCents) ? p.wagesCents + (p.superCents ?? 0) : null, wagesBasis: Number.isInteger(p?.wagesCents) ? 'rostered' : null, purchasesCents: null };
+      wagesCents: Number.isInteger(p?.wagesCents) ? p.wagesCents + (p.superCents ?? 0) : null, wagesBasis: Number.isInteger(p?.wagesCents) ? 'rostered' : null, rosteredMinutes: Number.isInteger(p?.minutes) && p.minutes > 0 ? p.minutes : null, purchasesCents: null };
   });
   return { weekStart, weekEnd, planAt: planned.length ? plan.at ?? null : null, days, daySales: closed.map((n) => ({ date: n.date, salesCents: sales.get(n.date) })) };
 }
