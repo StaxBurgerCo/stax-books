@@ -60,8 +60,9 @@ export function runningCogs({ week, invoices = [], orders = [], payees = [], pay
   const budgetCents = headingCents === null ? null : Math.round((headingCents * targetBp) / 10000);
   const roomCents = budgetCents === null ? null : budgetCents - countedCents;
   const state = budgetCents === null ? 'no-sales' : roomCents < 0 ? 'over' : roomCents < expectedCents ? 'tight' : 'ok';
-  const over = suppliers.filter((s) => !s.stockCents && s.usualCents > 0).map((s) => ({ name: s.name, overUsualCents: s.invoicedCents + s.onOrderCents - s.usualCents })).sort((a, b) => b.overUsualCents - a.overUsualCents)[0];
+  const over = suppliers.filter((s) => !s.stockCents && s.usualCents > 0).map((s) => ({ name: s.name, usualCents: s.usualCents, overUsualCents: s.invoicedCents + s.onOrderCents - s.usualCents })).sort((a, b) => b.overUsualCents - a.overUsualCents)[0];
   return { targetBp, salesSoFarCents, headingCents, budgetCents, invoicedCents, onOrderCents, countedCents, stockCents, expectedCents, roomCents, state,
-    trim: state !== 'ok' && state !== 'no-sales' && over?.overUsualCents > 0 ? over : null, unpricedOrders,
+    // A supplier a few dollars above its usual week is not a reason to trim: it has to be well over (15% and $150), seen live 4 Dec 2026.
+    trim: state !== 'ok' && state !== 'no-sales' && over && over.overUsualCents >= 15000 && over.overUsualCents >= over.usualCents * 0.15 ? { name: over.name, overUsualCents: over.overUsualCents } : null, unpricedOrders,
     suppliers: suppliers.slice(0, 12).map(({ key, ...s }) => s) };
 }

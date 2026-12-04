@@ -35,6 +35,12 @@ test('running COGS: over the target names the supplier furthest above its usual 
     invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 330000 }, { supplier: 'Bakery Madeup', date: '2026-12-01', cents: 31000 }] });
   assert.equal(over.state, 'over');
   assert.deepEqual(over.trim, { name: 'Meatco Sample', overUsualCents: 130000 });
+  // A few dollars over the usual week is not a trim.
+  const small = runningCogs({ week: { ...week, days: week.days.map((d) => ({ ...d, salesCents: d.closed ? 100000 : null, forecastCents: 100000 })) }, payees, payeesFrom: '2026-09-21',
+    invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 209000 }, { supplier: 'Bakery Madeup', date: '2026-12-01', cents: 60000 }] });
+  assert.deepEqual([small.state, small.trim], ['over', { name: 'Bakery Madeup', overUsualCents: 30000 }]);
+  assert.equal(runningCogs({ week: { ...week, days: week.days.map((d) => ({ ...d, salesCents: d.closed ? 100000 : null, forecastCents: 100000 })) }, payees, payeesFrom: '2026-09-21', invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 249000 }, { supplier: 'Bakery Madeup', date: '2026-12-01', cents: 30400 }] }).trim.name, 'Meatco Sample');
+  assert.equal(runningCogs({ week: { ...week, days: week.days.map((d) => ({ ...d, salesCents: d.closed ? 100000 : null, forecastCents: 100000 })) }, payees, payeesFrom: '2026-09-21', invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 209000 }, { supplier: 'Bakery Madeup', date: '2026-12-01', cents: 30400 }] }).trim, null);
   const blind = runningCogs({ week: { ...week, days: week.days.map((d) => ({ ...d, forecastCents: null })) }, invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 1 }] });
   assert.deepEqual([blind.state, blind.budgetCents, blind.roomCents], ['no-sales', null, null]);
   assert.equal(runningCogs({ week: null }), null);

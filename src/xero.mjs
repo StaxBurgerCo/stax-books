@@ -45,8 +45,12 @@ let limitFile = null;
 export function keepXeroLimits(file) {
   limitFile = file;
   try { for (const [tenant, until] of Object.entries(JSON.parse(readFileSync(file, 'utf8')))) if (until > Date.now()) dayLimitUntil.set(tenant, until); } catch { /* nothing kept */ }
+  // What Xero last said was left today is kept too, so the guard that stops a page spending the last calls still knows after a restart
+  // (4 Dec 2026: after a deploy the count was unknown and a page read took Golden Grove's last 8 calls). A count older than a day is dropped.
+  try { for (const [tenant, h] of Object.entries(JSON.parse(readFileSync(`${file}.left`, 'utf8')))) if (Number.isInteger(h?.dayRemaining) && Date.parse(h.at) > Date.now() - 86400000 && !seen.has(tenant)) seen.set(tenant, { dayRemaining: h.dayRemaining, minuteRemaining: null, at: h.at, kept: true }); } catch { /* nothing kept */ }
 }
 const saveLimits = () => { if (!limitFile) return; try { mkdirSync(dirname(limitFile), { recursive: true }); writeFileSync(limitFile, JSON.stringify(Object.fromEntries(dayLimitUntil))); } catch { /* still held in memory */ } };
+const saveLeft = () => { if (!limitFile) return; try { writeFileSync(`${limitFile}.left`, JSON.stringify(Object.fromEntries([...seen].filter(([, h]) => Number.isInteger(h?.dayRemaining)).map(([t, h]) => [t, { dayRemaining: h.dayRemaining, at: h.at ?? new Date().toISOString() }])))); } catch { /* still held in memory */ } };
 /** Calls left today for one organisation as Xero last reported it, or null when not yet known. */
 export function xeroCallsLeft(tenantId) { return dayLimitUntil.get(tenantId) > Date.now() ? 0 : seen.get(tenantId)?.dayRemaining ?? null; }
 // What Xero last said about each organisation's allowance, and the last refusal, for the health read. No figures from the books.
@@ -73,7 +77,7 @@ export function createXero({ store, tenantId, expected, getAccessToken, settings
         (h.calls ??= {})[job] = (h.calls[job] ?? 0) + 1;
         h.dayRemaining = n('x-daylimit-remaining') ?? h.dayRemaining; h.minuteRemaining = n('x-minlimit-remaining') ?? h.minuteRemaining; h.at = new Date().toISOString();
         if (!response.ok && response.status !== 304) h.lastError = { path: new URL(url).pathname, status: response.status, problem: response.headers.get('x-rate-limit-problem') ?? undefined, at: h.at };
-        seen.set(tenantId, h);
+        seen.set(tenantId, h); saveLeft();
       }
       if (response.status === 429) {
         const wait = Number(response.headers.get('retry-after')) || 5;

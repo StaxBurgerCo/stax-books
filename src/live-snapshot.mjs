@@ -3,7 +3,7 @@
 // Nothing here is estimated. A part Books cannot yet work out from real, matched figures (weekly profit,
 // till to bank, the payment run) is left out and the dashboard says so, rather than showing a guess.
 
-import { runningCogs } from './running-cogs.mjs';
+import { runningCogs, supplierKey } from './running-cogs.mjs';
 import { nightlySnapshot } from './snapshot.mjs';
 import { nightlyReport, datesBetween } from './nightly-close.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
@@ -236,7 +236,7 @@ export function withReimbursements(deposits, names = NAMES) {
 }
 
 export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], payroll = null, deposits = {}, orders = [], ordersAt = null, purchasesBp = { prospect: 3500, grove: 3500 }, approvals = {}, settings = { mode: 'test', paused: false }, targets = { food: 32, labour: 28 }, closeTolerance = { cash: 5000 } }) {
-  const holds = [], stores = {}, activity = [], prices = [], decidedList = [], bought = {};
+  const holds = [], stores = {}, activity = [], prices = [], decidedList = [], bought = {}, cosKeys = {};
   const paidBack = withReimbursements(deposits);
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
@@ -277,8 +277,9 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     const d = r.decision ?? null;
     const cents = Number.isInteger(r.invoice?.totalCents) ? r.invoice.totalCents : Number.isInteger(d?.amountCents) ? d.amountCents : 0;
     // Goods invoiced on a day of the week in progress, before GST, for the rolling count (a service bill such as rent is not a purchase).
-    // Goods only: a supplier Stax orders from in Workforce (a payee known only by its ABN is a service), and never a second copy that was filed.
-    const goods = Boolean(r.supplier?.id) && !String(r.supplier.id).startsWith('abn:') && !['enter-service-bill', 'file'].includes(d?.action);
+    // Goods only: a supplier Stax orders from in Workforce, or one whose bills Xero holds as food, drinks and packaging (meat and chicken are
+    // ordered by phone and entered with no Workforce order, so "no order needed" does not make a bill a service). Never a filed second copy.
+    const goods = d?.action !== 'file' && ((Boolean(r.supplier?.id) && !String(r.supplier.id).startsWith('abn:')) || (cosKeys[store] ??= new Set((paidBack[store]?.payees ?? []).filter((x) => x.group === 'cos').map((x) => supplierKey(x.who)))).has(supplierKey(who)));
     const openDay = (r.kind === 'invoice' || r.kind === 'credit-note') && goods && Number.isInteger(r.invoice?.totalCents) ? stores[store].openWeek?.days.find((x) => x.date === String(r.invoice.date ?? '').slice(0, 10)) : null;
     if (openDay) { const ex = (r.kind === 'credit-note' ? -1 : 1) * (r.invoice.totalCents - (Number.isInteger(r.invoice.gstCents) ? r.invoice.gstCents : 0)); openDay.purchasesCents = (openDay.purchasesCents ?? 0) + ex; (bought[store] ??= []).push({ supplier: who, date: openDay.date, cents: ex }); }
     let forOwner = d ? d.action === 'ask-owner' : r.forOwner === true || r.kind === 'unreadable';

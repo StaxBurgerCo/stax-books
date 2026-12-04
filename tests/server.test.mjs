@@ -34,7 +34,7 @@ test('owner access: the password is kept only as a hash, and a session cannot be
   assert.equal(access.signedIn({ headers: { cookie: `${cookie}x` } }), false);
   assert.equal(access.signedIn({ headers: {} }), false);
   assert.equal(createOwnerAccess({ passwordHash: HASH, key: 'cd'.repeat(32), hosted: true }).signedIn({ headers: { cookie } }), false);
-  clock += 13 * 3600_000;
+  clock += 31 * 24 * 3600_000;
   assert.equal(access.signedIn({ headers: { cookie } }), false); // ran out
   for (let i = 0; i < 5; i++) assert.equal(access.signIn('wrong', '1.2.3.4'), null);
   assert.throws(() => access.signIn(PASSWORD, '1.2.3.4'), (e) => e.status === 429);
@@ -80,7 +80,7 @@ test('server: hosted, nothing opens without the owner sign-in', async () => {
 
     const ok = await signIn(base);
     assert.equal(ok.status, 303);
-    assert.match(ok.headers.get('set-cookie'), /HttpOnly; SameSite=Lax; Max-Age=43200; Secure$/);
+    assert.match(ok.headers.get('set-cookie'), /HttpOnly; SameSite=Lax; Max-Age=2592000; Secure$/);
     const cookie = cookieOf(ok);
     assert.equal((await fetch(`${base}/api/dashboard`, { headers: { cookie } })).status, 200);
     assert.equal((await fetch(`${base}/api/pause`, { method: 'POST', headers: { cookie, origin: 'https://elsewhere.example' } })).status, 403);
