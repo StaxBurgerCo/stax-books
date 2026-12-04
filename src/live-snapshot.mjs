@@ -127,6 +127,16 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
   return weeks;
 }
 
+/** The week in progress (Monday to Sunday): sales before GST for each night already closed at the till. Null before the first close of the week. */
+export function openWeek({ feeds = [], today, toleranceCents = {} }) {
+  const t = Date.parse(`${today}T00:00:00Z`), back = (new Date(t).getUTCDay() + 6) % 7, iso = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const weekStart = iso(t - back * 86400000), weekEnd = iso(t + (6 - back) * 86400000);
+  if (!feeds.length || back === 0) return null;
+  const closed = nightlyReport({ feeds, dates: datesBetween(weekStart, iso(t - 86400000)), today, toleranceCents }).nights.filter((n) => !['not-closed', 'not-read'].includes(n.status));
+  if (!closed.length) return null;
+  return { weekStart, weekEnd, daySales: closed.map((n) => ({ date: n.date, salesCents: Math.round((n.lines.reduce((x, l) => x + (l.tillCents ?? 0), 0) * 10) / 11) })) };
+}
+
 /** Lines that say the same thing about the same supplier become one line with a count and the total. */
 function merged(holds) {
   const out = new Map();
@@ -205,7 +215,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   const paidBack = withReimbursements(deposits);
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
-    stores[key] = { name, weeks: [], payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: paidBack[key].costs, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: paidBack[key].payees, regular: deposits[key]?.regular, cosHeavy: deposits[key]?.cosHeavy ?? null, fixedShare: (deposits[key]?.fixedShare ?? null)?.filter((x) => !OTHER_STAX.test(x.who ?? '')) ?? null }),
+    stores[key] = { name, weeks: [], openWeek: openWeek({ feeds: closes[key] ?? [], today, toleranceCents: closeTolerance }), payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: paidBack[key].costs, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: paidBack[key].payees, regular: deposits[key]?.regular, cosHeavy: deposits[key]?.cosHeavy ?? null, fixedShare: (deposits[key]?.fixedShare ?? null)?.filter((x) => !OTHER_STAX.test(x.who ?? '')) ?? null }),
       xeroMonth: deposits[key]?.profit?.month?.proven ? (({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }) => ({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }))(deposits[key].profit.month) : null,
       unreconciled: deposits[key]?.unreconciled ?? null, xeroReadAt: deposits[key]?.at ?? null, takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
       // Card takings against the sales deposits Xero holds: only when both have been read.
