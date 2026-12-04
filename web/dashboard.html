@@ -147,7 +147,7 @@
   table.weeks tr.open td { color: hsl(var(--muted-foreground)); font-weight: 500; }
   @media (max-width: 767px) { table.weeks .wide { display: none; } table.weeks { font-size: 13px; } table.weeks th, table.weeks td { padding-left: 10px; } }
   .brand, .on-desk { display: none; }
-  .col-main, .col-side { display: contents; }
+  .col-main, .col-side { display: contents; } .on-wide { display: none; }
   .foot-note { grid-column: span 12; margin: 0; padding: 0 4px; }
   @media (min-width: 1100px) {
     main { max-width: none; margin: 0 0 0 232px; padding: 24px 40px 56px; }
@@ -164,6 +164,28 @@
     .col-side > * { grid-column: 1 / -1; }
     .col-side .fold summary { padding: 8px 20px; } .col-side .fold summary .label { white-space: normal; } .col-side .fold .headline span { white-space: normal; }
     .col-main.alone { grid-column: span 12; }
+  }
+  /* A computer screen first: bigger type everywhere, and from 1500px the answer and its five parts share one line,
+     the things to act on sit beside the weeks, and the checks run along the bottom, not down a thin rail. */
+  @media (min-width: 1100px) {
+    body { font-size: 15px; } h1 { font-size: 28px; }
+    .label { font-size: 12px; } .context { font-size: 13.5px; } .strong { font-size: 44px; line-height: 1.1; margin: 8px 0 6px; } .tile .fig { font-size: 30px; margin: 8px 0 4px; }
+    span.good, span.warn, span.crit, b.good, b.warn, b.crit, .row .fig.good, .row .fig.warn, .row .fig.crit, td.good i, td.warn i, td.crit i, .strong.crit::after { font-size: 12.5px !important; line-height: 22px; padding: 0 9px; }
+    .pill { font-size: 12.5px; line-height: 22px; padding: 0 9px; }
+    .row { min-height: 56px; padding: 12px 0; } .row .main b { font-size: 15px; } .row .main span, .row .fig span, .need .main span { font-size: 13.5px; } .need summary { min-height: 64px; } .need .more { font-size: 14px; }
+    table.weeks { font-size: 15px; } table.weeks th { font-size: 12px; } table.weeks td { padding-top: 14px; padding-bottom: 14px; } table.weeks tbody tr:hover td { background: hsl(var(--foreground) / .04); }
+    table.days { font-size: 14.5px; } table.days th { font-size: 12px; }
+    .weekbar .pick b { font-size: 17px; } .span button { font-size: 12px; min-height: 36px; line-height: 36px; padding: 0 16px; }
+    .card { padding: 18px 22px; }
+  }
+  @media (min-width: 1500px) {
+    .on-wide { display: block; }
+    .col-main, .col-main.alone { grid-column: span 12; grid-auto-flow: row dense; gap: 16px; }
+    #hero { grid-column: span 3; align-self: stretch; display: flex; flex-direction: column; justify-content: center; } .col-main > .sum { grid-column: span 9; align-self: stretch; gap: 16px; } .sum .tile { display: flex; flex-direction: column; justify-content: center; }
+    .sec-lever, .sec-needs { grid-column: 1 / span 5; } .sec-weeks { grid-column: 6 / -1; grid-row: span 2; align-self: stretch; }
+    .col-side { grid-column: span 12; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 8px; } .col-side > * { grid-column: auto; } .col-side > .group { grid-column: 1 / -1; margin: 8px 2px -6px; font-size: 12px; }
+    .col-side details.fold[open] { grid-column: span 2; }
+    .col-side .fold summary { padding: 14px 22px; min-height: 64px; } .col-side .fold .headline { font-size: 15px; }
   }
   @media (min-width: 900px) {
     .c8 { grid-column: span 8; } .c7 { grid-column: span 7; } .c6 { grid-column: span 6; } .c5 { grid-column: span 5; } .c4 { grid-column: span 4; }
@@ -459,7 +481,7 @@ function render() {
   const heroBlock = !sel ? '' : `<section class="card feature ${resultCents == null ? '' : `band ${resultCents >= 0 ? 'good' : 'crit'}`}" id="hero">
       <div class="label"><span>${sel.trueCents != null ? 'Left' : 'Left before loans'} · ${period}</span></div>
       <div class="strong">${W(resultCents)}</div>
-      ${(many ? block : [one]).some((w) => w.nightsMissing > 0) ? `<div class="context" style="margin:4px 0"><span class="crit" style="white-space:normal">${((n) => `${n} night${n === 1 ? '' : 's'} not closed at the till, so ${n === 1 ? 'its' : 'their'} sales are missing from this figure`)((many ? block : [one]).reduce((a, w) => a + (w.nightsMissing ?? 0), 0))}</span></div>` : ''}
+      ${(many ? block : [one]).some((w) => w.nightsMissing > 0) ? `<div class="context" style="margin:4px 0">${((n) => `<span class="crit">${n} night${n === 1 ? '' : 's'} not closed</span> ${n === 1 ? 'Its' : 'Their'} sales are missing from this figure`)((many ? block : [one]).reduce((a, w) => a + (w.nightsMissing ?? 0), 0))}</div>` : ''}
       <div class="context">${[many ? `${W(Math.round(resultCents / block.length))} a week` : uResult == null ? '' : `<span class="${resultCents >= uResult ? 'good' : 'crit'}">${resultCents >= uResult ? '▲' : '▼'} ${W(Math.abs(resultCents - uResult))}</span> on ${priorWord}`, sel.taxAsideCents == null ? '' : `GST, PAYG and super to set aside ${W(sel.taxAsideCents)}`, hasPiles ? '' : `Fixed costs and extras not read from Xero yet${snap.reads?.bank?.state === 'failed' ? `: ${esc(snap.reads.bank.detail)}` : ''}`].filter(Boolean).join(' · ')}</div>
     </section>
     <div class="sum" style="--n:${tiles.length}">${tiles.map((t, n) => `<div class="tile pick ${t.tone && t.key !== 'extras' ? `band ${t.tone}` : ''} ${openLine === t.key ? 'on' : ''}" data-line="${t.key}" tabindex="0" role="button" aria-expanded="${openLine === t.key}"><div class="label" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>${n ? '− ' : ''}${t.label}</span>${t.chip && t.tone ? `<span class="${t.tone}" style="text-transform:none;letter-spacing:0">${t.chip}</span>` : ''}</div><div class="fig">${W(t.cents)}</div><div class="context">${t.context}</div></div>`).join('')}</div>
@@ -478,11 +500,11 @@ function render() {
     } else if (!many && by.other?.upCents > 0) out.push({ key: 'other', cents: by.other.upCents, title: 'Other bills', text: `Above ${priorWord}. Monthly and one-off bills dated in this week are part of that.` });
     return out.sort((a, b) => b.cents - a.cents);
   })();
-  const leverBlock = !sel ? '' : `<section class="card"><div class="label"><span>What to move · ${period}</span></div>
+  const leverBlock = !sel ? '' : `<section class="card sec-lever"><div class="label"><span>What to move · ${period}</span></div>
       ${levers.length ? `<div class="rows" style="margin-top:8px">${levers.map((l) => `<div class="row lever" data-line="${l.key}" tabindex="0" role="button"><div class="main"><b>${l.title}</b><span style="white-space:normal">${l.text}</span></div><div class="fig ${l.key === 'extras' ? 'warn' : 'crit'}">${W(l.cents)}</div><span class="chev">›</span></div>`).join('')}</div>` : '<div class="strong good">Nothing</div><div class="context">Wages and COGS are on target and no regular cost is above its usual week.</div>'}
     </section>`;
   const anyPiles = finals.some((w) => w.piles);
-  const liveWeeks = !payWeeks.length ? '' : `<section class="card"><div class="label"><span>Week by week</span><span>${finals.length} final</span></div>
+  const liveWeeks = !payWeeks.length ? '' : `<section class="card sec-weeks"><div class="label"><span>Week by week</span><span>${finals.length} final</span></div>
     <div class="scroll" style="margin-top:8px"><table class="weeks"><thead><tr><th>Week</th><th>Sales</th><th>Wages</th><th>COGS</th>${anyPiles ? '<th class="wide">Fixed</th><th class="wide">Extras</th>' : '<th class="wide">Other bills</th>'}<th>Left</th></tr></thead><tbody>${[...payWeeks].reverse().map((w) => { const cos = val(w, 'cos'), cosPct = cos != null && w.salesCents > 0 ? Math.round((cos / w.salesCents) * 1000) / 10 : null, left = w.trueCents ?? w.resultCents; return w.final
       ? `<tr class="pick ${block.some((x) => x.weekEnd === w.weekEnd) ? 'on' : ''}" data-week="${w.weekEnd}" tabindex="0" role="button" aria-pressed="${one?.weekEnd === w.weekEnd}"><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td>${W(w.salesCents)}</td><td class="${tone(w.labourPct, snap.targets.labour)}"><i>${w.labourPct.toFixed(1)}%</i></td><td class="${cosPct == null ? '' : tone(cosPct, snap.targets.food)}">${cosPct == null ? '' : `<i>${cosPct.toFixed(1)}%</i>`}</td>${anyPiles ? `<td class="wide">${w.piles ? W(w.piles.fixedCents) : ''}</td><td class="wide">${w.piles ? W(w.piles.extrasCents) : ''}</td>` : `<td class="wide">${w.otherCents == null ? '' : W(w.otherCents)}</td>`}<td class="${left == null ? '' : left < 0 ? 'crit' : 'good'}">${left == null ? '' : `<i>${W(left)}</i>`}</td></tr>`
       : !w.nightsClosed ? '' : `<tr class="open"><td>${day(w.weekStart)} to ${day(w.weekEnd)}</td><td colspan="${anyPiles ? 6 : 5}"><span class="warn">Not final</span> ${w.nightsClosed} of ${w.days} nights closed at the till</td></tr>`; }).join('')}</tbody></table></div></section>`;
@@ -502,7 +524,7 @@ function render() {
   const salesPct = last && prev ? ((last.salesCents - prev.salesCents) / prev.salesCents) * 100 : 0;
 
   $('grid').innerHTML = `${weekBar}${heroBlock}${leverBlock}
-    <section class="card ${holds.some((h) => h.level === 'crit') ? 'urgent' : holds.length ? 'attention' : ''}">
+    <section class="card sec-needs ${holds.some((h) => h.level === 'crit') ? 'urgent' : holds.length ? 'attention' : ''}">
       <div class="label"><span>Needs you</span><span>${holds.length && heldTotal ? money(heldTotal, { whole: true }) + ' waiting' : ''}</span></div>
       ${holds.length ? `<div class="rows" style="margin-top:8px">${needGroups.map((g) => `<details class="need" data-need="${esc(g.key)}" ${openNeeds.has(g.key) ? 'open' : ''}><summary>${g.stores.length === 1 ? tag(g.stores[0]) : ''}<div class="main"><b>${esc(g.who)} <span class="${g.level}" style="margin-left:6px">${g.level === 'crit' ? 'Urgent' : 'To check'}</span></b><span style="color:hsl(var(--muted-foreground))">${esc(g.sub)}</span></div>${g.cents ? `<span class="fig">${money(g.cents, { whole: true })}</span>` : ''}<span class="chev">›</span></summary>
         <div class="more">${g.items.map((h) => `<p>${g.items.length > 1 || g.stores.length > 1 ? `<b>${esc(snap.stores[h.store]?.name)}${h.ref && h.area !== 'close' ? ` · ${esc(h.ref)}` : ''}${h.cents ? ` · ${plain(h.cents)}` : ''}</b><br>` : `${esc(snap.stores[h.store]?.name)}${h.ref && h.area !== 'close' ? ` · invoice ${esc(h.ref)}` : ''}. `}${h.area === 'close' && /^\d{4}-\d{2}-\d{2}$/.test(h.ref ?? '') ? `${day(h.ref)}: ${esc(h.kind)}.` : esc(h.detail || h.kind)}</p>${h.approveKey && snap.signedIn ? `<p><button class="btn small primary" data-decide="approved" data-key="${esc(h.approveKey)}">Approve this bill</button> <button class="btn small" data-decide="set-aside" data-key="${esc(h.approveKey)}">Set aside</button></p>` : ''}`).join('')}${g.area === 'payees' ? `<a class="btn small primary" href="payees">Open Payees</a>` : g.area === 'close' ? `<a class="btn small" href="cash">Open Cash</a>` : AREA[g.area] ? `<button class="btn small" data-go="${AREA[g.area][1]}">See ${AREA[g.area][0]}</button>` : ''}</div></details>`).join('')}</div>`
@@ -584,7 +606,7 @@ function render() {
   const mainCol = document.createElement('div'), sideCol = document.createElement('div');
   mainCol.className = 'col-main'; sideCol.className = 'col-side';
   for (const el of [...$('grid').children]) (el.matches('details.fold') && el.dataset.fold !== 'weeks' ? sideCol : mainCol).append(el);
-  if (!sideCol.children.length) mainCol.classList.add('alone');
+  if (!sideCol.children.length) mainCol.classList.add('alone'); else sideCol.insertAdjacentHTML('afterbegin', '<div class="group on-wide">What Books checks by itself</div>');
   $('grid').append(mainCol, sideCol);
 
   for (const el of document.querySelectorAll('[data-week]')) {
