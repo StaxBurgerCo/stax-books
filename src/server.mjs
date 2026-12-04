@@ -145,7 +145,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
   const READING = 'Reading this from Xero now. The first read can take a few minutes. This page refreshes itself.';
   const again = (to) => ({ Refresh: `8; url=${to}` });
   const billNotes = new Map();
-  const paymentReads = behind(2 * 3600000, async (store, link, today) => {
+  const paymentReads = behind(6 * 3600000, async (store, link, today) => {
     const from = new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 86400000).toISOString().slice(0, 10);
     let read;
     {
@@ -161,7 +161,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
     }
     return read;
   }, { name: 'payments', forDisk: ({ contacts, ...read }) => read, whole: (read) => Boolean(read.contacts) });
-  const basReads = behind(2 * 3600000, async (store, link, today) => {
+  const basReads = behind(12 * 3600000, async (store, link, today) => {
     let read;
     {
       const client = reader(link, 'payments');

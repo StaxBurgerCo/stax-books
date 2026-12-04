@@ -224,7 +224,11 @@ export function createPayrollJob({ linkFor, loadFeed, loadPlan = null, store, au
         if (!xero) continue;
         summary.stores += 1;
         try {
-          const state = await runStore(site, xero, data, today);
+          // Xero's calls are a daily allowance (owner, 4 Dec 2026: far fewer calls). Pay runs change on Monday and Tuesday, so that is when
+          // Xero is asked every hour; on other days every six hours. A restart asks nothing while the saved check is still that fresh.
+          const kept = data.stores[site], payDays = [1, 2].includes(new Date(`${today}T00:00:00Z`).getUTCDay());
+          const fresh = kept?.checkedAt && !kept.error && now() - Date.parse(kept.checkedAt) < (payDays ? 55 : 355) * 60000;
+          const state = fresh ? kept : await runStore(site, xero, data, today);
           for (const r of Object.values(state.runs)) { if (r.status === 'DRAFT') summary.drafts += 1; if (r.state === 'held') summary.held += 1; if (r.postedBy === 'books' && r.postedAt?.slice(0, 10) === summary.at.slice(0, 10)) summary.posted += 1; }
         } catch (error) {
           const message = error?.notAllowed ? 'Xero has not given Books permission to read payroll. Connect Xero again with the payroll permissions.' : String(error?.message ?? error);
@@ -267,7 +271,7 @@ export function createPayrollJob({ linkFor, loadFeed, loadPlan = null, store, au
         : !s ? ['running', 'First check has not finished yet.']
         : s.failed.length ? ['failed', `${s.failed.length === 1 ? 'One store' : 'Both stores'} could not be checked: ${s.failed[0].message}`]
         : ['running', `Checked ${s.stores} store${s.stores === 1 ? '' : 's'}: ${s.drafts} draft pay run${s.drafts === 1 ? '' : 's'}${s.held ? `, ${s.held} held` : ''}${s.posted ? `, ${s.posted} posted today` : ''}. Posting is ${posting === 'off' ? 'switched off' : posting === 'demo' ? 'on for the demo company only' : 'on'}.`];
-      return { name: 'Pay runs, super and leave', every: 'Every hour', state: line[0], detail: line[1], at: last.at };
+      return { name: 'Pay runs, super and leave', every: 'Every hour on Monday and Tuesday, every 6 hours on other days', state: line[0], detail: line[1], at: last.at };
     },
     /** Runs on a timer. Returns a function that stops it. */
     start({ everyMinutes = 30 } = {}) {

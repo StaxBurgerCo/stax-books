@@ -132,6 +132,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       await writeFile(`${billsFile}.tmp`, JSON.stringify(done));
       await rename(`${billsFile}.tmp`, billsFile);
       billsLast.at = summary.at; billsLast.summary = summary; billsLast.error = summary.failed;
+      try { await writeFile(`${billsFile}.last`, JSON.stringify(summary)); } catch { /* shown from memory */ }
       return summary;
     },
     /** Every invoice Books has tried to enter, newest first. No bank details. */
@@ -142,7 +143,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         : !s ? ['running', 'First run has not finished yet.']
         : s.failed ? ['failed', `Could not check Xero: ${s.failed}`]
         : ['running', `Last run: ${s.entered} entered, ${s.wouldEnter} would be entered once writing is on, ${s.inXero} already in Xero, ${s.cannot} could not be built.`];
-      return { name: 'Bills into Xero', every: 'Every hour', state: line[0], detail: line[1], at: billsLast.at };
+      return { name: 'Bills into Xero', every: 'Every 6 hours', state: line[0], detail: line[1], at: billsLast.at };
     },
   };
 
@@ -224,7 +225,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       const line = !xero ? ['waiting', 'Xero needs to be connected.'] : !depositsLast.at ? ['running', 'First read has not finished yet.']
         : depositsLast.error ? ['failed', `Could not read the bank lines: ${depositsLast.error}`]
         : ['running', `Last read: ${SITES.map((k) => `${c[k] ?? 0} sales deposits for ${k === 'grove' ? 'Golden Grove' : 'Prospect'}`).join(', ')}.`];
-      return { name: 'Sales money in the bank', every: 'Every 3 hours', state: line[0], detail: line[1], at: depositsLast.at };
+      return { name: 'Sales money in the bank', every: 'Every 6 hours', state: line[0], detail: line[1], at: depositsLast.at };
     },
   };
 
@@ -260,7 +261,14 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         stops.push(() => clearInterval(timer));
       }
       if (xero && invoiceStore) {
-        const run = () => { bills.runOnce().catch((error) => { billsLast.error = String(error?.message ?? error); }); };
+        // Asked every six hours. A restart inside that time shows the last run kept on disk and asks Xero nothing.
+        const run = async () => {
+          try {
+            const last = JSON.parse(await readFile(`${billsFile}.last`, 'utf8'));
+            if (last?.at && now() - Date.parse(last.at) < 355 * 60000) { if (!billsLast.summary) { billsLast.at = last.at; billsLast.summary = last; billsLast.error = last.failed ?? null; } return; }
+          } catch { /* no run kept yet */ }
+          bills.runOnce().catch((error) => { billsLast.error = String(error?.message ?? error); });
+        };
         const timer = setInterval(run, 60 * 60000);
         timer.unref?.();
         setTimeout(run, 90000).unref?.();
@@ -270,12 +278,12 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         // A read that fails is tried again in 15 minutes, up to three times, instead of waiting three hours.
         let tries = 0;
         const run = (only = null) => { deposits.runOnce({ only }).then((r) => { if (r?.until) setTimeout(run, Math.min(Math.max(r.until - now(), 60000) + 120000, 6 * 3600000)).unref?.(); else if (r?.failed?.length && tries < 3) { tries += 1; setTimeout(run, 15 * 60000).unref?.(); } else tries = 0; }).catch((error) => { depositsLast.error = String(error?.message ?? error); }); };
-        const timer = setInterval(() => run(), 3 * 3600000);
+        const timer = setInterval(() => run(), 6 * 3600000);
         timer.unref?.();
-        // After a restart only the stores whose saved read is older than two and a half hours, or incomplete, are read again: a deploy should not spend Xero's daily allowance.
+        // After a restart only the stores whose saved read is older than five and three quarter hours, or incomplete, are read again: a deploy should not spend Xero's daily allowance.
         const boot = async () => {
           const had = await deposits.all();
-          const stale = SITES.filter((k) => !(had[k]?.at && now() - Date.parse(had[k].at) < 150 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular && had[k].fixedShare && had[k].fixedRule === 6));
+          const stale = SITES.filter((k) => !(had[k]?.at && now() - Date.parse(had[k].at) < 345 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular && had[k].fixedShare && had[k].fixedRule === 6));
           const newest = SITES.map((k) => had[k]?.at).filter(Boolean).sort().at(-1) ?? null;
           if (newest) { depositsLast.at = newest; depositsLast.counts = Object.fromEntries(SITES.map((k) => [k, had[k]?.deposits?.length ?? 0])); }
           if (stale.length) run(stale);
