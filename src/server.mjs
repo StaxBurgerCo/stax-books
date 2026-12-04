@@ -225,7 +225,9 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       const links = linksNow(), today = adelaideDay(now());
       for (const store of STORES) if (links[store]) {
         // A restart keeps the copies on disk and asks Xero nothing until they are old (4 Dec 2026: a deploy cost 10 to 12 calls a store here).
-        paymentReads.start(store, links[store], today, false, { partOk: true }); basReads.start(store, links[store], today);
+        paymentReads.start(store, links[store], today, false, { partOk: true });
+        // A saved BAS read from before the tax prompts existed is read again now, but only for a store with plenty of Xero calls left.
+        basReads.start(store, links[store], today, Boolean(basReads.get(store).read) && !basReads.get(store).read.prompts && !basReads.get(store).read.promptsError && (xeroCallsLeft(links[store].tenantId) ?? 0) > 600);
         // What each cost is, month by month: read by itself once a day, and straight away for a store that has none.
         if (!low(links[store]) && costsReading[store] !== 'reading' && (!costsSaved?.reports?.[store] || now() - Date.parse(costsSaved.readAt ?? 0) > 20 * 3600000)) readCosts(store);
       }
