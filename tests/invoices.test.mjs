@@ -1140,3 +1140,18 @@ test('invoice check: GST of more than one eleventh of the total is queried, ordi
   assert.deepEqual(checkBill(invoice(0), context).issues, []);
   assert.deepEqual(checkBill(invoice(2000), context).issues.map((i) => i.code), ['gst-too-high']);
 });
+
+test('a photo of a shop receipt: no order, nobody to pay, GST kept; a paper invoice from a Workforce supplier takes the usual road', () => {
+  const receiptRaw = pestRaw({ supplier_name: 'Sample Corner Grocer', supplier_abn: '45 454 545 454', invoice_number: 'R-0091', lines: [{ code: '', description: 'Paper towel 6 pack', quantity: '2', unit: 'EA', unit_price: '11.00', line_total: '22.00' }], subtotal: '', gst: '2.00', total: '22.00' });
+  const photo = email({ from: 'photo-upload', fromName: 'Photo upload' });
+  const kept = choose(run(receiptRaw, photo));
+  assert.deepEqual([kept.action, kept.ready, kept.receipt, kept.amountCents, kept.gstCents], ['file', true, true, 2200, 200]);
+  assert.match(kept.why, /Paid at the shop/);
+  // The same receipt arriving by email from a stranger is still a question.
+  assert.equal(choose(run(receiptRaw, email({ from: 'someone@example.test' }))).action, 'ask-owner');
+  // A receipt that does not add up is put to the owner, never to the shop.
+  const wrong = choose(run({ ...receiptRaw, total: '25.00' }, photo));
+  assert.deepEqual([wrong.action, wrong.receipt], ['ask-owner', true]);
+  // A photo of a Workforce supplier's paper invoice is not a receipt.
+  assert.notEqual(choose(run(greensRaw(), photo)).receipt, true);
+});

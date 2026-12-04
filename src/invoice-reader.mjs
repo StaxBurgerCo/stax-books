@@ -58,7 +58,7 @@ Copy what is printed. Every amount goes in as the characters printed on the page
 
 Report every charged line, including freight, fuel levies, surcharges and credits. Leave out sub-totals, running totals and lines with no charge.
 
-Say what kind of document it is. A statement lists several invoices and a balance. A remittance or an order confirmation is not an invoice. Use "other" for anything that is not a supplier document.
+Say what kind of document it is. A statement lists several invoices and a balance. A remittance or an order confirmation is not an invoice. A shop receipt or till docket for something bought over the counter is an invoice: its receipt or transaction number is the invoice number. Use "other" for anything that is not a supplier document.
 
 Report bank details only as they are printed on the document. Do not judge whether they are right.
 

@@ -295,7 +295,8 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     const answered = settled && (settled.state === 'in-xero' || (forOwner && ['regular', 'statement-agrees'].includes(settled.state)));
     if (answered) forOwner = false;
     const ready = decided === 'approved' ? true : decided === 'set-aside' ? false : answered ? true : d ? d.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') : r.bill?.status === 'ready';
-    if ((r.kind === 'invoice' || r.kind === 'credit-note') && decided !== 'set-aside') stores[store].invoices[ready ? 'queued' : 'held'] += 1;
+    // A filed paper (a second copy, a shop receipt already paid at the counter) is neither waiting to be entered nor held.
+    if ((r.kind === 'invoice' || r.kind === 'credit-note') && decided !== 'set-aside' && !(d?.action === 'file' && !decided && !answered)) stores[store].invoices[ready ? 'queued' : 'held'] += 1;
     if (forOwner) {
       // A question history could not settle still carries what Xero holds about the supplier, so the line explains itself.
       const fact = settled || aboutBank ? null : historyNote(r, deposits[store]?.history ?? null);
