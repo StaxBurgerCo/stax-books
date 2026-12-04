@@ -92,7 +92,7 @@ export async function pullCloses({ sites, from, to, today, fetchFeed, store }) {
  * flagged `check` and never proven.
  * @returns {{ nights: Array, provenDays: number, varianceCents: number, allProven: boolean }}
  *   night: { date, status, lines, varianceCents, flags: string[], bank, proven }
- *   status: 'ok' | 'variance' | 'not-closed' | 'not-read' | 'check'
+ *   status: 'ok' | 'variance' | 'not-closed' | 'not-read' | 'check' | 'with-next' (no close of its own: its takings are in the next night's close)
  *   bank:   'matched' | 'waiting' | 'out' | 'missing' | 'unexplained' | null (no bank figures given)
  */
 // The float left in each till every night, at both stores (Zaynn, 4 Dec 2026): $550, made up of 4 x $50, 5 x $20, 6 x $10, 10 x $5, 50 x $2 and 40 x $1.
@@ -151,6 +151,20 @@ export function nightlyReport({ feeds, dates, today, bank = null, rules = {}, to
     const varianceCents = lines.reduce((t, l) => t + (l.status === 'short' || l.status === 'over' ? l.varianceCents : 0), 0);
     return { date: night.date, status, lines, varianceCents, flags, bank: bankState, proven: status === 'ok' && bankState === 'matched' };
   });
+
+  // A night with no close, followed by a close that holds about two nights of takings, was closed with the next night (the till was closed
+  // once for both days). Its sales are in that close, so the night is not a missing one. Told from the takings: at least one and a half
+  // times the usual closed night here, with three or more other nights to say what usual is.
+  const took = (n) => n.lines.reduce((t, l) => t + (l.tillCents ?? 0), 0);
+  const shut = nights.filter((n) => !['not-closed', 'not-read'].includes(n.status));
+  for (const n of nights) {
+    if (n.status !== 'not-closed') continue;
+    const next = shut.find((x) => x.date === addDays(n.date, 1));
+    const others = shut.filter((x) => x !== next).map(took).sort((a, b) => a - b);
+    if (!next || others.length < 3) continue;
+    const usual = others[Math.floor((others.length - 1) / 2)];
+    if (usual > 0 && took(next) >= usual * 1.5) { n.status = 'with-next'; n.flags.push('Closed together with the next night'); next.flags.push('This close holds two nights of takings'); }
+  }
 
   return {
     site, nights,

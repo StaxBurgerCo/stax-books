@@ -5,7 +5,7 @@ import { moneyOut } from '../src/money-out.mjs';
 const bill = (due, amount, extra = {}) => ({ Type: 'ACCPAY', Status: 'AUTHORISED', DateString: `${new Date().toISOString().slice(0, 10)}T00:00:00`, AmountDue: amount, ...(due ? { DueDateString: `${due}T00:00:00` } : {}), ...extra });
 
 test('money out: known amounts by date from unpaid bills, the next pay run, super and the activity statement; nothing forecast', () => {
-  const out = moneyOut({ today: '2026-12-02',
+  const out = moneyOut({ today: '2026-12-02', superPaidTo: null,
     bills: [bill('2026-11-20', 100), bill('2026-11-28', 50.5), bill('2026-12-03', 200), bill('2026-12-04', 300), bill('2026-12-10', 400), bill(null, 70), bill('2026-12-05', 999, { Status: 'PAID' }), bill('2026-12-05', 999, { Type: 'ACCREC' }), bill('2026-12-05', 0)],
     payroll: { next: { payDay: '2026-12-08', netCents: 1500000, staff: 21 }, super: { runs: [
       { payDay: '2026-11-10', superCents: 180000, dueOn: '2026-11-19', sendBy: '2026-11-16', status: 'unseen' }, { payDay: '2026-12-01', superCents: 190000, dueOn: '2026-12-10', sendBy: '2026-12-07', status: 'waiting' },
@@ -49,4 +49,13 @@ test('server: the Due page lists known money out per store from look-only reads 
     for (const text of ['Prospect · $321.50 known', '1 supplier bill due in the week of', 'could not read the pay runs', 'Xero is not connected for this store.', 'not a cash position']) assert.ok(html.includes(text), text);
     assert.ok(calls.every((c) => c.startsWith('GET ')));
   } finally { server.close(); }
+});
+
+test('money out: overdue tax office bills are one owing line outside the weeks, and super already paid is not money to send', () => {
+  const b = (name, due, total) => ({ Type: 'ACCPAY', Status: 'AUTHORISED', AmountDue: total, DueDateString: `${due}T00:00:00`, Contact: { Name: name } });
+  const out = moneyOut({ today: '2026-12-04', bills: [b('ATO', '2026-08-01', 5000), b('Australian Taxation Office', '2026-10-28', 7000), b('Sample Foods', '2026-11-01', 100)],
+    payroll: { super: { runs: [{ payDay: '2026-11-10', superCents: 180000, dueOn: '2026-11-19', sendBy: '2026-11-16', status: 'unseen' }] } }, bas: [] });
+  assert.deepEqual(out.items.map((i) => [i.kind, i.cents, i.overdue]), [['tax', 1200000, false], ['bills', 10000, true]]);
+  assert.equal(out.weeks[0].cents, 10000);
+  assert.equal(out.overdueCents, 10000);
 });

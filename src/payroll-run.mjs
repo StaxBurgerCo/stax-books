@@ -17,7 +17,7 @@ import { createHmac } from 'node:crypto';
 
 export const payrollFeedKey = (own, shared) => (String(own ?? '').length >= 32 ? String(own) : String(shared ?? '').length >= 32 ? createHmac('sha256', String(shared)).update('stax-books-pay-week-feed-v1').digest('hex') : '');
 import { loadPayRun, payRunFromXero, leaveFromEmployee } from './xero-payroll.mjs';
-import { expectedFromFeed, fetchPayrollFeed, workedFromFeed } from './payroll-feed.mjs';
+import { expectedFromFeed, fetchPayrollFeed, fetchWeekPlan, workedFromFeed } from './payroll-feed.mjs';
 import { checkDraftPayRun, fingerprint } from './payroll-match.mjs';
 import { awardFlags } from './award-rates.mjs';
 import { trackSuper, superPaymentsFromXero } from './super-tracker.mjs';
@@ -63,7 +63,7 @@ const blank = () => ({ runs: {}, salaryCents: {}, rates: {}, paid: {}, leaving: 
  * @param {object} o.settings   from loadSettings (mode, paused)
  * @param {object} [o.env]      BOOKS_PAYRUN_POST, BOOKS_PAYRUN_WAIT_MINUTES, BOOKS_HOLIDAYS, BOOKS_SUPER_CLEARING_DAYS, BOOKS_TODAY
  */
-export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, env = process.env, now = () => Date.now(), draftFile = null }) {
+export function createPayrollJob({ linkFor, loadFeed, loadPlan = null, store, audit, settings, env = process.env, now = () => Date.now(), draftFile = null }) {
   const posting = ['demo', 'on'].includes((env.BOOKS_PAYRUN_POST ?? 'off').toLowerCase()) ? env.BOOKS_PAYRUN_POST.toLowerCase() : 'off';
   const waitMinutes = Math.max(0, Number(env.BOOKS_PAYRUN_WAIT_MINUTES ?? 60) || 0);
   // Public holidays are left out unless listed, which can only make a super deadline earlier than the law's, never later.
@@ -249,6 +249,11 @@ export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, en
           state.workedNote = missed ? String(loadFeed.lastError ?? 'The Workforce pay week link is not set up.').slice(0, 200) : null;
         } catch (error) { (data.stores[site] ??= blank()).workedNote = String(error?.message ?? error).slice(0, 200); }
       }
+      // The week in progress as Workforce planned it (forecast and roster cost per day), for the rolling count. The last good read is kept.
+      if (loadPlan) try {
+        const week = addDays(today, -((new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7)), plan = await loadPlan(week);
+        if (plan) data.plan = { ...plan, at: new Date(now()).toISOString() };
+      } catch { /* the pay run checks stand without it */ }
       await store.flush();
       last.at = summary.at; last.summary = summary; last.error = summary.failed[0]?.message ?? null;
       return summary;
@@ -297,7 +302,8 @@ export function payrollJobFromEnv({ env = process.env, xeroLink = null, audit, s
     try { return await fetchPayrollFeed({ baseUrl: env.BOOKS_WORKFORCE_URL, token: feedKey, site, week, fetcher }); }
     catch (error) { loadFeed.lastError = String(error?.message ?? error); audit?.record({ store: site, action: 'failed:payroll-feed', mode: settings.mode, detail: { error: String(error?.message ?? error) } }); return null; }
   };
-  return createPayrollJob({ linkFor, loadFeed, store: createPayrollStore({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payroll.json` }), draftFile: env.BOOKS_DATA_DIR ? `${env.BOOKS_DATA_DIR}/payroll-drafts.json` : null, audit, settings, env, now });
+  const loadPlan = feedSet ? (week) => fetchWeekPlan({ baseUrl: env.BOOKS_WORKFORCE_URL, token: feedKey, week, fetcher }) : null;
+  return createPayrollJob({ linkFor, loadFeed, loadPlan, store: createPayrollStore({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payroll.json` }), draftFile: env.BOOKS_DATA_DIR ? `${env.BOOKS_DATA_DIR}/payroll-drafts.json` : null, audit, settings, env, now });
 }
 
 // What a person still has to do by hand, and why. Shown on the dashboard so nothing is forgotten.

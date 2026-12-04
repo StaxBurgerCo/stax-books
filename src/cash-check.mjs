@@ -21,6 +21,7 @@ export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, to
   const nights = [], tillBy = new Map();
   let running = 0;
   for (const n of report.nights) {
+    if (n.status === 'with-next') continue;
     if (['not-closed', 'not-read'].includes(n.status)) { if (n.status === 'not-closed') nights.push({ date: n.date, closed: false }); continue; }
     for (const l of n.lines) tillBy.set(l.tender, (tillBy.get(l.tender) ?? 0) + (l.tillCents ?? 0));
     const cash = n.lines.find((l) => l.tender === 'cash');

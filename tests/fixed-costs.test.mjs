@@ -31,8 +31,25 @@ test('fixed costs: each fixed cost has one weekly share over the year, the same 
   const payees = costsByPayee({ moneyInAndOut: money, accounts });
   const share = fixedShare({ payees, regular: regularPayees({ payees, today: '2026-12-02' }), cosHeavy: cosHeavyPayees(payees), today: '2026-12-02' });
   assert.deepEqual(share.map((x) => x.who), ['Made Up Landlord', 'Made Up Finance']);
-  // $24,000 of rent over the 26 and a bit weeks since it was first paid.
-  assert.equal(share[0].cents, Math.round(2400000 / ((Date.parse('2026-12-02') - Date.parse('2026-06-01')) / (7 * 86400000))));
+  // Six monthly rents of $4,000: the five before the latest, over the weeks from the first to the latest.
+  assert.deepEqual([share[0].cents, share[0].paid, share[0].yearCents], [91503, 6, 2400000]);
+});
+
+test('fixed costs: a yearly premium billed at once and a monthly instalment are never counted as weekly', () => {
+  const row = (who, date, netCents) => ({ who, date, netCents, group: 'other', fixedKind: true });
+  const month = (who, cents, months) => months.map((m) => row(who, `2026-${String(m).padStart(2, '0')}-05`, cents));
+  const regular = ['sample funder', 'sample cover', 'sample rent', 'sample lump'];
+  const share = Object.fromEntries(fixedShare({ regular, today: '2026-12-02', payees: [
+    ...month('Sample Funder', 109751, [9, 10, 11]),                       // three monthly instalments so far
+    row('Sample Cover', '2026-10-01', 1300000),                           // one bill for the whole year
+    ...month('Sample Rent', 400000, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]), // all year
+    row('Sample Lump', '2026-09-01', 1200000), ...month('Sample Lump', 100000, [9, 10, 11]), // a year up front, then monthly
+  ] }).map((x) => [x.who, x.cents]));
+  const near = (got, want) => assert.ok(Math.abs(got - want) <= want * 0.03, `${got} against ${want}`);
+  near(share['Sample Funder'], (109751 * 12) / 52.14);
+  near(share['Sample Cover'], 1300000 / 52.14);
+  near(share['Sample Rent'], (400000 * 12) / 52.14);
+  near(share['Sample Lump'], 1200000 / 52.14 + (100000 * 12) / 52.14);
 });
 
 test('money one store pays the other for costs is a reimbursement: never fixed, a cost where it is paid, taken off where it is paid back', async () => {

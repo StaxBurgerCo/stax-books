@@ -91,7 +91,7 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
     // Xero's own profit and loss for exactly these dates, when it was read and its parts add up to Xero's net profit line.
     const x = (profit?.weeks ?? []).find((w) => w.from === r.periodStart && w.to === r.periodEnd && w.proven) ?? null;
     return { weekStart: r.periodStart, weekEnd: r.periodEnd, payDay: r.paymentDate, runs: r.parts,
-      sameWeek: payrollState?.sameWeek?.[`${r.periodStart}|${r.periodEnd}`] ? (({ sig, ...x }) => x)(payrollState.sameWeek[`${r.periodStart}|${r.periodEnd}`]) : null, nightsMissing, daySales: closed.map((n) => ({ date: n.date, salesCents: Math.round((n.lines.reduce((s, l) => s + (l.tillCents ?? 0), 0) * 10) / 11) })), worked: payrollState?.worked?.[r.periodStart] ?? null, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
+      sameWeek: payrollState?.sameWeek?.[`${r.periodStart}|${r.periodEnd}`] ? (({ sig, ...x }) => x)(payrollState.sameWeek[`${r.periodStart}|${r.periodEnd}`]) : null, nightsMissing, daySales: closed.map((n) => ({ date: n.date, ...(n.status === 'with-next' ? { withNext: true } : {}), salesCents: Math.round((n.lines.reduce((s, l) => s + (l.tillCents ?? 0), 0) * 10) / 11) })), worked: payrollState?.worked?.[r.periodStart] ?? null, days: dates.length, nightsClosed: closed.length, salesIncCents, salesCents, wagesCents, superCents, labourCents,
       labourPct: final && salesCents > 0 ? Math.round((labourCents / salesCents) * 1000) / 10 : null, final,
       cosCents, otherCents, cosPct: final && read && salesCents > 0 ? Math.round((cosCents / salesCents) * 1000) / 10 : null, resultCents: final && read ? salesCents - cosCents - otherCents - labourCents : null,
       bankOutCents, trueCents: final && read && bankOutCents !== null ? salesCents - cosCents - otherCents - labourCents - bankOutCents : null,
@@ -127,15 +127,29 @@ export function payWeeks({ feeds = [], payrollState = null, today, toleranceCent
   return weeks;
 }
 
-/** The week in progress (Monday to Sunday): sales before GST for each night already closed at the till. Null before the first close of the week. */
-export function openWeek({ feeds = [], today, toleranceCents = {} }) {
+/**
+ * The week in progress, Monday to Sunday, one row a day: sales before GST for each night already closed at the till, and beside it
+ * what Workforce planned for the day (its sales forecast before GST and what the rostered shifts cost, wages and super).
+ * Purchases are added by the caller from the invoices read. A day not yet closed carries the plan only. Null when there is nothing to show.
+ * @param {object} o  { feeds, today, toleranceCents, site, plan: { week, days: [{ site, date, forecastIncCents, wagesCents, superCents }] } | null }
+ */
+export function openWeek({ feeds = [], today, toleranceCents = {}, site = null, plan = null }) {
   const t = Date.parse(`${today}T00:00:00Z`), back = (new Date(t).getUTCDay() + 6) % 7, iso = (ms) => new Date(ms).toISOString().slice(0, 10);
   const weekStart = iso(t - back * 86400000), weekEnd = iso(t + (6 - back) * 86400000);
-  if (!feeds.length || back === 0) return null;
-  const closed = nightlyReport({ feeds, dates: datesBetween(weekStart, iso(t - 86400000)), today, toleranceCents }).nights.filter((n) => !['not-closed', 'not-read'].includes(n.status));
-  if (!closed.length) return null;
-  return { weekStart, weekEnd, daySales: closed.map((n) => ({ date: n.date, salesCents: Math.round((n.lines.reduce((x, l) => x + (l.tillCents ?? 0), 0) * 10) / 11) })) };
+  const nights = feeds.length && back > 0 ? nightlyReport({ feeds, dates: datesBetween(weekStart, iso(t - 86400000)), today, toleranceCents }).nights : [];
+  const closed = nights.filter((n) => !['not-closed', 'not-read', 'with-next'].includes(n.status));
+  const planned = plan?.week === weekStart ? (plan.days ?? []).filter((d) => d.site === site) : [];
+  if (!closed.length && !planned.length) return null;
+  const sales = new Map(closed.map((n) => [n.date, Math.round((n.lines.reduce((x, l) => x + (l.tillCents ?? 0), 0) * 10) / 11)]));
+  const days = datesBetween(weekStart, weekEnd).map((date) => {
+    const p = planned.find((d) => d.date === date);
+    return { date, closed: sales.has(date), salesCents: sales.get(date) ?? null, forecastCents: Number.isInteger(p?.forecastIncCents) ? Math.round((p.forecastIncCents * 10) / 11) : null,
+      wagesCents: Number.isInteger(p?.wagesCents) ? p.wagesCents + (p.superCents ?? 0) : null, wagesBasis: Number.isInteger(p?.wagesCents) ? 'rostered' : null, purchasesCents: null };
+  });
+  return { weekStart, weekEnd, planAt: planned.length ? plan.at ?? null : null, days, daySales: closed.map((n) => ({ date: n.date, salesCents: sales.get(n.date) })) };
 }
+
+export const SUPER_PAID_TO = '2026-12-04';
 
 /** Lines that say the same thing about the same supplier become one line with a count and the total. */
 function merged(holds) {
@@ -215,7 +229,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
   const paidBack = withReimbursements(deposits);
   for (const [key, name] of Object.entries(NAMES)) {
     const nightly = nightlySnapshot(key, closes[key] ?? [], today, closeTolerance, holds);
-    stores[key] = { name, weeks: [], openWeek: openWeek({ feeds: closes[key] ?? [], today, toleranceCents: closeTolerance }), payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: paidBack[key].costs, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: paidBack[key].payees, regular: deposits[key]?.regular, cosHeavy: deposits[key]?.cosHeavy ?? null, fixedShare: (deposits[key]?.fixedShare ?? null)?.filter((x) => !OTHER_STAX.test(x.who ?? '')) ?? null }),
+    stores[key] = { name, weeks: [], openWeek: openWeek({ feeds: closes[key] ?? [], today, toleranceCents: closeTolerance, site: key, plan: payroll?.plan ?? null }), payWeeks: payWeeks({ feeds: closes[key] ?? [], payrollState: payroll?.stores?.[key] ?? null, today, toleranceCents: closeTolerance, costs: paidBack[key].costs, costsFrom: deposits[key]?.from ?? null, profit: deposits[key]?.profit ?? null, bankOut: deposits[key]?.bankOut ?? null, payees: paidBack[key].payees, regular: deposits[key]?.regular, cosHeavy: deposits[key]?.cosHeavy ?? null, fixedShare: (deposits[key]?.fixedShare ?? null)?.filter((x) => !OTHER_STAX.test(x.who ?? '')) ?? null }),
       xeroMonth: deposits[key]?.profit?.month?.proven ? (({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }) => ({ from, to, incomeCents, costOfSalesCents, expensesCents, netCents, feesCents }))(deposits[key].profit.month) : null,
       unreconciled: deposits[key]?.unreconciled ?? null, xeroReadAt: deposits[key]?.at ?? null, takings: null, nightly, out: null, invoices: { paid: 0, queued: 0, held: 0 },
       // Card takings against the sales deposits Xero holds: only when both have been read.
@@ -251,6 +265,9 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     seen.add(id);
     const d = r.decision ?? null;
     const cents = Number.isInteger(r.invoice?.totalCents) ? r.invoice.totalCents : Number.isInteger(d?.amountCents) ? d.amountCents : 0;
+    // Goods invoiced on a day of the week in progress, before GST, for the rolling count (a service bill such as rent is not a purchase).
+    const openDay = (r.kind === 'invoice' || r.kind === 'credit-note') && d?.action !== 'enter-service-bill' && Number.isInteger(r.invoice?.totalCents) ? stores[store].openWeek?.days.find((x) => x.date === String(r.invoice.date ?? '').slice(0, 10)) : null;
+    if (openDay) openDay.purchasesCents = (openDay.purchasesCents ?? 0) + (r.kind === 'credit-note' ? -1 : 1) * (r.invoice.totalCents - (Number.isInteger(r.invoice.gstCents) ? r.invoice.gstCents : 0));
     let forOwner = d ? d.action === 'ask-owner' : r.forOwner === true || r.kind === 'unreadable';
     // Anything about bank details can never be approved from here: it is settled on the Payees page, by phone.
     const aboutBank = d?.urgent === true || r.freezeSupplier === true || [...(r.flags ?? []), ...(r.check?.issues ?? [])].some((f) => /bank/.test(String(f?.code ?? f)));
@@ -301,6 +318,14 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     const first = owed ?? late[0] ?? list[0];
     const said = [...new Set((owed ? [owed, ...list.filter((h) => h !== owed && h.kind !== 'Late')] : list).map((h) => String(h.detail ?? '').trim()).filter(Boolean))];
     const lateNote = late.length ? `${late.length} pay run${late.length === 1 ? ' is' : 's are'} past the date super was due.` : '';
+    // The owner's word (4 Dec 2026): the super Xero shows as owed up to that day has been paid and is waiting to be matched in Xero.
+    // Only a pay run due after that day can be late again.
+    const dueOf = (h) => /due in the funds by (\d{4}-\d{2}-\d{2})/.exec(h.detail ?? '')?.[1] ?? null;
+    if ((owed || late.length) && late.every((h) => (dueOf(h) ?? '0') <= SUPER_PAID_TO)) {
+      holds.push({ ...first, level: 'warn', kind: 'Paid, to match in Xero', cents: owed ? owed.cents : late.reduce((t, h) => t + (h.cents ?? 0), 0),
+        detail: `Paid, by your word on 4 Dec. Xero still shows it owed until each payment is matched to the super payable account in Xero's bank reconciliation.${late.length ? ` It covers ${late.length} pay run${late.length === 1 ? '' : 's'}.` : ''}` });
+      continue;
+    }
     holds.push({ ...first, level: !owed && unseen >= 3 ? 'warn' : list.some((h) => h.level === 'crit') ? 'crit' : first.level,
       kind: owed ? owed.kind : late.length > 1 ? (unseen >= 3 ? `Books cannot see the super payments for ${unseen} pay runs` : `Late, ${late.length} pay runs`) : first.kind,
       cents: owed ? owed.cents : late.length ? late.reduce((t, h) => t + (h.cents ?? 0), 0) : first.cents,

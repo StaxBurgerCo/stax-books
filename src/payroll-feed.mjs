@@ -23,6 +23,22 @@ export async function fetchPayrollFeed({ baseUrl, token, site, week, fetcher = f
   return checkPayrollFeed(await response.json(), { site, week });
 }
 
+/** The week as Workforce planned it: each store and day's sales forecast (GST included) and roster cost. Totals only. */
+export async function fetchWeekPlan({ baseUrl, token, week, fetcher = fetch }) {
+  const base = new URL(baseUrl);
+  if (base.protocol !== 'https:') throw new Error('The Workforce address must be https.');
+  if (typeof token !== 'string' || token.length < 32) throw new Error('The Workforce payroll feed key is missing.');
+  if (!DAY.test(week)) throw new Error('week must be YYYY-MM-DD');
+  const url = new URL(`${base.pathname.replace(/\/$/, '')}/api/books/week?week=${week}`, base);
+  const response = await fetcher(url.href, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(30000), headers: { authorization: `Bearer ${token}`, accept: 'application/json' } });
+  if (!response.ok) throw new Error(`Workforce answered ${response.status} for the planned week.`);
+  const feed = await response.json();
+  if (feed?.schema !== 'stax-books-week' || feed.week !== week || !Array.isArray(feed.days)) throw new Error('Workforce sent a planned week Books could not read.');
+  const whole = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+  return { week, days: feed.days.filter((d) => ['prospect', 'grove'].includes(d?.site) && DAY.test(String(d?.date ?? ''))).slice(0, 14)
+    .map((d) => ({ site: d.site, date: d.date, forecastIncCents: whole(d.forecastIncCents), wagesCents: whole(d.wagesCents), superCents: whole(d.superCents) })) };
+}
+
 export function checkPayrollFeed(feed, { site, week } = {}) {
   if (feed?.schema !== PAYROLL_FEED_SCHEMA || feed.version !== 1 || !Array.isArray(feed.people)) throw new Error('Not a Workforce payroll feed this version understands.');
   if ((site && feed.site !== site) || (week && feed.week !== week)) throw new Error('Workforce answered for a different store or week.');
