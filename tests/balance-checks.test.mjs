@@ -35,4 +35,8 @@ test('loan between the companies: the lines one file holds and the other does no
     [{ date: '2026-09-03', cents: -500000 }, { date: '2026-11-05', cents: 100000 }, { date: '2026-06-01', cents: -500000 }]);
   assert.deepEqual(out, { prospect: [{ date: '2026-10-02', cents: 22000 }], grove: [{ date: '2026-06-01', cents: -500000 }] });
   assert.deepEqual(loanUnmatched(), { prospect: [], grove: [] });
+  // A left-over line that is not part of the gap is not named: only the lines that add up to the gap are.
+  const grove = { accounts: [{ AccountID: 'l', Name: 'Loan - Prospect', Type: 'CURRLIAB' }], rows: [row('l', 0, 2478000)], loanLines: [{ date: '2026-12-01', cents: 22000 }] };
+  const gap = loanMirror({ prospect: { accounts, rows: [row('loan', 2500000, 0)], loanLines: [{ date: '2026-06-30', cents: 770000 }] }, grove });
+  assert.deepEqual([gap.differenceCents, gap.unmatchedExplains, gap.unmatched], [22000, true, { prospect: [], grove: [{ date: '2026-12-01', cents: 22000 }] }]);
 });

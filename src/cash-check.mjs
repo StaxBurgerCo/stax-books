@@ -65,9 +65,12 @@ export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, to
     const cashIn = deposits.filter((d) => d.tender === 'cash' && d.date >= first);
     const tillCash = closed.reduce((t, n) => t + (n.tillCents ?? 0), 0);
     const lastBanked = cashIn.at(-1)?.date ?? null;
+    // Books sees a banking only once it is matched in Xero (Xero does not give unmatched bank lines to outside software). So cash the till
+    // took after the last banking Xero holds is "not in Xero yet", which is not the same as not banked (owner, 4 Dec 2026).
+    const xeroTo = deposits.filter((d) => d.date >= first).at(-1)?.date ?? null;
     const tillToLast = lastBanked ? closed.filter((n) => n.date <= lastBanked).reduce((t, n) => t + (n.tillCents ?? 0), 0) : 0;
     banking = { covers: Boolean(xeroCovers), tillCashCents: tillCash, bankedCents: cashIn.reduce((t, d) => t + d.amountCents, 0), lastBanked, tillCashToLastBankingCents: tillToLast,
-      sinceLastBankingCents: tillCash - tillToLast, bankings: cashIn.map((d) => ({ date: d.date, amountCents: d.amountCents })) };
+      sinceLastBankingCents: tillCash - tillToLast, xeroTo, bankings: cashIn.map((d) => ({ date: d.date, amountCents: d.amountCents })) };
     // Week by week (Monday to Sunday): the cash the till took, what was banked in that week, and what should still be on hand.
     const monday = (date) => addDays(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
     const weekOf = new Map();

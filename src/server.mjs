@@ -188,6 +188,12 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         const docs = { invoices: await client.invoices({ from }), creditNotes: await client.creditNotes({ from }), moneyInAndOut: await client.moneyInAndOut({ from: last.from }), manualJournals: await client.manualJournals({ from: last.from }),
           payments: setup.basis === 'cash' ? await client.payments({ from: last.from }) : [], taxRates: await client.taxRates(), payRuns: await client.payRuns() };
         read.periods = [last, current].map((p, i) => ({ ...basWorking({ basis: setup.basis, ...p, ...docs }), open: i === 1, due: statementDue({ cycle: setup.cycle, periodEnd: p.to }) }));
+        // On a cash basis a bill gives its GST credit only once it is paid in Xero. The GST sitting in approved, unpaid supplier bills
+        // is credit still to come: it lowers a later statement the moment those bills are paid and matched (owner asked why so high, 4 Dec 2026).
+        if (setup.basis === 'cash') {
+          const cents = (v) => Math.round(Number(v ?? 0) * 100), open = docs.invoices.filter((b) => b.Type === 'ACCPAY' && b.Status === 'AUTHORISED' && cents(b.AmountDue) > 0 && cents(b.Total) > 0 && !/\b(ato|australian tax(ation)? office|tax office)\b/i.test(b.Contact?.Name ?? ''));
+          read.unpaidBills = { count: open.length, owingCents: open.reduce((t, b) => t + cents(b.AmountDue), 0), gstCents: open.reduce((t, b) => t + Math.round(cents(b.TotalTax) * cents(b.AmountDue) / cents(b.Total)), 0) };
+        }
         // Xero does not tell outside software whether a statement was lodged. What it does hold is the bill the bookkeeper enters for it:
         // a bill to the tax office dated in the two months after the period, and whether that bill is paid.
         try {

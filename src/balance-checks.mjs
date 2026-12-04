@@ -86,6 +86,21 @@ export function loanMirror(stores) {
   if (p === null || g === null) return { code: 'loan', title: 'Loan between the two companies', state: 'unknown', prospectCents: p, groveCents: g, note: 'Books could not find the loan account in both Xero files.' };
   if (p + g === 0) return { code: 'loan', title: 'Loan between the two companies', state: 'ok', prospectCents: p, groveCents: g, note: 'The two files agree.' };
   const lines = stores.prospect.loanLines && stores.grove.loanLines ? loanUnmatched(stores.prospect.loanLines, stores.grove.loanLines) : null;
-  const sum = lines ? [...lines.prospect, ...lines.grove].reduce((t, l) => t + l.cents, 0) : null;
+  let sum = lines ? [...lines.prospect, ...lines.grove].reduce((t, l) => t + l.cents, 0) : null;
+  // A line can be answered in the other file in a way the pairing cannot see (split over several lines, or weeks apart). When some of
+  // the left-over lines add up to the gap exactly, those are the gap and the others are not shown (4 Dec 2026: a $7,700.00 line from
+  // June was named beside the one $220.00 line that was the whole $220.00 gap).
+  if (lines && sum !== p + g) {
+    const all = [...lines.prospect.map((l) => ({ ...l, side: 'prospect' })), ...lines.grove.map((l) => ({ ...l, side: 'grove' }))];
+    if (all.length <= 16) {
+      let best = null;
+      for (let m = 1; m < 1 << all.length; m++) {
+        let t = 0, n = 0;
+        for (let i = 0; i < all.length; i++) if (m & (1 << i)) { t += all[i].cents; n += 1; }
+        if (t === p + g && (!best || n < best.n)) best = { m, n };
+      }
+      if (best) { const pickOf = (side) => all.filter((l, i) => best.m & (1 << i) && l.side === side).map(({ date, cents }) => ({ date, cents })); lines.prospect = pickOf('prospect'); lines.grove = pickOf('grove'); sum = p + g; }
+    }
+  }
   return { ...(lines ? { unmatched: lines, unmatchedExplains: sum === p + g } : {}), code: 'loan', title: 'Loan between the two companies', state: 'look', prospectCents: p, groveCents: g, differenceCents: p + g, note: 'The two files do not agree: a payment between the companies is recorded in one file and not the other, or coded to a different account.' };
 }
