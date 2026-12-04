@@ -767,7 +767,7 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
     const settled = (r.kind === 'invoice' || r.kind === 'statement' || d?.action === 'ask-owner') && !d?.urgent && history[r.store] ? settleFromHistory(r, history[r.store]) : null;
     const answered = Boolean(settled && (settled.state === 'in-xero' || ((d?.action === 'ask-owner' || r.kind === 'statement') && ['regular', 'statement-agrees'].includes(settled.state))));
     if (answered) state.splice(0, 2, 'Settled from Xero', 'good');
-    else if (r.kind === 'invoice' && d?.action === 'file') state.splice(0, 2, 'Filed', '');
+    else if (r.kind === 'invoice' && d?.action === 'file') state.splice(0, 2, d.receipt === true ? `Receipt kept${Number.isInteger(d.gstCents) && d.gstCents > 0 ? ` · GST ${dollars(d.gstCents)}` : ''}` : 'Filed', d.receipt === true ? 'good' : '');
     else if (d?.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') && r.kind === 'invoice') state.splice(0, 2, 'Ready', 'good');
     // The bills job has the last word on a bill it could not build: the invoice is right, and it waits on an account in this store's Xero.
     const built = r.kind === 'invoice' && r.invoice?.number ? entered.find((b) => b.store === r.store && String(b.number) === String(r.invoice.number)) : null;
