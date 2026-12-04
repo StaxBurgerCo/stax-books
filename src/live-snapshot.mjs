@@ -277,7 +277,9 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     const d = r.decision ?? null;
     const cents = Number.isInteger(r.invoice?.totalCents) ? r.invoice.totalCents : Number.isInteger(d?.amountCents) ? d.amountCents : 0;
     // Goods invoiced on a day of the week in progress, before GST, for the rolling count (a service bill such as rent is not a purchase).
-    const openDay = (r.kind === 'invoice' || r.kind === 'credit-note') && d?.action !== 'enter-service-bill' && Number.isInteger(r.invoice?.totalCents) ? stores[store].openWeek?.days.find((x) => x.date === String(r.invoice.date ?? '').slice(0, 10)) : null;
+    // Goods only: a supplier Stax orders from in Workforce (a payee known only by its ABN is a service), and never a second copy that was filed.
+    const goods = Boolean(r.supplier?.id) && !String(r.supplier.id).startsWith('abn:') && !['enter-service-bill', 'file'].includes(d?.action);
+    const openDay = (r.kind === 'invoice' || r.kind === 'credit-note') && goods && Number.isInteger(r.invoice?.totalCents) ? stores[store].openWeek?.days.find((x) => x.date === String(r.invoice.date ?? '').slice(0, 10)) : null;
     if (openDay) { const ex = (r.kind === 'credit-note' ? -1 : 1) * (r.invoice.totalCents - (Number.isInteger(r.invoice.gstCents) ? r.invoice.gstCents : 0)); openDay.purchasesCents = (openDay.purchasesCents ?? 0) + ex; (bought[store] ??= []).push({ supplier: who, date: openDay.date, cents: ex }); }
     let forOwner = d ? d.action === 'ask-owner' : r.forOwner === true || r.kind === 'unreadable';
     // Anything about bank details can never be approved from here: it is settled on the Payees page, by phone.
