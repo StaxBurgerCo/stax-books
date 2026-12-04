@@ -43,7 +43,7 @@ test('server: the Cash page shows the facts per store from what the runs have ke
     const signIn = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password: PASSWORD }) });
     const cookie = signIn.headers.get('set-cookie').split(';')[0];
     const html = await (await fetch(`${base}/cash`, { headers: { cookie } })).text();
-    for (const text of ['Count against the till', 'of 2 nights matched · 1 short −$20.00', 'Cash not yet banked', 'Not yet banked</th>', '$1,000.00', 'No closed nights have been read for this store yet.', 'dates and amounts only']) assert.ok(html.includes(text), text);
+    for (const text of ['Count against the till', 'of 2 nights matched · 1 short −$20.00', 'Cash not in Xero yet', 'Not in Xero yet</th>', '$1,000.00', 'No closed nights have been read for this store yet.', 'dates and amounts only']) assert.ok(html.includes(text), text);
   } finally { server.close(); }
 });
 
