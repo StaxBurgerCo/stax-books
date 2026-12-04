@@ -243,3 +243,13 @@ test('an invoice read under an old rule gets today\'s answer: by-weight lines an
   const wrong = base([{ code: 'line-sum', to: 'supplier', sku: 'B1', message: '"Sample buns": 4 at 500 cents is not 2500 cents.' }], [{ sku: 'B1', qty: 4, unitCents: 500, lineCents: 2500 }]);
   assert.equal(rejudge(wrong).decision.action, 'query-supplier');
 });
+
+test('the week in progress: seven rows with the closed nights beside what Workforce planned, before GST', async () => {
+  const { openWeek } = await import('../src/live-snapshot.mjs');
+  const plan = { week: '2026-11-30', at: '2026-12-04T00:00:00Z', days: [{ site: 'grove', date: '2026-11-30', forecastIncCents: 550000, wagesCents: 100000, superCents: 12000 }, { site: 'grove', date: '2026-12-05', forecastIncCents: 770000, wagesCents: 150000, superCents: 18000 }, { site: 'prospect', date: '2026-11-30', forecastIncCents: 1, wagesCents: 1, superCents: 0 }] };
+  const out = openWeek({ feeds: [], today: '2026-12-04', site: 'grove', plan });
+  assert.deepEqual([out.weekStart, out.weekEnd, out.days.length], ['2026-11-30', '2026-12-06', 7]);
+  assert.deepEqual(out.days[0], { date: '2026-11-30', closed: false, salesCents: null, forecastCents: 500000, wagesCents: 112000, wagesBasis: 'rostered', purchasesCents: null });
+  assert.deepEqual([out.days[5].forecastCents, out.days[6].forecastCents], [700000, null]);
+  assert.equal(openWeek({ feeds: [], today: '2026-12-04', site: 'grove', plan: { ...plan, week: '2026-11-23' } }), null);
+});
