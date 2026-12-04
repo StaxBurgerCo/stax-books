@@ -89,3 +89,20 @@ test('server: the BAS page works each store out on the basis Xero holds, look-on
     assert.ok(calls.every((c) => c.startsWith('GET ')));
   } finally { server.close(); }
 });
+
+test('how the owner lodges wins over the period Xero holds, and the difference is kept to show', () => {
+  assert.deepEqual([taxSetup({ SalesTaxBasis: 'CASH', SalesTaxPeriod: 'MONTHLY' }, { cycle: 'quarterly' })].map((s) => [s.cycle, s.cycleInXero]), [['quarterly', 'monthly']]);
+  assert.equal(taxSetup({ SalesTaxBasis: 'CASH', SalesTaxPeriod: 'QUARTERLY1' }, { cycle: 'quarterly' }).cycleInXero, undefined);
+  assert.equal(taxSetup({ SalesTaxBasis: 'CASH', SalesTaxPeriod: 'MONTHLY' }).cycle, 'monthly');
+});
+
+test('payees with one bank account are one row, and an account that names a person shows only what it is', async () => {
+  const { sameAccount, plainAccount } = await import('../src/server.mjs');
+  const rows = sameAccount([{ supplierId: 'a', name: 'Sample Produce', bsb: '000-000', accountEnding: '123', accountName: 'Sample' }, { supplierId: 'b', name: 'Sample Produce SA Pty Ltd', bsb: '000-000', accountEnding: '123', accountName: 'Sample' }, { supplierId: 'c', name: 'Other', bsb: '000-001', accountEnding: '123', accountName: 'Other' }]);
+  assert.deepEqual(rows.map((r) => [r.name, r.also]), [['Sample Produce', ['Sample Produce SA']], ['Other', []]]);
+  assert.equal(plainAccount('Loan - Made Up Person'), 'Loan');
+  assert.equal(plainAccount('Made Up Person Drawings'), 'Drawings');
+  assert.equal(plainAccount('Loan - Prospect'), 'Loan - Prospect');
+  assert.equal(plainAccount('Loan - Stax Holdings Pty Ltd'), 'Loan - Stax Holdings Pty Ltd');
+  assert.equal(plainAccount('Cost of Goods Sold'), 'Cost of Goods Sold');
+});

@@ -23,11 +23,13 @@ const pad = (n) => String(n).padStart(2, '0');
 const lastDay = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 
 /** What Xero holds about the company's GST: the basis and how often it reports. Null where Xero does not say. */
-export function taxSetup(org) {
+export function taxSetup(org, { cycle: lodged = null } = {}) {
   const period = String(org?.SalesTaxPeriod ?? '').toUpperCase();
+  const inXero = period === 'MONTHLY' ? 'monthly' : period.startsWith('QUARTERLY') ? 'quarterly' : null;
   return {
     basis: BASIS[String(org?.SalesTaxBasis ?? '').toUpperCase()] ?? null, basisInXero: org?.SalesTaxBasis ?? null,
-    cycle: period === 'MONTHLY' ? 'monthly' : period.startsWith('QUARTERLY') ? 'quarterly' : null, periodInXero: org?.SalesTaxPeriod ?? null,
+    // How the owner lodges wins over Xero's setting; where the two differ the page says so, so the setting can be put right in Xero.
+    cycle: lodged ?? inXero, periodInXero: org?.SalesTaxPeriod ?? null, ...(lodged && inXero && lodged !== inXero ? { cycleInXero: inXero } : {}),
   };
 }
 

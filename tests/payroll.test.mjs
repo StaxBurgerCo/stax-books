@@ -424,3 +424,13 @@ test('payroll feed: a worked week is broken down by day, kind of hour and person
   assert.deepEqual(w.people.map((p) => [p.name, p.cents, p.overtimeHours]), [['Sample Manager', 150000, 0], ['Sample Alex', 33000, 2], ['Sample Billie', 10000, 0]]);
   assert.equal(w.salaryCents, 150000);
 });
+
+test('the pay week feed key: its own setting, else a one-way step from the supplier feed secret (the same on the Workforce side)', async () => {
+  const { payrollFeedKey } = await import('../src/payroll-run.mjs');
+  const { createHmac } = await import('node:crypto');
+  const shared = 'made-up-supplier-feed-secret-'.padEnd(40, 'y');
+  assert.equal(payrollFeedKey('', shared), createHmac('sha256', shared).update('stax-books-pay-week-feed-v1').digest('hex'));
+  assert.notEqual(payrollFeedKey('', shared), shared);
+  assert.equal(payrollFeedKey('own-'.padEnd(40, 'z'), shared), 'own-'.padEnd(40, 'z'));
+  assert.equal(payrollFeedKey('', ''), '');
+});

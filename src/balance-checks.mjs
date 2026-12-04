@@ -58,6 +58,22 @@ export function balanceChecks({ rows = [], accounts = [], bas = null, payroll = 
  * The loan between the two companies must mirror: what one file says it is owed, the other must say it owes.
  * @param {object} stores  { prospect: { rows, accounts }, grove: { rows, accounts } }
  */
+/**
+ * The lines each file holds on its loan account with the other company, paired off: a line in one file is answered by the same
+ * amount the other way in the other file within ten days. What is left on either side is what the two files disagree about.
+ * @param {Array} prospect  [{ date, cents }]  cents: + is a debit on the loan account
+ * @param {Array} grove
+ */
+export function loanUnmatched(prospect = [], grove = []) {
+  const left = grove.map((l) => ({ ...l })), only = [];
+  const near = (a, b) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) <= 10 * 86400000;
+  for (const l of [...prospect].sort((a, b) => a.date.localeCompare(b.date))) {
+    const i = left.findIndex((g) => g.cents === -l.cents && near(g.date, l.date));
+    if (i >= 0) left.splice(i, 1); else only.push({ date: l.date, cents: l.cents });
+  }
+  return { prospect: only, grove: left.map(({ date, cents }) => ({ date, cents })).sort((a, b) => a.date.localeCompare(b.date)) };
+}
+
 export function loanMirror(stores) {
   const side = (key, other) => {
     const s = stores[key];
@@ -68,6 +84,8 @@ export function loanMirror(stores) {
   };
   const p = side('prospect', /golden\s*grove|\bgg\b/i), g = side('grove', /prospect/i);
   if (p === null || g === null) return { code: 'loan', title: 'Loan between the two companies', state: 'unknown', prospectCents: p, groveCents: g, note: 'Books could not find the loan account in both Xero files.' };
-  return p + g === 0 ? { code: 'loan', title: 'Loan between the two companies', state: 'ok', prospectCents: p, groveCents: g, note: 'The two files agree.' }
-    : { code: 'loan', title: 'Loan between the two companies', state: 'look', prospectCents: p, groveCents: g, differenceCents: p + g, note: 'The two files do not agree: a payment between the companies is recorded in one file and not the other, or coded to a different account.' };
+  if (p + g === 0) return { code: 'loan', title: 'Loan between the two companies', state: 'ok', prospectCents: p, groveCents: g, note: 'The two files agree.' };
+  const lines = stores.prospect.loanLines && stores.grove.loanLines ? loanUnmatched(stores.prospect.loanLines, stores.grove.loanLines) : null;
+  const sum = lines ? [...lines.prospect, ...lines.grove].reduce((t, l) => t + l.cents, 0) : null;
+  return { ...(lines ? { unmatched: lines, unmatchedExplains: sum === p + g } : {}), code: 'loan', title: 'Loan between the two companies', state: 'look', prospectCents: p, groveCents: g, differenceCents: p + g, note: 'The two files do not agree: a payment between the companies is recorded in one file and not the other, or coded to a different account.' };
 }

@@ -19,7 +19,7 @@ import { createXeroLink, openTokenStore, xeroSettings, STORES } from './xero-lin
 import { createMailbox, storeMailboxes } from './mailbox.mjs';
 import { openPayees } from './payees.mjs';
 import { planPayeesFromXero } from './payees-from-xero.mjs';
-import { createXero, xeroHealth, keepXeroLimits, xeroCallsLeft } from './xero.mjs';
+import { createXero, xeroHealth, keepXeroLimits, xeroCallsLeft, xeroDay } from './xero.mjs';
 import { withLedger, ledgerHealth } from './xero-ledger.mjs';
 import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
@@ -31,11 +31,13 @@ import { billFlow, billsToTrace } from './bill-flow.mjs';
 import { moneyOut } from './money-out.mjs';
 import { cashCheck } from './cash-check.mjs';
 import { balanceChecks, loanMirror } from './balance-checks.mjs';
+import { documentLines } from './xero-audit.mjs';
 import { basWorking, taxSetup, statementPeriods, statementDue } from './bas-working.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { samplePayroll } from '../fixtures/payroll-sample.mjs';
 import { costsPage, readCostReport } from './cost-report.mjs';
+import { plainPayee } from './week-costs.mjs';
 import { openTargets, buildTargets, targetsFeed, targetsPage, feedAccess } from './targets.mjs';
 import { payWeeks } from './live-snapshot.mjs';
 
@@ -163,10 +165,18 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
     let read;
     {
       const client = reader(link, 'payments');
-      const setup = taxSetup(await client.organisation());
+      // Both companies lodge their activity statement quarterly (owner, 4 Dec 2026).
+      const setup = taxSetup(await client.organisation(), { cycle: 'quarterly' });
       read = { at: now(), setup, periods: [] };
     // Xero's own balances today, for the checks under the working. A fault here never hides the working.
     try { read.balances = { rows: (await client.trialBalance({ date: today })).rows, accounts: await client.accounts() }; } catch (error) { read.balancesError = String(error?.message ?? error); }
+    // Every line on this file's loan account with the other company over the last year (dates and amounts), so a gap between the two files can be traced to its lines.
+    try {
+      const other = store === 'prospect' ? /golden\s*grove|\bgg\b/i : /prospect/i, yearAgo = new Date(now() - 390 * 86400000).toISOString().slice(0, 10);
+      const codes = new Set((read.balances?.accounts ?? []).filter((a) => a.Status !== 'ARCHIVED' && a.Code && /loan/i.test(a.Name ?? '') && other.test(a.Name ?? '')).map((a) => String(a.Code)));
+      if (codes.size) read.balances.loanLines = documentLines({ invoices: await client.invoices({ from: yearAgo }), creditNotes: await client.creditNotes({ from: yearAgo }), moneyInAndOut: await client.moneyInAndOut({ from: yearAgo }), manualJournals: await client.manualJournals({ from: yearAgo }) })
+        .filter((l) => codes.has(String(l.accountCode)) && l.date && l.debitCents).map((l) => ({ date: l.date, cents: l.debitCents }));
+    } catch { /* the balance check still stands without the lines */ }
       if (setup.basis && setup.cycle) {
         const { current, last } = statementPeriods(setup.cycle, today);
         // On a cash basis a bill paid in the period can be dated long before it: read a year further back.
@@ -174,6 +184,16 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         const docs = { invoices: await client.invoices({ from }), creditNotes: await client.creditNotes({ from }), moneyInAndOut: await client.moneyInAndOut({ from: last.from }), manualJournals: await client.manualJournals({ from: last.from }),
           payments: setup.basis === 'cash' ? await client.payments({ from: last.from }) : [], taxRates: await client.taxRates(), payRuns: await client.payRuns() };
         read.periods = [last, current].map((p, i) => ({ ...basWorking({ basis: setup.basis, ...p, ...docs }), open: i === 1, due: statementDue({ cycle: setup.cycle, periodEnd: p.to }) }));
+        // Xero does not tell outside software whether a statement was lodged. What it does hold is the bill the bookkeeper enters for it:
+        // a bill to the tax office dated in the two months after the period, and whether that bill is paid.
+        try {
+          const done = read.periods[0], until = new Date(Date.parse(`${done.to}T00:00:00Z`) + 62 * 86400000).toISOString().slice(0, 10);
+          const bills = docs.invoices.filter((b) => b.Type === 'ACCPAY' && ['AUTHORISED', 'PAID'].includes(b.Status) && /\b(ato|australian tax(ation)? office|tax office)\b/i.test(b.Contact?.Name ?? '') && (() => { const d = xeroDay(b.DateString ?? b.Date); return d && d > done.to && d <= until; })());
+          const want = Math.round(done.figures.net * 100), cents = (v) => Math.round(Number(v ?? 0) * 100);
+          const bill = bills.sort((a, b) => Math.abs(cents(a.Total) - want) - Math.abs(cents(b.Total) - want))[0];
+          if (bill) done.inXero = { name: String(bill.InvoiceNumber || bill.Reference || 'Tax office bill').slice(0, 60), totalCents: cents(bill.Total), owingCents: cents(bill.AmountDue), paid: bill.Status === 'PAID' || cents(bill.AmountDue) === 0, dueOn: xeroDay(bill.DueDateString ?? bill.DueDate) };
+          else done.inXero = false;
+        } catch { /* the working still stands */ }
       }
     }
     return read;
@@ -260,7 +280,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       : off('The accounts mailboxes are not set up on the server yet.');
     const mode = { live: 'Live. Books can pay, post and send.', shadow: 'Shadow mode. Books reads and says what it would do. Nothing is paid, posted or sent.' }[settings.mode] ?? 'Test mode. Books only reads. Nothing is paid, posted or sent.';
     return `${nav('connections')}<h1>Connections</h1><p class="sub">${mode}</p>${noteLine(note, ok)}
-      <div class="card"><div class="label">Xero</div>${xeroRows}</div><div class="card"><div class="label">Accounts mailboxes</div>${mailRows}</div>
+      <div class="pair"><div class="card"><div class="label">Xero</div>${xeroRows}</div><div class="card"><div class="label">Accounts mailboxes</div>${mailRows}</div></div>
       ${runs ? `<div class="card"><div class="label">What Books runs by itself</div>${runs.status().map((r) => { const held = r.state === 'failed' && /comes back at/.test(r.detail ?? ''); /* Xero's daily allowance running out is a wait with a known end, not a fault */ return `<div class="row" style="flex-wrap:nowrap"><div class="main"><b>${esc(r.name)} <span class="pill ${r.state === 'running' ? 'good' : held ? 'warn' : r.state === 'failed' ? 'bad' : ''}" style="margin-left:6px;vertical-align:1px">${r.state === 'running' ? 'Running' : held ? 'Waiting on Xero' : r.state === 'failed' ? 'Failed' : 'Waiting'}</span></b><span style="white-space:normal">${esc(/found 0 invoices/.test(r.detail ?? '') ? 'Nothing new at the last read.' : String(r.detail ?? '').replace(/(\d+) store-days?/g, (m, n) => `${n} night${n === '1' ? '' : 's'} across the stores`).replace(/(\d+) could not be built/, (m, n) => `${n} waiting on something in Xero first`))} ${esc(r.every)}.</span></div></div>`; }).join('')}</div>` : ''}`;
   }
 
@@ -601,15 +621,16 @@ const basPage = (stores, today, loan = null) => `${nav('bas')}<h1>BAS and IAS</h
   <details class="about"><summary>About this page</summary><p class="sub">Worked out from what is in each store's Xero file, on the GST basis Xero holds for that company. This is a working to check against Xero's own Activity Statement before your bookkeeper lodges. Books lodges nothing. Not in this working yet: the fuel tax credit, PAYG instalments, and the check that sales match the bank. Sales here are what has been coded in Xero.</p></details>
   <div class="pair">${stores.map(({ store, error, setup, periods = [], at, checks = [], balancesError }) => `<div class="card"><div class="label">${esc(STORE_NAME[store])}${setup?.basis ? ` · GST on ${setup.basis === 'cash' ? 'a cash' : 'an accruals'} basis, reported ${esc(setup.cycle ?? '')}` : ''}</div>
     ${error ? `<div class="row"><div class="main"><span>${esc(error)}</span></div></div>` : !setup.basis || !setup.cycle ? `<div class="row"><div class="main"><span style="white-space:normal">No GST basis or period is set in Xero for this company (basis: ${esc(setup.basisInXero ?? 'not set')}, period: ${esc(setup.periodInXero ?? 'not set')}). Set it under Accounting, Advanced, Financial settings.</span></div></div>`
-      : periods.map((p) => `<h2 style="font-size:1rem;margin:14px 0 2px">${esc(niceDay(p.from))} to ${esc(niceDay(p.to))}${p.open ? ' · so far' : ''}</h2>
+      : (setup.cycleInXero ? `<div class="row"><div class="main"><span style="white-space:normal">You lodge quarterly, so Books works in quarters. Xero's own setting for this company still says ${esc(setup.cycleInXero)}, which is why Xero's Activity Statement shows a different period. It is changed in Xero under Accounting, Advanced, Financial settings. Books cannot change it.</span></div></div>` : '') + periods.map((p) => `<h2 style="font-size:1rem;margin:14px 0 2px">${esc(niceDay(p.from))} to ${esc(niceDay(p.to))}${p.open ? ' · so far' : ''}</h2>
       <div class="row" style="flex-wrap:nowrap"><div class="main"><b>${p.figures.net >= 0 ? 'To pay' : 'Refund'}${p.open ? ' so far' : ''}</b><span>${p.open ? `Up to ${esc(niceDay(today))}` : `Due ${esc(niceDay(p.due))}`} · ${p.lines} lines · ${p.payRuns} pay run${p.payRuns === 1 ? '' : 's'}</span></div><b style="white-space:nowrap">${wholeDollars(Math.abs(p.figures.net))}</b></div>
+      ${p.open || p.inXero === undefined ? '' : `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b style="font-weight:500">In Xero ${p.inXero ? (p.inXero.paid ? '<span class="pill good">Paid</span>' : '<span class="pill bad">Not paid</span>') : '<span class="pill">No bill yet</span>'}</b><span style="white-space:normal">${p.inXero ? `Entered as the bill "${esc(p.inXero.name)}" for ${dollars(p.inXero.totalCents)}${p.inXero.paid ? ', paid in full.' : `, ${dollars(p.inXero.owingCents)} still owing${p.inXero.dueOn ? `, due ${esc(niceDay(p.inXero.dueOn))}` : ''}.`}${Math.abs(p.inXero.totalCents - Math.round(p.figures.net * 100)) > 100 ? ` Books works this period out at ${wholeDollars(Math.abs(p.figures.net))}.` : ''}` : 'No bill to the tax office is in Xero for this period yet, so it shows as neither owing nor paid.'} Lodging is done with the tax office and Xero does not pass that on.</span></div></div>`}
       ${BAS_LABELS.map(([k, name]) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${k}</b><span>${name}</span></div><b style="white-space:nowrap;font-weight:500">${wholeDollars(p.figures.labels[k])}</b></div>`).join('')}
       ${p.months.length > 1 ? p.months.map((m) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(niceMonth(m.month))}</b><span style="white-space:normal">Wages ${dollars(m.grossCents)} · withheld ${dollars(m.withheldCents)} · ${m.payRuns} pay run${m.payRuns === 1 ? '' : 's'}</span></div></div>`).join('') : ''}
       ${p.complete ? '' : `<div class="row"><div class="main"><span class="pill bad">Not complete</span><span style="white-space:normal;display:block">${[...p.notPlaced.map((n) => `${n.lines} line${n.lines === 1 ? '' : 's'} worth ${dollars(n.grossCents)} use the tax rate "${esc(n.taxType)}", which Books cannot place.`), ...(p.notCounted.length ? [`${p.notCounted.length} payment${p.notCounted.length === 1 ? '' : 's'} worth ${dollars(p.notCounted.reduce((t, n) => t + n.cents, 0))} are for bills or sales older than Books read, so they are not in these figures.`] : [])].join(' ')}</span></div></div>`}`).join('')
       + `<h2 style="font-size:1rem;margin:14px 0 2px">Balances in Xero today</h2>${balancesError ? `<div class="row"><div class="main"><span style="white-space:normal">Could not read Xero's balances: ${esc(balancesError)}</span></div></div>` : ''}
       ${checks.map((c) => `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b style="font-weight:500">${esc(c.title)} ${CHECK_PILL[c.state]}</b><span style="white-space:normal">${esc(c.note)}${c.booksCents !== null && c.state !== 'ok' ? ` Books has ${dollars(c.booksCents)}.` : ''}</span></div><b style="white-space:nowrap;font-weight:500">${c.xeroCents === null ? '' : dollars(c.xeroCents)}</b></div>`).join('')}`
       + `<div class="row"><div class="main"><span>Xero read ${esc(new Date(at).toLocaleTimeString('en-AU', { timeZone: 'Australia/Adelaide', hour: 'numeric', minute: '2-digit' }))} · <a href="bas?fresh=1">Read again</a></span></div></div>`}</div>`).join('')}</div>
-  ${loan ? `<div class="card"><div class="label">Both companies</div><div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b style="font-weight:500">${esc(loan.title)} ${CHECK_PILL[loan.state]}</b><span style="white-space:normal">${esc(loan.note)}${loan.prospectCents !== null && loan.groveCents !== null ? ` Prospect's file: ${loan.prospectCents >= 0 ? 'owed' : 'owes'} ${dollars(Math.abs(loan.prospectCents))}. Golden Grove's file: ${loan.groveCents >= 0 ? 'owed' : 'owes'} ${dollars(Math.abs(loan.groveCents))}.` : ''}</span></div>${loan.differenceCents ? `<b style="white-space:nowrap;font-weight:500">${dollars(Math.abs(loan.differenceCents))} apart</b>` : ''}</div></div>` : ''}
+  ${loan ? `<div class="card"><div class="label">Both companies</div><div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b style="font-weight:500">${esc(loan.title)} ${CHECK_PILL[loan.state]}</b><span style="white-space:normal">${esc(loan.note)}${loan.unmatched ? ` ${[['Prospect', loan.unmatched.prospect], ['Golden Grove', loan.unmatched.grove]].filter(([, l]) => l.length).map(([n, l]) => `In ${n}'s file with no match in the other: ${l.slice(-6).map((x) => `${esc(niceDay(x.date))} ${dollars(Math.abs(x.cents))} ${x.cents > 0 ? 'lent or paid for them' : 'received or repaid'}`).join('; ')}${l.length > 6 ? ` and ${l.length - 6} earlier` : ''}.`).join(' ') || 'Every line of the last year pairs off, so the gap is older than a year.'}${loan.unmatchedExplains ? ' These lines add up to the gap.' : ''}` : ''}${loan.prospectCents !== null && loan.groveCents !== null ? ` Prospect's file: ${loan.prospectCents >= 0 ? 'owed' : 'owes'} ${dollars(Math.abs(loan.prospectCents))}. Golden Grove's file: ${loan.groveCents >= 0 ? 'owed' : 'owes'} ${dollars(Math.abs(loan.groveCents))}.` : ''}</span></div>${loan.differenceCents ? `<b style="white-space:nowrap;font-weight:500">${dollars(Math.abs(loan.differenceCents))} apart</b>` : ''}</div></div>` : ''}
   `;
 const who = (lead, tally) => (tally.length ? `${tally.map((t) => (/^system generated$/i.test(String(t.name).trim()) ? `${lead.replace(/ by$/, '')} automatically (${t.count})` : `${lead} ${esc(t.name)} (${t.count})`)).join(', ')}. ` : '');
 /** This week's supplier payments, from the unpaid bills in Xero. Account numbers are never shown in full. */
@@ -631,11 +652,18 @@ const paymentsPage = (plans, { today, payUpTo }) => `${nav('payments')}<h1>Payme
 
 /** The price list built from invoices: what each supplier last charged for each item. */
 // Where each bank payee's lines go, learned from a year of Xero. One table per store.
-const bankPage = (stores) => `${nav('bank')}<h1>Bank lines</h1><details class="about"><summary>About this page</summary><p class="sub">Each business paid straight from the bank, and the account its lines have gone to in Xero over the last year. A payee is settled when at least 9 in 10 of its lines sit on one account. Xero gives outside software no way to see bank lines before they are coded or to set bank rules, so these become bank rules inside Xero.</p></details>
-  <div class="pair">${stores.map((s) => `<div class="card"><div class="label" style="display:flex;justify-content:space-between;gap:12px"><span>${esc(STORE_NAME[s.store] ?? s.store)}</span>${s.payees ? `<span>${s.sure} settled · ${s.mixed} mixed · ${s.lines ? Math.floor((s.sureLines * 100) / s.lines) : 0}% of lines</span>` : ''}</div>
+/** An account that names a person (a loan, drawings) is shown by what it is, never by whose it is. A company's or the other store's name stays. */
+export const plainAccount = (name) => {
+  const s = String(name ?? ''), m = s.match(/\b(director'?s?\s+loan|shareholder'?s?\s+loan|loan|drawings|owner'?s?\s+(?:funds|contributions?)|personal|private)\b/i);
+  if (!m || /stax|prospect|grove|holdings|pty|ltd|bank|anz|\bato\b|tax office|vehicle|equipment|chattel/i.test(s.replace(m[0], ''))) return s;
+  return m[0].charAt(0).toUpperCase() + m[0].slice(1).toLowerCase().replace(/\s+/g, ' ');
+};
+const MOSTLY = 70;
+const bankPage = (stores) => `${nav('bank')}<h1>Bank lines</h1><details class="about"><summary>About this page</summary><p class="sub">Each business paid straight from the bank, and the account its lines have gone to in Xero over the last year. A payee is settled when at least 9 in 10 of its lines sit on one account. "Mostly" means most lines sit on one account and the few others look coded to the wrong one, to put right in Xero. "Split" means the payee's lines really are spread over more than one account. Xero gives outside software no way to see bank lines before they are coded or to set bank rules, so these become bank rules inside Xero.</p></details>
+  <div class="pair">${stores.map((s) => `<div class="card"><div class="label" style="display:flex;justify-content:space-between;gap:12px"><span>${esc(STORE_NAME[s.store] ?? s.store)}</span>${s.payees ? `<span>${s.sure} settled · ${s.payees.filter((p) => !p.sure && !p.few && p.share >= MOSTLY).length} mostly one account · ${s.payees.filter((p) => !p.sure && !p.few && p.share < MOSTLY).length} split · ${s.lines ? Math.floor((s.sureLines * 100) / s.lines) : 0}% of lines</span>` : ''}</div>
     ${!s.payees ? `<div class="row"><div class="main"><span>Not read from Xero yet. ${esc(s.why ?? '')}</span></div></div>` : !s.payees.length ? '<div class="row"><div class="main"><span>No bank payments with a payee in the last year.</span></div></div>'
-      : `<div class="scroll"><table class="grid"><tr><th>Payee</th><th>Goes to</th><th>Lines</th><th>Last</th><th>Year</th></tr>${s.payees.slice(0, 150).map((p) => `<tr><td>${esc(String(p.who).replace(/\s*\[(?:direct debit|bpay)\]\s*$/i, ''))}</td><td>${p.sure || p.few ? '' : '<span class="pill warn">Mixed</span> '}${esc(p.account)}${p.sure ? '' : p.few ? '' : ` for ${p.share}% of lines${p.others.length ? `, also ${p.others.map((o) => `${esc(o.account)} (${o.times} line${o.times === 1 ? '' : 's'})`).join(', ')}` : ''}`}<span class="kind"> · ${esc(p.kind)}</span></td><td>${p.times}</td><td>${esc(dayWord(p.lastDate))}</td><td>${dollars(p.cents)}</td></tr>`).join('')}</table></div>`}
-    ${s.strays?.length ? `<div class="label" style="margin-top:16px">Coded away from the usual account · ${s.strays.length}</div>${s.strays.slice(0, 20).map((x) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(x.who)}</b><span>${esc(dayWord(x.date))} · on ${esc(x.account)}, usually ${esc(x.usual)}</span></div><b style="white-space:nowrap">${dollars(x.cents)}</b></div>`).join('')}` : ''}</div>`).join('')}</div>`;
+      : `<div class="scroll"><table class="grid"><tr><th>Payee</th><th>Goes to</th><th>Lines</th><th>Last</th><th>Year</th></tr>${s.payees.slice(0, 150).map((p) => `<tr><td>${esc(plainPayee(p.who))}</td><td>${p.sure || p.few ? '' : p.share >= MOSTLY ? '<span class="pill">Mostly</span> ' : '<span class="pill warn">Split</span> '}${esc(plainAccount(p.account))}${p.sure ? '' : p.few ? '' : p.share >= MOSTLY ? ` for ${p.share}% of lines. ${p.times - Math.round((p.share * p.times) / 100) || 'A few'} other line${p.times - Math.round((p.share * p.times) / 100) === 1 ? '' : 's'}${p.others.length ? ` on ${p.others.map((o) => esc(plainAccount(o.account))).join(', ')}` : ''} look coded wrong` : ` for ${p.share}% of lines${p.others.length ? `, also ${p.others.map((o) => `${esc(plainAccount(o.account))} (${o.times} line${o.times === 1 ? '' : 's'})`).join(', ')}` : ''}`}<span class="kind"> · ${esc(p.kind)}</span></td><td>${p.times}</td><td>${esc(dayWord(p.lastDate))}</td><td>${dollars(p.cents)}</td></tr>`).join('')}</table></div>`}
+    ${s.strays?.length ? `<div class="label" style="margin-top:16px">Coded away from the usual account · ${s.strays.length}</div>${s.strays.slice(0, 20).map((x) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500">${esc(plainPayee(x.who))}</b><span>${esc(dayWord(x.date))} · on ${esc(plainAccount(x.account))}, usually ${esc(plainAccount(x.usual))}</span></div><b style="white-space:nowrap">${dollars(x.cents)}</b></div>`).join('')}` : ''}</div>`).join('')}</div>`;
 
 const pricesPage = (suppliers) => `${nav('prices')}<h1>Prices</h1><details class="about"><summary>About this page</summary><p class="sub">The latest price each supplier has invoiced for each item. Books builds this from the invoices it reads and checks every new invoice against it.</p></details>
   <div class="flow">${suppliers.map((s) => `<div class="card"><div class="label">${esc(s.supplierName)} · ${s.items.length} item${s.items.length === 1 ? '' : 's'}</div>${s.items.map((i) => `<div class="row" style="flex-wrap:nowrap"><div class="main"><b style="font-weight:500;white-space:normal">${esc(i.item)}</b><span>${esc([i.code, niceDay(i.date), i.number ? `invoice ${i.number}` : null].filter(Boolean).join(' · '))}</span></div><b style="white-space:nowrap">${dollars(i.unitCents)}<span style="font-weight:400;color:hsl(var(--muted-foreground));font-size:12px"> ${i.incGst ? 'inc GST' : 'ex GST'}</span></b></div>`).join('')}</div>`).join('')
@@ -656,6 +684,9 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
     if (answered) state.splice(0, 2, 'Settled from Xero', 'good');
     else if (r.kind === 'invoice' && d?.action === 'file') state.splice(0, 2, 'Filed', '');
     else if (d?.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') && r.kind === 'invoice') state.splice(0, 2, 'Ready', 'good');
+    // The bills job has the last word on a bill it could not build: the invoice is right, and it waits on an account in this store's Xero.
+    const built = r.kind === 'invoice' && r.invoice?.number ? entered.find((b) => b.store === r.store && String(b.number) === String(r.invoice.number)) : null;
+    if (!answered && built?.state === 'cannot' && state[0] === 'Ready') { state.splice(0, 2, 'Waiting on Xero', ''); return { state, settled: { why: `The invoice is right. ${built.why ?? 'It waits on an account in this store\'s Xero.'}` }, answered: true, waiting: true }; }
     return { state, settled, answered };
   };
   const short = (text, n) => (text.length <= n ? text : `${text.slice(0, text.lastIndexOf(' ', n))} …`);
@@ -707,13 +738,13 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
   const actions = tally(judged.map(({ r, answered }) => (answered ? null : r.decision ? ACTION_WORD[r.decision.action] ?? r.decision.action : null)));
   const kinds = tally(judged.map(({ state }) => String(state[0]).toLowerCase()));
   const held = tally(judged.filter(({ state }) => state[0] === 'Held').flatMap(({ r }) => [...(r.bill?.heldFor ?? []).map(codeOf), ...(r.bill?.heldFor?.length ? [] : (r.check?.issues ?? []).map(codeOf))]).map((c) => HELD_WORD[c] ?? String(c).replace(/-/g, ' ')));
+  const enteredCard = `${entered.length ? `<div class="card"><div class="label">Bills into Xero · ${entered.length}</div>${entered.slice(0, 60).map((b) => `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b>${esc(b.supplierName ?? 'Supplier')} · ${esc(b.number)} <span class="pill ${BILL_STATE[b.state]?.[1] ?? ''}" style="margin-left:6px;vertical-align:1px">${esc(BILL_STATE[b.state]?.[0] ?? b.state)}</span></b><span style="display:block;white-space:normal">${esc(STORE_NAME[b.store] ?? '')} · ${esc(b.why ?? '')}</span></div><b style="white-space:nowrap">${dollars(b.totalCents)}</b></div>`).join('')}</div>` : ''}`;
   return `${nav('invoices')}<h1>Invoices read</h1><details class="about"><summary>About this page</summary><p class="sub">What Books has read from the two accounts mailboxes, newest first. Test mode: nothing is entered, paid or sent.</p></details>
     ${job ? `<p class="sub">${esc(/found 0 invoices/.test(job.detail ?? '') ? 'Nothing new at the last read.' : job.detail)}</p>` : ''}
-    ${results.length ? `<div class="card"><div class="label">Totals</div><div class="row"><div class="main"><b style="font-weight:500;white-space:normal">${results.length} read · ${esc(GROUPS.map(([key, title]) => { const n = oneEach(ordered.filter((r) => groupOf(r) === key)).length; return n ? `${n} ${title.toLowerCase().replace('needs you', n === 1 ? 'needs you' : 'need you').replace(', nothing to do', '').replace(/^(statement|question)s/, n === 1 ? '$1' : '$1s').replace('xero', 'Xero')}` : ''; }).filter(Boolean).join(' · '))}</b><details class="about" style="margin:0"><summary>Detail</summary><span style="display:block;white-space:normal">${esc(kinds)}</span><span style="display:block;white-space:normal">${held ? `Held for: ${esc(held)}` : 'Nothing held'}${actions ? ` · Next steps: ${esc(actions)}` : ''}</span></details></div></div></div>` : ''}
-    ${entered.length ? `<div class="card"><div class="label">Bills into Xero · ${entered.length}</div>${entered.slice(0, 60).map((b) => `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b>${esc(b.supplierName ?? 'Supplier')} · ${esc(b.number)} <span class="pill ${BILL_STATE[b.state]?.[1] ?? ''}" style="margin-left:6px;vertical-align:1px">${esc(BILL_STATE[b.state]?.[0] ?? b.state)}</span></b><span style="display:block;white-space:normal">${esc(STORE_NAME[b.store] ?? '')} · ${esc(b.why ?? '')}</span></div><b style="white-space:nowrap">${dollars(b.totalCents)}</b></div>`).join('')}</div>` : ''}
+    ${results.length ? `<div class="card full"><div class="label">Totals</div><div class="row"><div class="main"><b style="font-weight:500;white-space:normal">${results.length} read · ${esc(GROUPS.map(([key, title]) => { const n = oneEach(ordered.filter((r) => groupOf(r) === key)).length; return n ? `${n} ${title.toLowerCase().replace('needs you', n === 1 ? 'needs you' : 'need you').replace(', nothing to do', '').replace(/^(statement|question)s/, n === 1 ? '$1' : '$1s').replace('xero', 'Xero')}` : ''; }).filter(Boolean).join(' · '))}</b><details class="about" style="margin:0"><summary>Detail</summary><span style="display:block;white-space:normal">${esc(kinds)}</span><span style="display:block;white-space:normal">${held ? `Held for: ${esc(held)}` : 'Nothing held'}${actions ? ` · Next steps: ${esc(actions)}` : ''}</span></details></div></div></div>` : ''}
     ${results.length ? '' : '<div class="card"><div class="label">Nothing read yet</div><div class="row"><div class="main"><span>The first read happens within 15 minutes of a mailbox being connected.</span></div></div></div>'}
-    ${GROUPS.map(([key, title, note, folded]) => { const rows = oneEach(ordered.filter((r) => groupOf(r) === key)); if (!rows.length) return ''; const body = `${note ? `<div class="row"><div class="main"><span style="white-space:normal">${esc(note)}</span></div></div>` : ''}${(key === 'you' ? bySupplier(rows) : rows.map((x) => [x])).map((set) => (set.length === 1 ? row(set[0][0], set[0][1]) : together(set))).join('')}`;
-      return folded ? `<details class="card"><summary class="label" style="cursor:pointer;min-height:44px;display:flex;align-items:center">${esc(title)} · ${rows.length}</summary>${body}</details>` : `<div class="card"><div class="label">${esc(title)} · ${rows.length}</div>${body}</div>`; }).join('')}`;
+    ${((cards) => `<div class="pair"><div>${cards.filter((c) => !c[0]).map((c) => c[1]).join('')}</div><div>${enteredCard}${cards.filter((c) => c[0]).map((c) => c[1]).join('')}</div></div>`)(GROUPS.map(([key, title, note, folded]) => { const rows = oneEach(ordered.filter((r) => groupOf(r) === key)); if (!rows.length) return [folded, '']; const body = `${note ? `<div class="row"><div class="main"><span style="white-space:normal">${esc(note)}</span></div></div>` : ''}${(key === 'you' ? bySupplier(rows) : rows.map((x) => [x])).map((set) => (set.length === 1 ? row(set[0][0], set[0][1]) : together(set))).join('')}`;
+      return [folded, folded ? `<details class="card"><summary class="label" style="cursor:pointer;min-height:44px;display:flex;align-items:center">${esc(title)} · ${rows.length}</summary>${body}</details>` : `<div class="card"><div class="label">${esc(title)} · ${rows.length}</div>${body}</div>`]; }))}`;
 };
 
 // Today's date in Adelaide, 'YYYY-MM-DD'.
@@ -721,11 +752,23 @@ const adelaideDay = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Austra
 
 const noteLine = (note, ok) => (note ? `<p class="note ${ok ? 'ok' : ''}" role="${ok ? 'status' : 'alert'}">${esc(note)}</p>` : '');
 
+/** Payees that share one bank account are one business under two names (one contact in each store's Xero): one row, the other names beside it. */
+export const sameAccount = (list) => {
+  const by = new Map();
+  for (const p of list) {
+    const k = `${p.bsb}|${p.accountEnding}`, had = by.get(k);
+    if (!had) { by.set(k, { ...p, also: [] }); continue; }
+    const name = plainPayee(p.name);
+    if (name.toLowerCase() !== plainPayee(had.name).toLowerCase() && !had.also.includes(name)) had.also.push(name);
+    had.changes = Math.max(had.changes ?? 0, p.changes ?? 0);
+  }
+  return [...by.values()];
+};
 const payeesPage = (list, note, ok) => `${nav('payees')}<h1>Payees</h1>
   <details class="about"><summary>About this page</summary><p class="sub">Books pays a supplier only from this list. Nothing on an invoice or in an email can add to it or change it.</p></details>${noteLine(note, ok)}
-  <div class="card"><div class="label">Confirmed suppliers</div>${list.map((p) => `<div class="row"><div class="main"><b>${esc(String(p.name).replace(/\s*\[(?:direct debit|bpay)\]\s*$/i, ''))}</b><span>${esc(String(p.accountName).replace(/\s*\[(?:direct debit|bpay)\]\s*$/i, ''))} · BSB ${esc(p.bsb)} · account ${esc(p.accountEnding)}${p.changes ? ` · changed ${p.changes} time${p.changes === 1 ? '' : 's'}` : ''}</span></div><span class="pill good">Confirmed</span>
-    <details class="remove"><summary>Remove</summary><form method="post" action="payees/remove"><p>Books stops paying ${esc(p.name)} until you confirm them again.</p><input type="hidden" name="supplierId" value="${esc(p.supplierId)}"><input name="password" type="password" placeholder="Your password" autocomplete="current-password" required aria-label="Your password"><button class="btn" type="submit">Remove ${esc(p.name)}</button></form></details></div>`).join('') || '<div class="row"><div class="main"><span>No suppliers confirmed yet. Add the first one below.</span></div></div>'}</div>
-  <form method="post" action="payees/from-xero" class="card"><div class="label">Fill from Xero</div>
+  <div class="card full"><div class="label">Confirmed suppliers</div><div class="rows2">${sameAccount(list).map((p) => `<div class="row"><div class="main"><b>${esc(plainPayee(p.name))}</b><span style="white-space:normal">${p.also.length ? `Also in Xero as ${esc(p.also.join(', '))} · ` : ''}${esc(plainPayee(p.accountName))} · BSB ${esc(p.bsb)} · account ${esc(p.accountEnding)}${p.changes ? ` · changed ${p.changes} time${p.changes === 1 ? '' : 's'}` : ''}</span></div><span class="pill good">Confirmed</span>
+    <details class="remove"><summary>Remove</summary><form method="post" action="payees/remove"><p>Books stops paying ${esc(p.name)} until you confirm them again.</p><input type="hidden" name="supplierId" value="${esc(p.supplierId)}"><input name="password" type="password" placeholder="Your password" autocomplete="current-password" required aria-label="Your password"><button class="btn" type="submit">Remove ${esc(p.name)}</button></form></details></div>`).join('') || '<div class="row"><div class="main"><span>No suppliers confirmed yet. Add the first one below.</span></div></div>'}</div></div>
+  <div class="pair"><form method="post" action="payees/from-xero" class="card"><div class="label">Fill from Xero</div>
     <p class="sub" style="margin:0 0 4px">Adds suppliers whose bank details and ABN Xero holds. Never changes one already listed.</p>
     <label for="fpw">Your password again</label><input id="fpw" name="password" type="password" autocomplete="current-password" required>
     <button class="btn primary" type="submit">Add suppliers from Xero</button></form>
@@ -736,7 +779,7 @@ const payeesPage = (list, note, ok) => `${nav('payees')}<h1>Payees</h1>
     <label for="bsb">BSB</label><input id="bsb" name="bsb" required inputmode="numeric" maxlength="7" placeholder="000-000" autocomplete="off">
     <label for="acc">Account number</label><input id="acc" name="accountNumber" required inputmode="numeric" maxlength="11" autocomplete="off">
     <label for="pw">Your password again</label><input id="pw" name="password" type="password" autocomplete="current-password" required>
-    <button class="btn primary" type="submit">Confirm payee</button></form>`;
+    <button class="btn primary" type="submit">Confirm payee</button></form></div>`;
 
 const loginForm = (problem = '') => `<div class="signin"><form method="post" action="login" class="card"><h1>Stax Books</h1><p class="sub">Owner only</p>${noteLine(problem, false)}
   <label for="p" style="margin-top:0">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus><button class="btn primary" type="submit">Sign in</button></form></div>`;
@@ -783,8 +826,15 @@ const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta char
     h1 { font-size: 26px; margin: 0 0 6px; } .sub { max-width: 860px; }
     .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; margin: 12px 0; } .pair > .card { margin: 0; }
     .flow { columns: 2; column-gap: 16px; } .flow > .card { break-inside: avoid; margin: 0 0 16px; }
-    main > .card, main > form.card { max-width: 1100px; }
-    table.grid { width: 100%; border-collapse: collapse; font-size: 14px; } table.grid th { text-align: left; font-size: 12px; font-weight: 500; color: hsl(var(--muted-foreground)); padding: 8px 12px 8px 0; } table.grid td { padding: 9px 12px 9px 0; border-top: 1px solid hsl(var(--border)); vertical-align: top; } table.grid td:nth-child(n+3), table.grid th:nth-child(n+3) { text-align: right; white-space: nowrap; padding-right: 0; padding-left: 12px; } table.grid.cash td:nth-child(2), table.grid.cash th:nth-child(2) { text-align: right; white-space: nowrap; } table.grid .kind { color: hsl(var(--muted-foreground)); font-size: 12px; } table.grid .bad { color: hsl(var(--destructive, 0 72% 45%)); font-weight: 600; }
+    main > .card, main > form.card { max-width: 1100px; } main > .card.full, main > .pair, main > .flow { max-width: 1680px; }
+    body { font-size: 15px; } .label { font-size: 12px; padding-top: 16px; } .main > span { font-size: 13.5px; } .sub { font-size: 14px; }
+    .pill { font-size: 12px; line-height: 20px; padding: 0 9px; } .card { padding: 0 20px; } form.card { padding: 0 20px 20px; }
+    .row { min-height: 56px; padding: 12px 0; } .card > .row:hover, .rows2 > .row:hover { background: linear-gradient(90deg, transparent, hsl(var(--foreground) / .04) 12px, hsl(var(--foreground) / .04) calc(100% - 12px), transparent); }
+    .rows2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 40px; } .rows2 > .row:nth-child(2) { border-top: 0; }
+    .rows2 details.remove { flex-basis: auto; } .rows2 details.remove[open] { flex-basis: 100%; } .rows2 details.remove summary { min-height: 32px; text-decoration: underline; text-underline-offset: 3px; }
+    .pair > div > .card:first-child { margin-top: 0; } .pair > div > .card:last-child { margin-bottom: 0; }
+    details.about summary { font-size: 13px; }
+    table.grid { width: 100%; border-collapse: collapse; font-size: 15px; } table.grid tbody tr:hover td { background: hsl(var(--foreground) / .04); } table.grid th { text-align: left; font-size: 12px; font-weight: 500; color: hsl(var(--muted-foreground)); padding: 8px 12px 8px 0; } table.grid td { padding: 9px 12px 9px 0; border-top: 1px solid hsl(var(--border)); vertical-align: top; } table.grid td:nth-child(n+3), table.grid th:nth-child(n+3) { text-align: right; white-space: nowrap; padding-right: 0; padding-left: 12px; } table.grid.cash td:nth-child(2), table.grid.cash th:nth-child(2) { text-align: right; white-space: nowrap; } table.grid .kind { color: hsl(var(--muted-foreground)); font-size: 12px; } table.grid .bad { color: hsl(var(--destructive, 0 72% 45%)); font-weight: 600; }
   }
   .signin { max-width: 380px; margin: 12vh auto 0; } .signin .card { border-radius: 28px; padding: 8px 24px 24px; } .signin h1 { font-size: 24px; text-align: center; } .signin .sub { text-align: center; }
 </style></head><body><main>${inner}</main></body></html>`;

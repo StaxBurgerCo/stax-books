@@ -13,6 +13,9 @@
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { createHmac } from 'node:crypto';
+
+export const payrollFeedKey = (own, shared) => (String(own ?? '').length >= 32 ? String(own) : String(shared ?? '').length >= 32 ? createHmac('sha256', String(shared)).update('stax-books-pay-week-feed-v1').digest('hex') : '');
 import { loadPayRun, payRunFromXero, leaveFromEmployee } from './xero-payroll.mjs';
 import { expectedFromFeed, fetchPayrollFeed, workedFromFeed } from './payroll-feed.mjs';
 import { checkDraftPayRun, fingerprint } from './payroll-match.mjs';
@@ -259,7 +262,7 @@ export function createPayrollJob({ linkFor, loadFeed, store, audit, settings, en
         : !s ? ['running', 'First check has not finished yet.']
         : s.failed.length ? ['failed', `${s.failed.length === 1 ? 'One store' : 'Both stores'} could not be checked: ${s.failed[0].message}`]
         : ['running', `Checked ${s.stores} store${s.stores === 1 ? '' : 's'}: ${s.drafts} draft pay run${s.drafts === 1 ? '' : 's'}${s.held ? `, ${s.held} held` : ''}${s.posted ? `, ${s.posted} posted today` : ''}. Posting is ${posting === 'off' ? 'switched off' : posting === 'demo' ? 'on for the demo company only' : 'on'}.`];
-      return { name: 'Pay runs, super and leave', every: 'Every 30 minutes', state: line[0], detail: line[1], at: last.at };
+      return { name: 'Pay runs, super and leave', every: 'Every hour', state: line[0], detail: line[1], at: last.at };
     },
     /** Runs on a timer. Returns a function that stops it. */
     start({ everyMinutes = 30 } = {}) {
@@ -285,10 +288,13 @@ export function payrollJobFromEnv({ env = process.env, xeroLink = null, audit, s
     if (!links.has(site) || links.get(site).tenantId !== link.tenantId) links.set(site, { ...withLedger(createXero({ ...link, settings, audit, job: 'payroll', readOnly: xeroLink.status().readOnly !== false, fetcher }), { dir: env.BOOKS_DATA_DIR ?? null, tenantId: link.tenantId, store: site, now }), tenantId: link.tenantId });
     return links.get(site);
   };
-  const feedSet = Boolean(env.BOOKS_WORKFORCE_URL && env.BOOKS_WORKFORCE_PAYROLL_TOKEN);
+  // The pay week feed's key: its own setting, else worked out from the supplier feed's secret by the same one-way step Workforce uses
+  // (server/books-payroll-feed.mjs there: change both or neither), so no extra setting has to be made by hand.
+  const feedKey = payrollFeedKey(env.BOOKS_WORKFORCE_PAYROLL_TOKEN, env.BOOKS_WORKFORCE_FEED_TOKEN);
+  const feedSet = Boolean(env.BOOKS_WORKFORCE_URL && feedKey);
   const loadFeed = async (site, week) => {
     if (!feedSet) { loadFeed.lastError = 'The Workforce pay week link is not set up.'; return null; }
-    try { return await fetchPayrollFeed({ baseUrl: env.BOOKS_WORKFORCE_URL, token: env.BOOKS_WORKFORCE_PAYROLL_TOKEN, site, week, fetcher }); }
+    try { return await fetchPayrollFeed({ baseUrl: env.BOOKS_WORKFORCE_URL, token: feedKey, site, week, fetcher }); }
     catch (error) { loadFeed.lastError = String(error?.message ?? error); audit?.record({ store: site, action: 'failed:payroll-feed', mode: settings.mode, detail: { error: String(error?.message ?? error) } }); return null; }
   };
   return createPayrollJob({ linkFor, loadFeed, store: createPayrollStore({ file: `${env.BOOKS_DATA_DIR ?? './private'}/payroll.json` }), draftFile: env.BOOKS_DATA_DIR ? `${env.BOOKS_DATA_DIR}/payroll-drafts.json` : null, audit, settings, env, now });

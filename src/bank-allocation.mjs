@@ -3,9 +3,10 @@
 // accounts is shown as mixed and left for a person. Nothing here writes to Xero.
 
 import { documentLines } from './xero-audit.mjs';
+import { plainPayee } from './week-costs.mjs';
 
 const KIND = { DIRECTCOSTS: 'Food, drinks, packaging', EXPENSE: 'Running cost', OVERHEADS: 'Running cost' };
-const key = (name) => String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const key = (name) => plainPayee(name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 /**
  * @param {object} o  { moneyInAndOut, accounts, minTimes = 3, sureShare = 90 }
@@ -19,7 +20,7 @@ export function bankAllocation({ moneyInAndOut = [], accounts = [], minTimes = 3
   const by = new Map();
   for (const l of documentLines({ moneyInAndOut })) {
     if (l.source !== 'spend money' || !l.date || !key(l.contact)) continue;
-    const p = by.get(key(l.contact)) ?? { who: String(l.contact).trim().slice(0, 60), times: 0, cents: 0, lastDate: l.date, codes: new Map(), recent: [] };
+    const p = by.get(key(l.contact)) ?? { who: plainPayee(l.contact).slice(0, 60), times: 0, cents: 0, lastDate: l.date, codes: new Map(), recent: [] };
     by.set(key(l.contact), p);
     p.times += 1; p.cents += l.debitCents;
     if (l.date > p.lastDate) p.lastDate = l.date;
