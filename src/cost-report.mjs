@@ -147,10 +147,10 @@ export function costsPage({ saved, view = 'both', month = null, reading = {}, ca
   };
   // Inside a section the section's own word is dropped from the name ("Food - Beef" under Food reads "Beef").
   const short = (l) => { const p = `${l.section} - `.toLowerCase(); return l.name.toLowerCase().startsWith(p) ? l.name.slice(p.length) : l.name; };
-  const cells = (c, year) => `<td>${money(c)}<small>${pct(c, m.sales)}</small></td><td>${money(year)}</td>`;
+  const cells = (c, year) => `<td>${money(c)}<small>${pct(c, m.sales)}</small></td><td>${money(year)}<small>${pct(year, yearSales)}</small></td>`;
   const lineRow = (l) => {
     const c = l.byMonth[at] ?? 0;
-    return `<tr><th scope="row">${esc(short(l))}${change(c, prev ? l.byMonth[prev] ?? 0 : null, l.group === 'sales' || l.group === 'otherIncome')}</th>${cells(c, total(l))}</tr>`;
+    return `<tr><th scope="row"><div class="nm"><span>${esc(short(l))}</span>${change(c, prev ? l.byMonth[prev] ?? 0 : null, l.group === 'sales' || l.group === 'otherIncome')}</div></th>${cells(c, total(l))}</tr>`;
   };
   const block = (group) => {
     const lines = r.lines.filter((l) => l.group === group && (l.byMonth[at] || total(l)));
@@ -164,11 +164,11 @@ export function costsPage({ saved, view = 'both', month = null, reading = {}, ca
       return `<tr class="sec"><th scope="row">${esc(s)}</th>${cells(sMonth, sYear)}</tr>${ls.map(lineRow).join('')}`;
     }).join('');
     return `<details class="card grp"${group === 'foodCost' ? ' open' : ''}><summary><span>${GROUP_NAMES[group]}</span><b>${money(m[group])}</b><small>${group === 'sales' ? '' : pct(m[group], m.sales)}</small></summary>
-      <table><thead><tr><th scope="col"></th><th scope="col">${monthName(at)}<small>of sales</small></th><th scope="col">12 months</th></tr></thead><tbody>${body}
+      <table><thead><tr><th scope="col">${prev ? `<span class="vs">Change on ${monthName(prev)}</span>` : ''}</th><th scope="col">${monthName(at)}<small>of sales</small></th><th scope="col">12 months<small>of sales</small></th></tr></thead><tbody>${body}
       <tr class="tot"><th scope="row">Total</th>${cells(m[group], groupYear)}</tr></tbody></table></details>`;
   };
   const yearNet = r.months.reduce((t, x) => t + x.netCents, 0);
-  const tiles = `<div class="tiles"><div><span>Sales</span><b>${money(m.sales)}</b></div><div><span>Costs</span><b>${money(m.foodCost + m.labour + m.runningCosts)}</b></div><div><span>Profit</span><b class="${m.netCents < 0 ? 'neg' : ''}">${money(m.netCents)}</b><small>${pct(m.netCents, m.sales)} of sales</small></div></div>`;
+  const tiles = `<div class="tiles"><div><span>Sales</span><b>${money(m.sales)}</b></div><div><span>Costs</span><b>${money(m.foodCost + m.labour + m.runningCosts)}</b></div><div><span>Profit</span><b>${money(m.netCents)}</b><small>${pct(m.netCents, m.sales)} of sales${m.netCents < 0 ? ' <span class="ch up bad">Loss</span>' : ''}</small></div></div>`;
   const check = m.agrees ? `<p class="sub">${monthName(at, true)} agrees with Xero's own profit to the cent.</p>` : `<p class="note" role="alert">${monthName(at, true)} does not agree with Xero's own profit${m.xeroNetCents === null ? ' (Xero gave no total)' : ` (Xero says ${money(m.xeroNetCents)})`}. Treat these figures as unchecked.</p>`;
   const problems = r.problems.filter((p) => p.month === at);
   return `${head}${tabs}${monthLinks}${tiles}${check}
@@ -181,7 +181,7 @@ export function costsPage({ saved, view = 'both', month = null, reading = {}, ca
       .tabs a[aria-current] { background: hsl(var(--brand)); color: #121212; border-color: transparent; font-weight: 600; }
       .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 4px; }
       .tiles div { background: hsl(var(--card) / .5); border: 1px solid var(--hair); border-radius: 12px; padding: 10px 8px; min-width: 0; }
-      .tiles span, .tiles small { display: block; color: hsl(var(--muted-foreground)); font-size: 11px; } .tiles b { display: block; font-size: clamp(12px, 3.6vw, 18px); white-space: nowrap; font-weight: 700; margin-top: 2px; } .tiles b.neg { color: hsl(var(--critical)); }
+      .tiles span, .tiles small { display: block; color: hsl(var(--muted-foreground)); font-size: 11px; } .tiles b { display: block; font-size: clamp(12px, 3.6vw, 18px); white-space: nowrap; font-weight: 700; margin-top: 2px; }
       details.grp { padding: 0 12px; } details.grp summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 8px; min-height: 52px; padding: 14px 0; } details.grp summary::-webkit-details-marker { display: none; }
       details.grp summary span { flex: 1; font-weight: 600; } details.grp summary span::before { content: '▸ '; color: hsl(var(--muted-foreground)); } details.grp[open] summary span::before { content: '▾ '; }
       details.grp summary small { color: hsl(var(--muted-foreground)); min-width: 44px; text-align: right; }
@@ -190,6 +190,18 @@ export function costsPage({ saved, view = 'both', month = null, reading = {}, ca
       thead th { color: hsl(var(--muted-foreground)); font-size: 11px; border-top: 0; } thead th:first-child { width: 40%; }
       td small, thead small { display: block; color: hsl(var(--muted-foreground)); font-size: 11px; font-weight: 400; }
       tr.sec th, tr.sec td { font-weight: 600; padding-top: 12px; } tr.tot th, tr.tot td { font-weight: 700; border-top: 1px solid hsl(var(--border)); }
-      .ch { display: block; font-size: 11px; color: hsl(var(--muted-foreground)); } .ch.up { color: hsl(var(--warn)); } .ch.down { color: hsl(var(--good)); }
+      .vs { display: none; } .nm { display: block; } .nm > span:first-child { display: block; } .ch { display: inline-block; font-size: 11px; color: hsl(var(--muted-foreground)); margin-top: 3px; white-space: nowrap; }
+      .ch.up, .ch.down { font-weight: 600; line-height: 18px; padding: 0 7px; border-radius: 999px; color: hsl(var(--b)); background: hsl(var(--b) / .16); border: 1px solid hsl(var(--b) / .45); } .ch.up { --b: var(--warn); } .ch.down { --b: var(--good); } .tiles .ch.bad { --b: var(--critical); display: inline-block; margin-left: 6px; font-size: 11px; color: hsl(var(--b)); }
+      tbody tr:nth-child(even) > * { background: hsl(var(--foreground) / .035); } tbody tr:hover > * { background: hsl(var(--brand) / .1); }
+      tbody th, tbody td { padding-left: 8px; padding-right: 8px; } thead th { padding-left: 8px; padding-right: 8px; }
+      tr.sec > * { background: hsl(var(--muted) / .6) !important; } tr.tot > * { background: none !important; }
+      @media (min-width: 1100px) {
+        .tabs, .tiles { max-width: 1100px; } .tiles div { padding: 14px 16px; } .tiles span, .tiles small { font-size: 13px; } .tiles b { font-size: 24px; }
+        details.grp { padding: 0 18px; } details.grp summary { font-size: 17px; } details.grp summary b { min-width: 150px; text-align: right; } details.grp summary small { font-size: 14px; min-width: 64px; }
+        table { font-size: 15px; } th, td { padding: 11px 12px; vertical-align: middle; } tbody th, tbody td, thead th { padding-left: 12px; padding-right: 12px; }
+        thead th { font-size: 13px; } thead th:first-child { width: 46%; } .vs { display: block; text-align: right; }
+        .nm { display: flex; align-items: center; justify-content: space-between; gap: 12px; } .ch { margin-top: 0; font-size: 12px; } .ch.up, .ch.down { line-height: 20px; padding: 0 9px; }
+        td small, thead small { display: inline-block; width: 64px; text-align: right; font-size: 14px; } td { white-space: nowrap; }
+      }
     </style>`;
 }
