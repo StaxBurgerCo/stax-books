@@ -501,7 +501,7 @@ function render() {
     return out.sort((a, b) => b.cents - a.cents);
   })();
   const leverBlock = !sel ? '' : `<section class="card sec-lever"><div class="label"><span>What to move · ${period}</span></div>
-      ${levers.length ? `<div class="rows" style="margin-top:8px">${levers.map((l) => `<div class="row lever" data-line="${l.key}" tabindex="0" role="button"><div class="main"><b>${l.title}</b><span style="white-space:normal">${l.text}</span></div><div class="fig ${l.key === 'extras' ? 'warn' : 'crit'}">${W(l.cents)}</div><span class="chev">›</span></div>`).join('')}</div>` : '<div class="strong good">Nothing</div><div class="context">Wages and COGS are on target and no regular cost is above its usual week.</div>'}
+      ${levers.length ? `<div class="rows" style="margin-top:8px">${levers.map((l) => `<div class="row lever" data-line="${l.key}" tabindex="0" role="button"><div class="main"><b>${l.title}</b><span style="white-space:normal">${l.text}</span></div><div class="fig ${l.key === 'extras' ? 'warn' : 'crit'}">${W(l.cents)}</div><span class="chev">›</span></div>`).join('')}</div>` : '<div class="strong good">Nothing</div>'}
     </section>`;
   const anyPiles = finals.some((w) => w.piles);
   const liveWeeks = !payWeeks.length ? '' : `<section class="card sec-weeks"><div class="label"><span>Week by week</span><span>${finals.length} final</span></div>
