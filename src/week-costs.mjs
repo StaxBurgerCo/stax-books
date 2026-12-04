@@ -141,19 +141,39 @@ export function pileOf(group, who, regular, { fixedKind = false, cosHeavy = null
 }
 
 /**
- * Every fixed cost with its weekly share, from a year of payees: what was paid over the weeks since it was first seen
- * (at least thirteen), for anyone still being paid in the last hundred days. The same figure every week until a bill changes.
- * @returns {Array<{ who, cents }>} biggest first
+ * Every fixed cost with its weekly share, from a year of payees, for anyone still being paid in the last hundred days.
+ * Each payment covers the time until the next one, so the share is what was paid over the time those payments span:
+ * - paid across most of the year (46 weeks or more from first to last): the year's total over 52 weeks;
+ * - a shorter history: the payments before the latest, over the weeks from the first to the latest (a monthly bill comes out at a month's worth over a month);
+ * - one payment, or a payment more than three times the usual one (a whole year billed at once): spread over 52 weeks.
+ * Dividing a short history's total by a flat thirteen weeks made a yearly premium look weekly (found 4 Dec 2026).
+ * @returns {Array<{ who, cents, paid, yearCents }>} biggest first; paid is how many pay days, yearCents what they add up to
  */
 export function fixedShare({ payees, regular, cosHeavy = [], today }) {
   const reg = new Set(regular), heavy = new Set(cosHeavy), from = yearBack(today), live = new Date(Date.parse(`${today}T00:00:00Z`) - 100 * 86400000).toISOString().slice(0, 10);
   const by = new Map();
   for (const p of payees) {
     if (p.date < from || p.date > today || pileOf(p.group, p.who, reg, { fixedKind: p.fixedKind, cosHeavy: heavy }) !== 'fixed') continue;
-    const t = by.get(p.who) ?? { cents: 0, first: p.date, last: p.date };
-    t.cents += p.netCents; if (p.date < t.first) t.first = p.date; if (p.date > t.last) t.last = p.date;
-    by.set(p.who, t);
+    const days = by.get(p.who) ?? new Map();
+    days.set(p.date, (days.get(p.date) ?? 0) + p.netCents);
+    by.set(p.who, days);
   }
-  const weeks = (t) => Math.max(13, (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${t.first}T00:00:00Z`)) / (7 * 86400000));
-  return [...by].filter(([, t]) => t.last >= live && t.cents > 0).map(([who, t]) => ({ who, cents: Math.round(t.cents / weeks(t)) })).filter((x) => x.cents > 0).sort((a, b) => b.cents - a.cents);
+  const WEEK = 7 * 86400000, YEAR = 365 / 7, at = (d) => Date.parse(`${d}T00:00:00Z`);
+  const weekly = (days) => {
+    const all = [...days].filter(([, c]) => c > 0).sort((x, y) => x[0].localeCompare(y[0]));
+    if (!all.length) return 0;
+    const sorted = all.map(([, c]) => c).sort((x, y) => x - y), usual = sorted[Math.floor((sorted.length - 1) / 2)];
+    const lumps = all.length >= 3 ? all.filter(([, c]) => c > usual * 3) : [], rest = all.filter((x) => !lumps.includes(x));
+    const sum = (list) => list.reduce((t, [, c]) => t + c, 0);
+    let share = sum(lumps) / YEAR;
+    if (rest.length === 1) share += rest[0][1] / YEAR;
+    else if (rest.length > 1) {
+      const span = (at(rest[rest.length - 1][0]) - at(rest[0][0])) / WEEK;
+      share += span >= 46 ? sum(rest) / YEAR : (sum(rest) - rest[rest.length - 1][1]) / Math.max(span, 1);
+    }
+    return Math.round(share);
+  };
+  return [...by].map(([who, days]) => ({ who, days, last: [...days.keys()].sort().pop(), yearCents: [...days.values()].reduce((t, c) => t + c, 0) }))
+    .filter((x) => x.last >= live && x.yearCents > 0)
+    .map(({ who, days, yearCents }) => ({ who, cents: weekly(days), paid: days.size, yearCents })).filter((x) => x.cents > 0).sort((a, b) => b.cents - a.cents);
 }
