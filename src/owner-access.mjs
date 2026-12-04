@@ -4,7 +4,8 @@
 
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
-const SESSION_HOURS = 12;
+// Zaynn, 4 Dec 2026: stay signed in for 30 days, and each day of use starts the 30 days again. Bank details still ask for the password.
+const SESSION_HOURS = 30 * 24, RENEW_AFTER_HOURS = 24;
 const COOKIE = 'books_session';
 
 /** For scripts/hash-password.mjs: the value to store in BOOKS_OWNER_PASSWORD_HASH. */
@@ -50,6 +51,11 @@ export function createOwnerAccess({ passwordHash = '', key = '', hosted, now = (
     attempts.set(address, [...recent, now()]);
   };
 
+  const cookieFor = () => {
+    const body = Buffer.from(JSON.stringify({ exp: now() + SESSION_HOURS * 3600_000 })).toString('base64url');
+    return `${COOKIE}=${body}.${sign(body)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}${hosted ? '; Secure' : ''}`;
+  };
+
   return {
     /** 'open' (local sample only), 'ready' (sign-in required) or 'shut' (hosted without a password or key). */
     state: ready ? 'ready' : hosted ? 'shut' : 'open',
@@ -62,14 +68,20 @@ export function createOwnerAccess({ passwordHash = '', key = '', hosted, now = (
       if (mac.length !== want.length || !timingSafeEqual(Buffer.from(mac), Buffer.from(want))) return false;
       try { return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')).exp > now(); } catch { return false; }
     },
+    /** A fresh Set-Cookie for a signed-in request whose session is more than a day old, else null. */
+    renew(request) {
+      if (!ready || !this.signedIn(request)) return null;
+      const raw = (request.headers.cookie ?? '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${COOKIE}=`)).slice(COOKIE.length + 1);
+      const { exp } = JSON.parse(Buffer.from(raw.split('.')[0], 'base64url').toString('utf8'));
+      return exp - now() < (SESSION_HOURS - RENEW_AFTER_HOURS) * 3600_000 ? cookieFor() : null;
+    },
     /** Returns the Set-Cookie value, or null. Five wrong tries from one address lock it for 15 minutes, and 30 from anywhere lock sign-in for everyone. */
     signIn(password, address = 'unknown') {
       if (!ready) return null;
       const recent = allowed(address);
       if (!passwordMatches(password, passwordHash)) { wrong(address, recent); return null; }
       attempts.delete(address);
-      const body = Buffer.from(JSON.stringify({ exp: now() + SESSION_HOURS * 3600_000 })).toString('base64url');
-      return `${COOKIE}=${body}.${sign(body)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}${hosted ? '; Secure' : ''}`;
+      return cookieFor();
     },
     /** Asked again before anything sensitive (bank details). Counts against the same five-tries lock. */
     confirm(password, address = 'unknown') {

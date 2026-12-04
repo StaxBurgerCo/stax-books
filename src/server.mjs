@@ -348,6 +348,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         }
       }
       if (!access.signedIn(req)) return get && !path.startsWith('/api/') ? redirect(res, `${'../'.repeat(path.split('/').length - 2)}login`) : send(res, 401, { error: 'Sign in first.' });
+      if (!(req.method === 'POST' && path === '/logout')) { const again = access.renew(req); if (again) res.setHeader('set-cookie', again); }
       if (req.method === 'POST' && path === '/logout') return sameSite(req) ? redirect(res, 'login', { 'set-cookie': access.signOut() }) : send(res, 403, { error: 'Not allowed.' });
 
       if (get && path === '/') return send(res, 200, await readFile(`${webDir}dashboard.html`, 'utf8'), 'text/html; charset=utf-8');
