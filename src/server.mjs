@@ -331,6 +331,10 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       }
 
       if (access.state === 'shut') return page(res, 503, 'Books is not set up', '<h1>Books is not set up yet</h1><details class="about"><summary>About this page</summary><p class="sub">The owner password and key have not been set on the server, so every page stays shut.</p></details>');
+      // The Stax icon for the browser tab and the phone's home screen, the same one Workforce uses. Open to anyone: it is only the logo.
+      if (get && ['/favicon.ico', '/favicon.png', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'].includes(path)) {
+        return send(res, 200, await readFile(`${webDir}${path.startsWith('/apple') ? 'apple-touch-icon.png' : 'favicon.png'}`), 'image/png', { 'cache-control': 'public, max-age=86400' });
+      }
       if (path === '/login') {
         if (get) return page(res, 200, 'Sign in', loginForm());
         if (req.method === 'POST') {
@@ -350,7 +354,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
       if (get && path === '/api/dashboard') {
         // The hosted service shows what Books has really read. Sample numbers are only for a laptop, or BOOKS_DASHBOARD=sample.
         if (runs?.liveData && env.BOOKS_DASHBOARD !== 'sample') { const live = await runs.liveData(), jobs = runs.status?.() ?? [], job = (name) => { const j = jobs.find((x) => x.name === name); return j ? { state: j.state, detail: j.detail } : null; };
-          return send(res, 200, plainSnapshot({ ...buildLiveSnapshot({ ...live, approvals: approvals.all(), settings, targets: { labour: targets.get('prospect').wagesBp / 100, food: targets.get('prospect').purchasesBp / 100 } }), reads: { bank: job('Sales money in the bank'), worked: Object.fromEntries(STORES.map((k) => [k, live.payroll?.stores?.[k]?.workedNote ?? live.payroll?.stores?.[k]?.error ?? null])) }, signedIn: access.state === 'ready' })); }
+          return send(res, 200, plainSnapshot({ ...buildLiveSnapshot({ ...live, purchasesBp: { prospect: targets.get('prospect').purchasesBp, grove: targets.get('grove').purchasesBp }, approvals: approvals.all(), settings, targets: { labour: targets.get('prospect').wagesBp / 100, food: targets.get('prospect').purchasesBp / 100 } }), reads: { bank: job('Sales money in the bank'), worked: Object.fromEntries(STORES.map((k) => [k, live.payroll?.stores?.[k]?.workedNote ?? live.payroll?.stores?.[k]?.error ?? null])) }, signedIn: access.state === 'ready' })); }
         const snapshot = buildSnapshot(await loadBooks(), settings);
         return send(res, 200, { ...snapshot, payroll: payrollSnapshot(samplePayroll(snapshot.asOf), { today: snapshot.asOf }), signedIn: access.state === 'ready' });
       }
@@ -794,7 +798,7 @@ const payeesPage = (list, note, ok) => `${nav('payees')}<h1>Payees</h1>
 const loginForm = (problem = '') => `<div class="signin"><form method="post" action="login" class="card"><h1>Stax Books</h1><p class="sub">Owner only</p>${noteLine(problem, false)}
   <label for="p" style="margin-top:0">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus><button class="btn primary" type="submit">Sign in</button></form></div>`;
 
-const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="robots" content="noindex"><title>${esc(title)} · Stax Books</title><style>
+const shell = (title, inner) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="robots" content="noindex"><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><title>${esc(title)} · Stax Books</title><style>
   :root { --background: 0 0% 7%; --foreground: 0 0% 94%; --card: 0 0% 10%; --muted: 0 0% 18%; --muted-foreground: 0 0% 62%; --border: 0 0% 25%; --hair: #ffffff14; --brand: 45 86% 56%; --good: 142 55% 45%; --warn: 28 95% 55%; --critical: 0 84% 55%; }
   * { box-sizing: border-box; }
   body { margin: 0; min-height: 100vh; color: hsl(var(--foreground)); background: hsl(var(--background)); font: 14px/1.4 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-variant-numeric: tabular-nums;

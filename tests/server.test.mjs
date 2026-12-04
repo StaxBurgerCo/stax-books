@@ -203,3 +203,17 @@ test('log: keys, cookies and sign-in codes are hidden by name', () => {
   assert.deepEqual(hide({ apiKey: 'x', 'x-api-key': 'x', cookie: 'x', code_verifier: 'x', device_code: 'x', supplier: 'Sample Greens' }),
     { apiKey: '[hidden]', 'x-api-key': '[hidden]', cookie: '[hidden]', code_verifier: '[hidden]', device_code: '[hidden]', supplier: 'Sample Greens' });
 });
+
+test('the Stax icon is served for the browser tab without signing in', async () => {
+  const { createBooksServer } = await import('../src/server.mjs');
+  const server = createBooksServer({ env: { BOOKS_TODAY: '2026-12-04' } });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    for (const path of ['/favicon.ico', '/favicon.png', '/apple-touch-icon.png']) {
+      const r = await fetch(base + path);
+      assert.equal(r.status, 200); assert.equal(r.headers.get('content-type'), 'image/png');
+      assert.deepEqual([...new Uint8Array(await r.arrayBuffer()).slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+    }
+  } finally { await new Promise((done) => server.close(done)); }
+});
