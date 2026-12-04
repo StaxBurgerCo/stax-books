@@ -178,3 +178,16 @@ test('packaging and pest control place by the item from any supplier', () => {
   assert.equal(at('Made Up Pest Co', 'Monthly pest service'), '4355'); // a service, still pest control
   assert.equal(at('Nupak', 'KRAFT NAPKIN 6000/CTN (MADEUP1)'), '3100'); // the bracket code at the end is ignored
 });
+
+test('Foodland food and kitchen lines go to menu development, other lines are held', () => {
+  const at = (description) => placeBillLine({ supplier: 'Made Up Foodland', description });
+  assert.equal(at('Beef Mince 1kg').code, '4230'); // not beef stock
+  assert.equal(at('Burger Buns 6pk').code, '4230');
+  assert.equal(at('Tongs').code, '4230');
+  assert.equal(at('Dishwashing Liquid').code, '4340');
+  assert.equal(at('.').code, '4230'); // one amount, nothing said
+  const other = at('Birthday Card');
+  assert.equal(other.code, null);
+  assert.equal(other.hold, true);
+  assert.equal(sharedLine('4230').name, 'Menu development');
+});

@@ -33,6 +33,8 @@ import { cashCheck } from './cash-check.mjs';
 import { balanceChecks, loanMirror } from './balance-checks.mjs';
 import { documentLines } from './xero-audit.mjs';
 import { basWorking, taxSetup, statementPeriods, statementDue } from './bas-working.mjs';
+import { taxPrompts } from './tax-prompts.mjs';
+import { profitFromXero } from './xero-profit.mjs';
 import { sampleBooks } from '../fixtures/sample.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { samplePayroll } from '../fixtures/payroll-sample.mjs';
@@ -194,6 +196,14 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
           const cents = (v) => Math.round(Number(v ?? 0) * 100), open = docs.invoices.filter((b) => b.Type === 'ACCPAY' && b.Status === 'AUTHORISED' && cents(b.AmountDue) > 0 && cents(b.Total) > 0 && !/\b(ato|australian tax(ation)? office|tax office)\b/i.test(b.Contact?.Name ?? ''));
           read.unpaidBills = { count: open.length, owingCents: open.reduce((t, b) => t + cents(b.AmountDue), 0), gstCents: open.reduce((t, b) => t + Math.round(cents(b.TotalTax) * cents(b.AmountDue) / cents(b.Total)), 0) };
         }
+        // Three lawful ways to pay less or later, from the same read: bills to pay before the quarter ends, GST that looks unclaimed,
+        // and the company tax on the year so far against the instalment asked for. One more Xero call (the year's profit).
+        try {
+          const fy = `${Number(today.slice(0, 4)) - (today.slice(5, 7) < '07' ? 1 : 0)}-07-01`;
+          let yearToDate = null;
+          try { const r = await client.profitAndLossWithTotals({ from: fy, to: today }); const pnl = profitFromXero(r.rows, r.totals); yearToDate = { from: fy, to: today, netCents: pnl.netCents, proven: pnl.proven }; } catch { /* the other two still stand */ }
+          read.prompts = taxPrompts({ basis: setup.basis, today, period: current, invoices: docs.invoices, moneyInAndOut: docs.moneyInAndOut, taxRates: docs.taxRates, yearToDate });
+        } catch (error) { read.promptsError = String(error?.message ?? error).slice(0, 200); }
         // Xero does not tell outside software whether a statement was lodged. What it does hold is the bill the bookkeeper enters for it:
         // a bill to the tax office dated in the two months after the period, and whether that bill is paid.
         try {

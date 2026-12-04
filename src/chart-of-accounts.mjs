@@ -76,6 +76,8 @@ export const SHARED_LINES = [
   line('4200', 'Marketing - Agency and content', 'EXPENSE', 'INPUT', 'runningCosts', 'Marketing'),
   line('4210', 'Marketing - Online ads', 'EXPENSE', 'INPUT', 'runningCosts', 'Marketing'),
   line('4220', 'Marketing - Other', 'EXPENSE', 'INPUT', 'runningCosts', 'Marketing'),
+  // Food and kitchen supplies bought to try new menu items (Zaynn, 4 Dec 2026: Foodland). GST is set per line from the invoice.
+  line('4230', 'Menu development', 'EXPENSE', 'INPUT', 'runningCosts', 'Marketing'),
 
   line('4300', 'Rent - Store', 'EXPENSE', 'INPUT', 'runningCosts', 'Premises'),
   line('4305', 'Rent - Office and staff accommodation', 'EXPENSE', 'EXEMPTEXPENSES', 'runningCosts', 'Premises'),
@@ -486,6 +488,24 @@ const SUPPLIER_RULES = [
   [/st electrical|prodigy plumbing|air temp cooling|absolute cooling/i, '4350'],
 ];
 
+// Supermarket shopping for new menu items goes to Menu development (Zaynn, 4 Dec 2026), but only the
+// food and kitchen-supply lines. Cleaning stays a cleaning cost; anything else on the docket is held
+// and asked about, never claimed. A delivery fee stays on freight.
+const MENU_DEV_SUPPLIERS = /foodland/i;
+const MENU_DEV_GROUPS = new Set(['foodCost']);
+const MENU_DEV_KITCHEN = new Set(['4370']);
+function menuDevLine(supplier, text, blank) {
+  if (blank) return { code: '4230', by: 'supplier', hold: false, why: `${supplier} bills are menu development` };
+  const first = FIRST_RULES.find(([words]) => words.test(text));
+  if (first) return { code: first[1], by: 'item', hold: false, why: `the item reads as ${sharedLine(first[1]).name}` };
+  const item = WORK_WORDS.test(text) ? null : ITEM_RULES.find(([words]) => words.test(text));
+  if (item && item[1] === '4340') return { code: '4340', by: 'item', hold: false, why: 'the item is a cleaning product' };
+  if (item && (MENU_DEV_GROUPS.has(sharedLine(item[1]).group) || MENU_DEV_KITCHEN.has(item[1]))) {
+    return { code: '4230', by: 'supplier', hold: false, why: `${supplier} food and kitchen supplies are menu development` };
+  }
+  return { code: null, by: null, hold: true, why: `${supplier} lines go to menu development only when they are food or kitchen supplies, and this one does not read as either` };
+}
+
 // Words that mean the line says nothing about the item: the bill reached Xero as one amount.
 const SAYS_NOTHING = /^(\.|hubdoc\b.*|)$/i;
 
@@ -504,6 +524,7 @@ export function placeBillLine({ supplier = '', description = '', invoiceNumber =
     const code = !blank && CLEANING_WORDS.test(text) ? '4340' : '3100';
     return { code, by: code === '4340' ? 'item' : 'supplier', hold: false, why: code === '4340' ? 'the item is a cleaning product' : `${supplier} bills are packaging unless the item is a cleaning product` };
   }
+  if (MENU_DEV_SUPPLIERS.test(String(supplier))) return menuDevLine(supplier, text, blank);
   if (!blank) {
     const first = FIRST_RULES.find(([words]) => words.test(text));
     if (first) return { code: first[1], by: 'item', hold: false, why: `the item reads as ${sharedLine(first[1]).name}` };
