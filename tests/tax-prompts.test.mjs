@@ -18,6 +18,10 @@ test('tax prompts: unpaid bills that carry GST are listed by supplier, most cred
   const out = taxPrompts({ basis: 'cash', today: '2026-12-05', period, invoices, taxRates });
   assert.deepEqual([out.payBefore.by, out.payBefore.bills, out.payBefore.owingCents, out.payBefore.gstCents, out.daysLeft], ['2026-12-31', 2, 137500, 12500, 26]);
   assert.deepEqual(out.payBefore.suppliers.map((s) => [s.who, s.bills, s.gstCents, s.oldest]), [['Boxes Madeup', 2, 12500, '2026-11-20']]);
+  assert.deepEqual([out.payBefore.oldBills, out.payBefore.oldGstCents], [0, 0]);
+  // A bill open for more than two months is counted apart: most likely paid and never matched in Xero.
+  const old = taxPrompts({ basis: 'cash', today: '2026-12-05', period, taxRates, invoices: [...invoices, bill('Insurer Invented', '2026-07-01', 'AUTHORISED', 3300, 300, 3300, [['Shop insurance', 3000, 300, 'INPUT']])] }).payBefore;
+  assert.deepEqual([old.oldBills, old.oldGstCents, old.suppliers[0].who, old.suppliers[0].oldBills], [1, 30000, 'Insurer Invented', 1]);
   assert.equal(taxPrompts({ basis: 'accruals', today: '2026-12-05', period, invoices, taxRates }).payBefore, null);
 });
 
