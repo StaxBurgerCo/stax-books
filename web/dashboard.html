@@ -571,6 +571,24 @@ function render() {
   // What to move, biggest dollars first. Every figure is this period's own or the average of the weeks before it.
   const levers = !sel ? [] : (() => {
     const out = [], by = Object.fromEntries(tiles.map((t) => [t.key, t]));
+    // The week being traded: what can still be changed before Sunday, in dollars. The roster for the days left, the orders still to
+    // place, and the sales the week needs to cover its own costs.
+    if (running) {
+      const tl = snap.targets.labour / 100, wd3 = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-AU', { weekday: 'short', timeZone: 'UTC' });
+      const left = pace.days.filter((d) => !d.closed && d.wages != null && (d.forecast ?? d.usual) > 0).map((d) => { const base = d.forecast ?? d.usual; return { d, base, pct: Math.round((d.wages / base) * 1000) / 10, over: Math.round(d.wages - base * tl) }; });
+      if (weekWages != null && pace.heading != null) {
+        const over = Math.round(weekWages - pace.heading * tl), heavy = left.filter((x) => x.over > 0).sort((x, y) => y.over - x.over);
+        if (over > 0) out.push({ key: 'labour', cents: over, title: 'Roster', text: heavy.length ? `Trim ${heavy.slice(0, 3).map((x) => `${wd3(x.d.date)} ${W(Math.min(x.over, over))} (${x.pct.toFixed(0)}% of forecast)`).join(' · ')}` : `Heading over the ${snap.targets.labour}% target · the days left are on target` });
+      }
+      if (runCogs && runCogs.room < 0) out.push({ key: 'cos', cents: -runCogs.room, title: 'COGS', text: `Over the week's budget${runCogs.trim ? ` · Trim the next ${esc(runCogs.trim.name)} order` : ''}` });
+      else if (runCogs?.trim) out.push({ key: 'cos', cents: runCogs.trim.overUsualCents, title: 'COGS', text: `${esc(runCogs.trim.name)} is over its usual week · trim the next order` });
+      // Break-even: the sales that cover the week's roster and fixed costs after food at this week's rate.
+      if (headBefore != null && pace.heading > 0 && headCos < pace.heading) { const need = Math.round((weekWages + lastWeek.piles.fixedCents) / (1 - headCos / pace.heading));
+        if (need > pace.heading) out.push({ key: 'sales', cents: need - pace.heading, title: 'Sales', text: `Short of break-even · the week needs ${W(need)}, heading for ${W(pace.heading)}` }); }
+      const behind = pace.done.map((d) => ({ d, gap: (d.forecast ?? d.usual) == null ? 0 : (d.forecast ?? d.usual) - d.sales })).sort((x, y) => y.gap - x.gap)[0];
+      if (!out.some((o) => o.key === 'sales') && pace.fSoFar != null && pace.soFar < pace.fSoFar * 0.95) out.push({ key: 'sales', cents: pace.fSoFar - pace.soFar, title: 'Sales', text: `Behind forecast${behind?.gap > 0 ? ` · ${wd3(behind.d.date)} was ${W(behind.gap)} under` : ''}` });
+      return out.sort((x, y) => y.cents - x.cents);
+    }
     const names = (list) => list.slice(0, 3).map((x) => `${esc(x.who)} ${W(x.upCents ?? x.cents)}`).join(' · ');
     if (by.labour?.overCents > 0) out.push({ key: 'labour', cents: by.labour.overCents, title: 'Roster', text: `Over the ${snap.targets.labour}% target${paidRuns.length > expectedRuns ? ` · ${paidRuns.length} pay runs dated here, not ${expectedRuns}` : ''}` });
     if (by.cos?.overCents > 0) { const m = movers('cos'); out.push({ key: 'cos', cents: by.cos.overCents, title: 'COGS', text: running && runCogs ? `Over the week's budget${runCogs.trim ? ` · Trim the next ${esc(runCogs.trim.name)} order` : ''}` : `Over the ${snap.targets.food}% target${m.length ? ` · ${names(m)}` : ''}` }); }
