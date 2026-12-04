@@ -284,7 +284,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
     const mailRows = mail ? Object.values(mail).map((m) => { const s = m.status(); return row(STORE_NAME[m.store], s.connected ? `${s.account ?? m.mailbox}` : m.mailbox, s.connected, `mail/connect?store=${m.store}`); }).join('')
       : off('The accounts mailboxes are not set up on the server yet.');
     const mode = { live: 'Live. Books can pay, post and send.', shadow: 'Shadow mode. Books reads and says what it would do. Nothing is paid, posted or sent.' }[settings.mode] ?? 'Test mode. Books only reads. Nothing is paid, posted or sent.';
-    return `${nav('connections')}<h1>Connections</h1><p class="sub">${mode}</p>${noteLine(note, ok)}
+    return `${nav('connections')}<h1>Set-up</h1><p class="sub">${mode}</p>${noteLine(note, ok)}
       <div class="pair"><div class="card"><div class="label">Xero</div>${xeroRows}</div><div class="card"><div class="label">Accounts mailboxes</div>${mailRows}</div></div>
       ${runs ? `<div class="card full"><div class="label">What Books runs by itself</div>${runs.status().map((r) => { const held = r.state === 'failed' && /comes back at/.test(r.detail ?? ''); /* Xero's daily allowance running out is a wait with a known end, not a fault */ return `<div class="row" style="flex-wrap:nowrap"><div class="main"><b>${esc(r.name)} <span class="pill ${r.state === 'running' ? 'good' : held ? 'warn' : r.state === 'failed' ? 'bad' : ''}" style="margin-left:6px;vertical-align:1px">${r.state === 'running' ? 'Running' : held ? 'Waiting on Xero' : r.state === 'failed' ? 'Failed' : 'Waiting'}</span></b><span style="white-space:normal">${esc(/found 0 invoices/.test(r.detail ?? '') ? 'Nothing new at the last read.' : String(r.detail ?? '').replace(/(\d+) store-days?/g, (m, n) => `${n} night${n === '1' ? '' : 's'} across the stores`).replace(/(\d+) could not be built/, (m, n) => `${n} waiting on something in Xero first`))} ${esc(r.every)}.</span></div></div>`; }).join('')}</div>` : ''}`;
   }
@@ -467,7 +467,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
           const faults = [...new Set([p.read ? null : p.error, b.read ? null : b.error].filter(Boolean))];
           out.push({ store, faults, ...moneyOut({ today, bills: p.read?.bills ?? null, payroll: pay.stores[store] ?? null, bas: b.read?.periods.length ? b.read.periods : null }) });
         }
-        return page(res, 200, 'Due', duePage(out, today), reading ? again('due') : undefined);
+        return page(res, 200, 'Money out', duePage(out, today), reading ? again('due') : undefined);
       }
       if (get && path === '/bas') {
         // The activity statement working for each store, on the GST basis Xero itself holds. Look-only reads, kept for thirty minutes.
@@ -510,7 +510,7 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         for (const store of connectedStores()) if (costsReading[store] !== 'reading') readCosts(store);
         return redirect(res, '../costs');
       }
-      if (get && path === '/connections') return page(res, 200, 'Connections', connectionsPage(url.searchParams.get('note') ?? '', url.searchParams.get('ok') === '1'));
+      if (get && path === '/connections') return page(res, 200, 'Set-up', connectionsPage(url.searchParams.get('note') ?? '', url.searchParams.get('ok') === '1'));
       const back = (note, ok = false) => redirect(res, `../connections?note=${encodeURIComponent(note)}${ok ? '&ok=1' : ''}`);
 
       if (get && path === '/xero/connect') {
@@ -653,7 +653,7 @@ const paymentsPage = (plans, { today, payUpTo }) => `${nav('payments')}<h1>Payme
   <details class="about"><summary>About this page</summary><p class="sub">Unpaid supplier bills in Xero that are due by ${esc(payUpTo)}, paid only to your confirmed payee list. Test mode: this is a review. Nothing is paid and no bank file is made yet. Read from Xero's own records, so Books never enters a bill that is already being entered another way. Books does not read the bank balance yet, so it does not check there is enough in the account. Supplier credit notes are not taken off yet.</p></details>
   <div class="pair">${plans.map(({ store, plan, error, readAt }) => `<div class="card pcard"><div class="phead"><b>${esc(STORE_NAME[store])}</b>${!plan ? '' : ((n) => n ? `<span class="pill bad">${n} overdue</span>` : '<span class="pill good">Nothing overdue</span>')(plan.payments.reduce((t, p) => t + p.bills.filter((b) => b.overdue).length, 0))}</div>
     ${!plan ? '' : ((left) => `<div class="halves">
-      <div class="half"><div class="label">To pay by ${esc(payUpTo)}</div><div class="amt"><b>${dollars(plan.totalCents)}</b><span class="mv">${plan.payments.length} supplier${plan.payments.length === 1 ? '' : 's'} · ${plan.billCount} bill${plan.billCount === 1 ? '' : 's'}</span></div>${plan.totalCents + left > 0 ? `<div class="bar"><i style="width:${Math.min(100, Math.max(2, Math.round((plan.totalCents * 100) / (plan.totalCents + left))))}%"></i></div><div class="cap"><b>${Math.round((plan.totalCents * 100) / (plan.totalCents + left))}%</b> of ${dollars(plan.totalCents + left)} unpaid in Xero</div>` : ''}</div>
+      <div class="half"><div class="label">To pay by ${esc(niceDay(payUpTo))}</div><div class="amt"><b>${dollars(plan.totalCents)}</b><span class="mv">${plan.payments.length} supplier${plan.payments.length === 1 ? '' : 's'} · ${plan.billCount} bill${plan.billCount === 1 ? '' : 's'}</span></div>${plan.totalCents + left > 0 ? `<div class="bar"><i style="width:${Math.min(100, Math.max(2, Math.round((plan.totalCents * 100) / (plan.totalCents + left))))}%"></i></div><div class="cap"><b>${Math.round((plan.totalCents * 100) / (plan.totalCents + left))}%</b> of ${dollars(plan.totalCents + left)} unpaid in Xero</div>` : ''}</div>
       <div class="half"><div class="label">Not in this list</div><div class="amt"><b>${dollars(left)}</b><span class="mv">${plan.left.length} bill${plan.left.length === 1 ? '' : 's'}</span></div></div></div>`)(plan.left.reduce((t, l) => t + l.amountCents, 0))}
     ${error ? `<div class="row"><div class="main"><span>${esc(error)}</span></div></div>` : (plan.payments.map((p) => `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><div class="main"><b>${esc(p.supplierName)}</b><span style="display:block">${esc(p.accountName)} · BSB ${esc(p.bsb)} · account ${esc(p.accountEnding)}</span>
       ${p.bills.map((b) => `<span style="display:block;white-space:normal">${esc(b.number)} · due ${esc(niceDay(b.dueDate))}${b.overdue ? ' · <span class="pill bad">Overdue</span>' : ''} · ${dollars(b.amountCents)}</span>`).join('')}</div><b style="white-space:nowrap">${dollars(p.amountCents)}</b></div>`).join('')
