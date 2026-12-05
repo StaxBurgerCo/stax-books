@@ -26,8 +26,15 @@ export function runningCogs({ week, invoices = [], orders = [], payees = [], pay
   if (!week?.days?.length) return null;
   const inWeek = (d) => d >= week.weekStart && d <= week.weekEnd;
   const by = new Map();
-  const row = (name) => { const k = supplierKey(name); if (!k) return null; if (!by.has(k)) by.set(k, { name: plainPayee(name), invoices: [], invoicedCents: 0, onOrderCents: 0 }); return by.get(k); };
-  for (const i of invoices) { if (!inWeek(String(i.date ?? '')) || !Number.isInteger(i.cents)) continue; const r = row(i.supplier); if (r) { r.invoices.push(i.date); r.invoicedCents += i.cents; } }
+  const row = (name) => { const k = supplierKey(name); if (!k) return null; if (!by.has(k)) by.set(k, { name: plainPayee(name), invoices: [], invoicedCents: 0, onOrderCents: 0, inMailboxCents: 0, inXeroCents: 0 }); return by.get(k); };
+  for (const i of invoices) { if (!inWeek(String(i.date ?? '')) || !Number.isInteger(i.cents)) continue; const r = row(i.supplier); if (r) { r.invoices.push(i.date); r.invoicedCents += i.cents; r.inMailboxCents += i.cents; } }
+  // Goods Xero already holds for this week from a supplier with no invoice read from the mailbox this week (paid at the counter or by card,
+  // or entered through Dext only). A supplier with mailbox invoices this week is left to those, so no bill is counted twice.
+  const fromMail = new Set(by.keys());
+  for (const p of payees) {
+    if (p.group !== 'cos' || !inWeek(String(p.date ?? '')) || !Number.isInteger(p.netCents) || fromMail.has(supplierKey(p.who))) continue;
+    const r = row(p.who); if (r) { r.invoices.push(p.date); r.invoicedCents += p.netCents; r.inXeroCents += p.netCents; }
+  }
   let unpricedOrders = 0;
   for (const o of orders) {
     if (!inWeek(String(o.delivery ?? '')) || !Number.isInteger(o.cents)) continue;
@@ -50,10 +57,10 @@ export function runningCogs({ week, invoices = [], orders = [], payees = [], pay
     const total = r.invoicedCents + r.onOrderCents, u = usualOf(k), often = weeks ? (usual.get(k)?.weeks.size ?? 0) / weeks : 0;
     // Bought in bulk now and then (a fortnight or a month of drinks at once): a usual week of it is this week's cost, the rest is stock on the shelf.
     const stockCents = u > 0 && often <= 0.7 && total >= u * 1.8 ? total - u : 0;
-    return { key: k, name: r.name, invoicedCents: r.invoicedCents, onOrderCents: r.onOrderCents, usualCents: u, stockCents };
+    return { key: k, name: r.name, invoicedCents: r.invoicedCents, inMailboxCents: r.inMailboxCents, inXeroCents: r.inXeroCents, onOrderCents: r.onOrderCents, usualCents: u, stockCents };
   }).filter((s) => s.invoicedCents !== 0 || s.onOrderCents !== 0).sort((a, b) => (b.invoicedCents + b.onOrderCents) - (a.invoicedCents + a.onOrderCents));
   const sum = (f) => suppliers.reduce((t, s) => t + f(s), 0);
-  const invoicedCents = sum((s) => s.invoicedCents), onOrderCents = sum((s) => s.onOrderCents), stockCents = sum((s) => s.stockCents), countedCents = invoicedCents + onOrderCents - stockCents;
+  const invoicedCents = sum((s) => s.invoicedCents), inMailboxCents = sum((s) => s.inMailboxCents), inXeroCents = sum((s) => s.inXeroCents), onOrderCents = sum((s) => s.onOrderCents), stockCents = sum((s) => s.stockCents), countedCents = invoicedCents + onOrderCents - stockCents;
   // Suppliers bought from most weeks who have not shown up yet this week: their usual week is still to come.
   const regularCents = [...usual].filter(([k, u]) => !by.has(k) && weeks >= 4 && u.weeks.size / weeks >= 0.6).reduce((t, [k]) => t + usualOf(k), 0);
   // Suppliers paid now and then (drinks by the fortnight, a monthly dry goods run) and not billed this week: the week still uses what they
@@ -77,8 +84,8 @@ export function runningCogs({ week, invoices = [], orders = [], payees = [], pay
   const roomCents = budgetCents === null ? null : budgetCents - countedCents;
   const state = budgetCents === null ? 'no-sales' : roomCents < 0 ? 'over' : roomCents < expectedCents ? 'tight' : 'ok';
   const over = suppliers.filter((s) => !s.stockCents && s.usualCents > 0).map((s) => ({ name: s.name, usualCents: s.usualCents, overUsualCents: s.invoicedCents + s.onOrderCents - s.usualCents })).sort((a, b) => b.overUsualCents - a.overUsualCents)[0];
-  return { targetBp, salesSoFarCents, headingCents, budgetCents, invoicedCents, onOrderCents, countedCents, stockCents, expectedCents, expectedOccasionalCents: occasionalCents, expectedTopUpCents: topUpCents, expectedRegularCents: regularCents, expectedFrom, roomCents, state,
+  return { targetBp, salesSoFarCents, headingCents, budgetCents, invoicedCents, inMailboxCents, inXeroCents, onOrderCents, countedCents, stockCents, expectedCents, expectedOccasionalCents: occasionalCents, expectedTopUpCents: topUpCents, expectedRegularCents: regularCents, expectedFrom, roomCents, state,
     // A supplier a few dollars above its usual week is not a reason to trim: it has to be well over (15% and $150), seen live 4 Dec 2026.
     trim: state !== 'ok' && state !== 'no-sales' && over && over.overUsualCents >= 15000 && over.overUsualCents >= over.usualCents * 0.15 ? { name: over.name, overUsualCents: over.overUsualCents } : null, unpricedOrders,
-    suppliers: suppliers.slice(0, 12).map(({ key, ...s }) => s) };
+    suppliers: suppliers.slice(0, 20).map(({ key, ...s }) => s) };
 }

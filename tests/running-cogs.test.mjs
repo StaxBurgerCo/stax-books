@@ -72,3 +72,10 @@ test('running COGS: a weekly supplier\'s usual week follows its last four weeks,
   const out = runningCogs({ week, payees: quieter, payeesFrom: '2026-09-21', invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 50000 }] });
   assert.equal(out.suppliers[0].usualCents, 100000);
 });
+
+test('running COGS: goods Xero holds this week from a supplier with no mailbox invoice are counted, and never twice', () => {
+  const inWeek = [...payees, { who: 'Counter Sample Foods', date: '2026-12-02', group: 'cos', netCents: 40000 }, { who: 'Meatco Sample Pty Ltd', date: '2026-12-01', group: 'cos', netCents: 210000 }, { who: 'Rent Sample', date: '2026-12-01', group: 'other', netCents: 99999 }];
+  const out = runningCogs({ week, payees: inWeek, payeesFrom: '2026-09-21', invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 210000 }] });
+  assert.deepEqual([out.invoicedCents, out.inMailboxCents, out.inXeroCents], [250000, 210000, 40000]);
+  assert.deepEqual(out.suppliers.map((s) => [s.name, s.inMailboxCents, s.inXeroCents]), [['Meatco Sample', 210000, 0], ['Counter Sample Foods', 0, 40000]]);
+});
