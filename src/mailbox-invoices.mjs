@@ -154,6 +154,15 @@ const NOT_INVOICE_SUBJECT = /\b(statements?|remittance|order confirmation|sales 
 export const subjectSaysStatement = (subject) => /\b(statements?|account summary|outstanding accounts?)\b/i.test(String(subject ?? '')) && !/\binvoices?\b/i.test(String(subject ?? ''));
 export const subjectSaysNotAnInvoice = (subject) => NOT_INVOICE_SUBJECT.test(String(subject ?? '')) && !/\binvoices?\b/i.test(String(subject ?? ''));
 
+/** True when a checked invoice prints bank details that differ from the confirmed ones (a Workforce supplier, or a payee held by its ABN). */
+function straysFromConfirmed(result, books) {
+  if (result?.kind !== 'invoice') return false;
+  if ((result.check?.issues ?? []).some((i) => i.code === 'bank-details-changed')) return true;
+  const digits = (v) => String(v ?? '').replace(/\D/g, '');
+  const held = result.supplier ? null : books.payeesByAbn?.[digits(result.issuer?.abn)], printed = result.invoice?.bank;
+  return Boolean(held?.confirmed && held.bank && printed?.bsb && printed?.accountNumber && (digits(printed.bsb) !== digits(held.bank.bsb) || digits(printed.accountNumber) !== digits(held.bank.accountNumber)));
+}
+
 /**
  * An email with nothing attached, told apart by its subject alone (the text of an email is never followed):
  *   linked    "Invoice FM-123 from Some Supplier": a real invoice sent as a link (Tradify, MYOB). Books reads attachments only, so it is
@@ -213,7 +222,21 @@ export async function processMessage({ message, files = [], reader, books }) {
         : checkStatement({ statement, message, file, books })));
       continue;
     }
-    const result = checkReading({ reading, message, file, books });
+    let result = checkReading({ reading, message, file, books });
+    // Bank details that stray from the confirmed ones are the most serious thing Books can say, and a scan can turn one digit into another.
+    // So the file is read a second time before it is said (owner, 5 Dec 2026: "nice n fresh hasn't changed account I dont think?"). Two reads
+    // that agree raise it as before. Two reads that differ mean the digits could not be read: no alarm from that, and the invoice says so.
+    // Nothing is ever paid from an invoice's printed details either way; payments use the confirmed payee list only.
+    if (straysFromConfirmed(result, books) && reading.bank) {
+      const again = await ask(() => reader.read({ files: [f], email: cover }));
+      const digits = (b) => `${String(b?.bsb ?? '').replace(/\D/g, '')}|${String(b?.accountNumber ?? '').replace(/\D/g, '')}`;
+      if (again && again.confidence !== 'unreadable' && digits(again.bank) !== digits(reading.bank)) {
+        const second = again.bank ? checkReading({ reading: { ...reading, bank: again.bank }, message, file, books }) : null;
+        // The second read matches the confirmed details: that is what is printed. Otherwise neither read can be trusted, so no details are kept.
+        result = second && !straysFromConfirmed(second, books) ? second : { ...checkReading({ reading: { ...reading, bank: null }, message, file, books }), bankUnclear: true };
+        result.bankReadTwice = true;
+      }
+    }
     if (result.kind === 'invoice' && result.invoice.number) {
       // Later files in the same run see this invoice as known, so a copy attached twice is caught.
       books.knownInvoices = [...(books.knownInvoices ?? []), { supplierId: result.invoice.supplierId, number: result.invoice.number, date: result.invoice.date, totalCents: result.invoice.totalCents }];
@@ -299,7 +322,7 @@ export async function readInbox({ mailboxes, mailbox, reader, books, seen = memo
         }
         const found = await processMessage({ message, files, reader, books });
         if (link?.file) for (const r of found) r.viaLink = link.file.viaLink;
-        else if (link) for (const r of found) if (r.kind === 'ignored') { r.linkTried = link.why; r.summary = `${String(r.summary).replace(/ Books reads attachments only\.$/, '')} Books opened the link: ${link.why}.`; }
+        else if (link) for (const r of found) if (r.kind === 'ignored') { r.linkTried = link.why; if (link.seen) r.linkSeen = link.seen; r.summary = `${String(r.summary).replace(/ Books reads attachments only\.$/, '')} Books opened the link: ${link.why}.`; }
         if (keep) await keep({ key, found, message }); else seen.add(key);
         strikes.clear(key);
         if (found.some((r) => r.file && !r.notRead)) readerWorked = true;

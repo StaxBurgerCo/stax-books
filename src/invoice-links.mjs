@@ -29,6 +29,21 @@ export function invoiceLinks(text) {
   return found.filter((a) => score(a) > -5).sort((a, b) => score(b) - score(a)).slice(0, MAX_LINKS);
 }
 
+/** An address with everything that could identify the invoice taken out: the host, the path with long or mixed pieces as {id}, and the names of its query keys. */
+export function linkShape(address, base) {
+  let url; try { url = new URL(String(address), base); } catch { return null; }
+  const piece = (p) => (p.length > 14 || (/\d/.test(p) && /[a-z]/i.test(p) && p.length > 6) || /^\d{4,}$/.test(p) ? '{id}' : p.slice(0, 30));
+  const keys = [...url.searchParams.keys()].slice(0, 6).map((k) => k.slice(0, 20));
+  return `${url.hostname}${url.pathname.split('/').map(piece).join('/')}${keys.length ? `?${keys.join('&')}` : ''}`.slice(0, 160);
+}
+/** What a page that held no PDF looks like, so the next step can be worked out: shapes and hosts only, never a token, a name or an amount. */
+function pageShape(html, at) {
+  const hosts = new Set(), paths = new Set();
+  for (const m of html.matchAll(/https:\/\/([a-z0-9.-]+)/gi)) { if (hosts.size < 15) hosts.add(m[1].toLowerCase()); }
+  for (const m of html.matchAll(/["'`]((?:https:\/\/[a-z0-9.-]+)?\/[^"'`\s<>]{0,200}?(?:pdf|download|document|invoice)[^"'`\s<>]{0,100})["'`]/gi)) { const s = linkShape(m[1], at); if (s && paths.size < 12) paths.add(s); }
+  return { page: linkShape(at), bytes: html.length, title: (/<title[^>]*>([^<]{0,60})/i.exec(html)?.[1] ?? '').replace(/[^a-z |-]/gi, '').trim().slice(0, 40), hosts: [...hosts], paths: [...paths] };
+}
+
 const isPdf = (bytes) => bytes.length > 1000 && bytes.subarray(0, 5).toString('latin1') === '%PDF-';
 
 /** One address, following redirects by hand so every hop is checked. Returns { bytes, type } or { why }. */
@@ -61,7 +76,7 @@ export async function fetchLinkedInvoice({ text, fetcher = fetch }) {
   const links = invoiceLinks(text);
   if (!links.length) return { file: null, why: 'the email has no link to Tradify or MYOB' };
   const asFile = (got) => ({ file: { name: `linked-invoice-${new URL(got.at).hostname}.pdf`, type: 'application/pdf', kind: 'pdf', data: got.bytes.toString('base64'), viaLink: new URL(got.at).hostname } });
-  let why = 'no PDF was found behind the link', passing = false;
+  let why = 'no PDF was found behind the link', passing = false, seen = null;
   for (const link of links) {
     let got;
     try { got = await get(link, fetcher); } catch (error) { why = error?.name === 'TimeoutError' ? 'the invoicing service did not answer in time' : 'the link could not be opened'; passing = true; continue; }
@@ -74,8 +89,9 @@ export async function fetchLinkedInvoice({ text, fetcher = fetch }) {
         try { const pdf = await get(next, fetcher); if (!pdf.why && isPdf(pdf.bytes)) return asFile(pdf); } catch { /* the next one is tried */ }
       }
       why = 'the link opens a web page with no PDF to read (it may need a sign-in)';
+      seen ??= pageShape(got.bytes.subarray(0, 400000).toString('utf8'), got.at);
     }
   }
   // passing: the service was down or slow, so the email is worth another try on a later run.
-  return { file: null, why, ...(passing ? { passing: true } : {}) };
+  return { file: null, why, ...(passing ? { passing: true } : {}), ...(seen ? { seen } : {}) };
 }

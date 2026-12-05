@@ -40,3 +40,13 @@ test('a redirect off the services, a page with no PDF, something that is not a P
   const down = web({ 'https://app.tradifyhq.com/view/invoice/abc': answer(503) });
   assert.equal((await fetchLinkedInvoice({ text: 'https://app.tradifyhq.com/view/invoice/abc', fetcher: down.fetcher })).passing, true);
 });
+
+test('a page with no PDF leaves only its shape: hosts and paths, with every token taken out', async () => {
+  const { linkShape } = await import('../src/invoice-links.mjs');
+  assert.equal(linkShape('https://app.tradifyhq.com/i/AbC123xyz987QQ/view?token=SECRETsecret123&x=1'), 'app.tradifyhq.com/i/{id}/view?token&x');
+  const page = web({ 'https://app.tradifyhq.com/i/AbC123xyz987QQ': answer(200, '<html><title>Invoice 123 - Made Up Co</title><script src="https://cdn.tradifyhq.com/app.js"></script><script>fetch("/api/v2/invoices/AbC123xyz987QQ/pdf?key=SECRETsecret123")</script></html>', { 'content-type': 'text/html' }) });
+  const got = await fetchLinkedInvoice({ text: 'https://app.tradifyhq.com/i/AbC123xyz987QQ', fetcher: page.fetcher });
+  assert.equal(got.file, null);
+  assert.deepEqual([got.seen.page, got.seen.hosts, got.seen.paths], ['app.tradifyhq.com/i/{id}', ['cdn.tradifyhq.com'], ['app.tradifyhq.com/api/v2/invoices/{id}/pdf?key']]);
+  assert.doesNotMatch(JSON.stringify(got.seen), /SECRET|AbC123|123/);
+});

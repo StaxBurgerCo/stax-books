@@ -1182,3 +1182,19 @@ test('inbox: an invoice sent as a link is read through the link reader; when the
   await readInbox({ mailbox: box('Big summer promotion'), reader, books: books(), seen: memorySeen(), linkReader: async () => { opened += 1; return { file: null, why: 'x' }; } });
   assert.equal(opened, 0);
 });
+
+test('bank details: a stray is only raised when two reads of the file agree; a digit that reads two ways raises nothing', async () => {
+  const stray = { bsb: '484-799', account_number: '55556666', account_name: 'Sample Greens' };
+  const files = [{ name: 'SG-1001.pdf', type: 'application/pdf', data: 'JVBERi0xLjc=' }];
+  const twice = async (second) => { let n = 0; const reader = { read: async () => { n += 1; return cleanRead(greensRaw({ bank: n === 1 ? stray : second })); } }; const out = await processMessage({ message: email(), files, reader, books: books() }); return { r: out[0], n }; };
+  // The same stray details both times: the alarm, exactly as before.
+  const agreed = await twice(stray);
+  assert.deepEqual([agreed.n, agreed.r.freezeSupplier, agreed.r.decision.urgent, agreed.r.bankReadTwice], [2, true, true, undefined]);
+  // The second read gives other digits again: the scan cannot be read, so no alarm and no details kept.
+  const unclear = await twice({ ...stray, account_number: '55558666' });
+  assert.deepEqual([unclear.n, unclear.r.freezeSupplier, unclear.r.bankUnclear, unclear.r.invoice.bank, unclear.r.check.issues.some((i) => i.code === 'bank-details-changed')], [2, false, true, null, false]);
+  // An invoice whose details match the confirmed ones is read once.
+  const fine = await twice(undefined);
+  assert.equal((await (async () => { let n = 0; await processMessage({ message: email(), files, reader: { read: async () => { n += 1; return cleanRead(greensRaw()); } }, books: books() }); return n; })()), 1);
+  assert.ok(fine);
+});
