@@ -52,3 +52,11 @@ test('running COGS: a supplier paid now and then and not billed this week still 
   // Bread every week ($300) and drinks every fourth week (three buys of $2,400 over ten weeks is $720 a week). The one-off buy is left out.
   assert.deepEqual([out.expectedCents, out.expectedOccasionalCents], [30000 + 72000, 72000]);
 });
+
+test('running COGS: a weekly supplier part way through its week has the rest of its usual week still to come', () => {
+  const part = runningCogs({ week, payees, payeesFrom: '2026-09-21', targetBp: 3500, invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 120000 }] });
+  assert.deepEqual([part.expectedTopUpCents, part.expectedCents], [80000, 80000 + 30000 + 72000]);
+  // Once every day is closed nothing is topped up.
+  const done = runningCogs({ week: { ...week, days: week.days.map((d) => ({ ...d, closed: true, salesCents: 500000 })) }, payees, payeesFrom: '2026-09-21', invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 120000 }] });
+  assert.equal(done.expectedTopUpCents, 0);
+});
