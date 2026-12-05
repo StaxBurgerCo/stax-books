@@ -153,8 +153,11 @@ export function openWeek({ feeds = [], today, toleranceCents = {}, site = null, 
   const sales = new Map(closed.map((n) => [n.date, Math.round((n.lines.reduce((x, l) => x + (l.tillCents ?? 0), 0) * 10) / 11)]));
   const days = datesBetween(weekStart, weekEnd).map((date) => {
     const p = planned.find((d) => d.date === date);
+    // A finished day costs what was clocked (owner, 5 Dec 2026: a shift that runs long must show its extra cost); a day still to come costs its roster.
+    const rostered = Number.isInteger(p?.wagesCents) ? p.wagesCents + (p.superCents ?? 0) : null, worked = Number.isInteger(p?.workedWagesCents) ? p.workedWagesCents + (p.workedSuperCents ?? 0) : null;
     return { date, closed: sales.has(date), salesCents: sales.get(date) ?? null, forecastCents: Number.isInteger(p?.forecastIncCents) ? Math.round((p.forecastIncCents * 10) / 11) : null,
-      wagesCents: Number.isInteger(p?.wagesCents) ? p.wagesCents + (p.superCents ?? 0) : null, wagesBasis: Number.isInteger(p?.wagesCents) ? 'rostered' : null, rosteredMinutes: Number.isInteger(p?.minutes) && p.minutes > 0 ? p.minutes : null, purchasesCents: null };
+      wagesCents: worked ?? rostered, wagesBasis: worked !== null ? 'worked' : rostered !== null ? 'rostered' : null, rosteredWagesCents: rostered,
+      workedMinutes: worked !== null ? p.workedMinutes ?? null : null, notClocked: worked !== null ? p.notClocked ?? 0 : 0, rosteredMinutes: Number.isInteger(p?.minutes) && p.minutes > 0 ? p.minutes : null, purchasesCents: null };
   });
   return { weekStart, weekEnd, planAt: planned.length ? plan.at ?? null : null, days, daySales: closed.map((n) => ({ date: n.date, salesCents: sales.get(n.date) })) };
 }
