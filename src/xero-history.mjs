@@ -142,6 +142,29 @@ export function historyNote(result, history) {
 /** True for a bill that is right and waits only on the supplier being on the confirmed payee list. That list guards payments, not bills. */
 export const waitsOnPayee = (decision) => decision?.ready === false && /payee list/.test(decision?.waitingOn ?? '') && (decision.action === 'enter-bill' || decision.action === 'enter-service-bill');
 
+// One business entered twice in Xero under the same name (no two different ABNs between them) has one history: its bills add up.
+const oneBusiness = (found) => {
+  if (found.length === 1) return found[0];
+  if (!found.length || new Set(found.map((s) => s.nameKey)).size !== 1 || new Set(found.map((s) => s.abn).filter(Boolean)).size > 1) return null;
+  return { ...found[0], bills: found.reduce((t, s) => t + s.bills, 0), paid: found.reduce((t, s) => t + s.paid, 0), maxCents: Math.max(...found.map((s) => s.maxCents)) };
+};
+
+/** Why history did not settle a bill that waits on the payee list, as one plain fact (no figures from the invoice, no bank details). */
+export function payeeWaitNote(result, history) {
+  if (!history || !waitsOnPayee(result?.decision)) return null;
+  const found = suppliersFor(result, history), abn = digits(result.issuer?.abn ?? result.supplier?.abn);
+  if (!found.length) {
+    const names = [result.supplier?.name, result.issuer?.name, result.decision?.supplier?.name].map(nameKey).filter(Boolean);
+    const other = history.suppliers.find((s) => s.abn && abn.length === 11 && s.abn !== abn && names.some((n) => n === s.nameKey || s.nameKey.startsWith(`${n} `) || n.startsWith(`${s.nameKey} `)));
+    return other ? `Xero's contact ${other.name} holds a different ABN from the one printed on this invoice.` : 'Xero has no contact by this name or ABN at this store.';
+  }
+  const s = oneBusiness(found);
+  if (!s) return `Xero has ${found.length} contacts that fit (${found.slice(0, 3).map((x) => x.name).join(', ')}).`;
+  if (s.bills < REGULAR_BILLS) return `Xero has only ${s.bills} approved bill${s.bills === 1 ? '' : 's'} from them at this store in the last year.`;
+  const total = result.invoice?.totalCents;
+  return Number.isInteger(total) && total > s.maxCents ? `This is more than any of their ${s.bills} bills in Xero (the largest was ${dollars(s.maxCents)}).` : null;
+}
+
 export function settleFromHistory(result, history) {
   if (!history || !result) return null;
   if (result.kind === 'statement') { const found = suppliersFor(result, history); return found.length === 1 ? statementAgainstXero(result, found[0], history) : null; }
@@ -176,9 +199,8 @@ export function settleFromHistory(result, history) {
     if (Number.isInteger(total) && Number.isInteger(inXero.totalCents) && inXero.totalCents !== total) return { state: 'in-xero-differs', why: `Xero has this bill ${step} for ${dollars(inXero.totalCents)}, but the invoice says ${dollars(total)}.` };
     return { state: 'in-xero', why: `Already in Xero, ${step}.` };
   }
-  if (found.length !== 1) return null;
-  const s = found[0], reasons = result.decision?.reasons ?? (waitsOnPayee(result.decision) ? ['supplier-not-confirmed'] : null);
-  if (!reasons?.length || !reasons.every((r) => SETTLED_BY_HISTORY.has(r)) || s.bills < REGULAR_BILLS || !Number.isInteger(total)) return null;
+  const s = oneBusiness(found), reasons = !s ? null : result.decision?.reasons ?? (waitsOnPayee(result.decision) ? ['supplier-not-confirmed'] : null);
+  if (!s || !reasons?.length || !reasons.every((r) => SETTLED_BY_HISTORY.has(r)) || s.bills < REGULAR_BILLS || !Number.isInteger(total)) return null;
   const noun = s.paid ? 'bills and bank payments' : 'bills';
   if (total > s.maxCents) return { state: 'over-usual', why: `${dollars(total)} is more than any of their ${s.bills} ${noun} in Xero in the last year (the largest was ${dollars(s.maxCents)}).` };
   return { state: 'regular', why: `A regular supplier in Xero (${s.bills} ${noun} in the last year, the largest ${dollars(s.maxCents)}), and this one is within that.` };

@@ -97,3 +97,16 @@ test('a right bill that waits only on the payee list is settled when Xero knows 
   assert.equal(settleFromHistory(waiting('OM-OIL', 60000, { waitingOn: 'It has not been read as a statement yet.' }), history), null);
   assert.equal(settleFromHistory({ ...waiting('N-9', 5000), issuer: { name: 'New Bloke', abn: '99888777666' } }, history), null);
 });
+
+test('one business entered twice in Xero has one history, and a bill still waiting on the payee list says why', async () => {
+  const { payeeWaitNote } = await import('../src/xero-history.mjs');
+  const twice = [{ ContactID: 'o-1', Name: 'Sample Oil SA' }, { ContactID: 'o-2', Name: 'Sample Oil' }, { ContactID: 'x-1', Name: 'Sample Rival', TaxNumber: '11111111111' }];
+  const b = (id, n, total) => ({ Type: 'ACCPAY', Status: 'PAID', InvoiceNumber: n, DateString: '2026-10-10T00:00:00', Total: total, Contact: { ContactID: id, Name: twice.find((c) => c.ContactID === id).Name } });
+  const h = supplierHistory({ bills: [...Array.from({ length: 4 }, (_, i) => b('o-1', `A-${i}`, 1400)), ...Array.from({ length: 3 }, (_, i) => b('o-2', `B-${i}`, 1500)), b('x-1', 'R-1', 50)], contacts: twice, today: '2026-12-03' });
+  const waiting = (name, cents, abn) => ({ kind: 'invoice', store: 'prospect', issuer: { name, ...(abn ? { abn } : {}) }, invoice: { number: 'NEW-1', totalCents: cents }, decision: { action: 'enter-service-bill', ready: false, waitingOn: 'They are not on the confirmed payee list yet.' } });
+  assert.equal(settleFromHistory(waiting('Sample Oil SA Pty Ltd', 143120), h).state, 'regular');
+  assert.equal(payeeWaitNote(waiting('Sample Oil SA Pty Ltd', 143120), h), null);
+  assert.equal(payeeWaitNote(waiting('Sample Rival', 4000), h), 'Xero has only 1 approved bill from them at this store in the last year.');
+  assert.equal(payeeWaitNote(waiting('Sample Rival', 4000, '22222222222'), h), "Xero's contact Sample Rival holds a different ABN from the one printed on this invoice.");
+  assert.equal(payeeWaitNote(waiting('Nobody Here', 4000), h), 'Xero has no contact by this name or ABN at this store.');
+});
