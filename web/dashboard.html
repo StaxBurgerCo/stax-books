@@ -398,7 +398,7 @@ function render() {
       for (let n = 0; n < 7; n++) { const v = past.map((w) => w.daySales.find((x) => dow(x.date) === n)?.salesCents).filter((x) => x != null); usualDay.set(n, (usualDay.get(n) ?? 0) + (v.length ? v.reduce((p, q) => p + q, 0) / v.length : 0)); } }
     const add = (rows, f) => (rows.every((r) => r?.[f] != null) ? rows.reduce((t, r) => t + r[f], 0) : null);
     const days = open[0].days.map((d0) => { const rows = open.map((o) => o.days.find((x) => x.date === d0.date)), closed = rows.every((r) => r?.closed && r.salesCents != null);
-      return { date: d0.date, closed, sales: closed ? add(rows, 'salesCents') : null, forecast: add(rows, 'forecastCents'), wages: add(rows, 'wagesCents'), rostered: rows.some((r) => r?.wagesBasis === 'rostered'), purchases: add(rows, 'purchasesCents'), minutes: add(rows, 'rosteredMinutes'), usual: haveUsual ? Math.round(usualDay.get(dow(d0.date))) : null }; });
+      return { date: d0.date, closed, sales: closed ? add(rows, 'salesCents') : null, forecast: add(rows, 'forecastCents'), wages: add(rows, 'wagesCents'), rostered: rows.some((r) => r?.wagesBasis === 'rostered'), purchases: add(rows, 'purchasesCents'), minutes: add(rows, 'rosteredMinutes'), worked: rows.every((r) => r?.wagesBasis === 'worked'), rosterWages: add(rows, 'rosteredWagesCents'), notClocked: rows.reduce((t, r) => t + (r?.notClocked ?? 0), 0), usual: haveUsual ? Math.round(usualDay.get(dow(d0.date))) : null }; });
     const done = days.filter((d) => d.closed), left = days.filter((d) => !d.closed); if (!done.length) return null;
     const tot = (rows, f) => (rows.every((d) => d[f] != null) ? rows.reduce((t, d) => t + d[f], 0) : null);
     const soFar = tot(done, 'sales'), fSoFar = tot(done, 'forecast'), uSoFar = tot(done, 'usual'), fLeft = tot(left, 'forecast'), uLeft = tot(left, 'usual');
@@ -463,8 +463,11 @@ function render() {
   // The five tiles of the sum. Each has a label, a figure and one line that gives the figure its meaning.
   const tiles = !sel ? [] : (() => {
     if (head) { const pc = (c) => Math.round((c / head.sales) * 1000) / 10, tg = (pct) => Math.round((head.sales * pct) / 100);
+      // Days whose wages come from clocked shifts, and how far they ran from the roster.
+      const ck = pace.days.filter((d) => d.worked && d.rosterWages != null), ckDiff = ck.reduce((t, d) => t + d.wages - d.rosterWages, 0), ckMiss = ck.reduce((t, d) => t + d.notClocked, 0);
+      const clockNote = !ck.length ? '' : ` · ${ck.length} day${ck.length === 1 ? '' : 's'} clocked, ${ckDiff === 0 ? 'on the roster' : `${W(Math.abs(ckDiff))} ${ckDiff > 0 ? 'over' : 'under'} the roster`}${ckMiss ? ` · ${ckMiss} shift${ckMiss === 1 ? '' : 's'} not clocked` : ''}`;
       return [{ key: 'sales', label: 'Sales this week', cents: head.sales, ref: pace.fWeek ?? pace.uWeek, cap: pace.fWeek != null ? 'forecast for the week' : 'usual week', up: true, tone: '' },
-        { key: 'labour', label: 'Wages this week', cents: head.wages, ref: tg(snap.targets.labour), cap: `target (${snap.targets.labour}%)`, overCents: head.wages - tg(snap.targets.labour), tone: tone(pc(head.wages), snap.targets.labour), chip: `${pc(head.wages).toFixed(1)}%` },
+        { key: 'labour', label: 'Wages this week', cents: head.wages, ref: tg(snap.targets.labour), cap: `target (${snap.targets.labour}%)${clockNote}`, overCents: head.wages - tg(snap.targets.labour), tone: tone(pc(head.wages), snap.targets.labour), chip: `${pc(head.wages).toFixed(1)}%` },
         { key: 'cos', label: 'COGS this week', cents: head.cos, ref: tg(snap.targets.food), cap: `budget (${snap.targets.food}%) · ${W(head.seen)} invoiced so far`, overCents: head.cos - tg(snap.targets.food), tone: tone(pc(head.cos), snap.targets.food), chip: `${pc(head.cos).toFixed(1)}%` },
         { key: 'fixed', label: 'Fixed costs', cents: head.fixed, ref: null, tone: '', context: 'A full week' },
         { key: 'extras', label: 'Extras', cents: head.extras, ref: null, tone: '', context: 'Usual week' }]; }
@@ -563,7 +566,7 @@ function render() {
     </div></section>`; };
   const paceBlock = !running ? '' : (() => {
     const dayRow = (d) => { const base = d.forecast ?? d.usual, diff = d.closed && base != null ? d.sales - base : null, w = d.closed ? pctOf(d.wages, d.sales) : null;
-      return `<tr class="${d.closed ? '' : 'open'}"><td>${day(d.date)}</td><td>${d.closed ? W(d.sales) : ''}</td><td>${base == null ? '' : W(base)}</td><td>${diff == null ? '' : move(diff, true, W(Math.abs(diff)))}</td><td class="${w == null ? '' : tone(w, snap.targets.labour)}">${w == null ? (d.wages == null ? '' : `${W(d.wages)}${d.rostered ? ' rostered' : ''}`) : `<i>${w.toFixed(1)}%</i>`}</td><td class="wide">${d.purchases == null ? '' : W(d.purchases)}</td></tr>`; };
+      return `<tr class="${d.closed ? '' : 'open'}"><td>${day(d.date)}</td><td>${d.closed ? W(d.sales) : ''}</td><td>${base == null ? '' : W(base)}</td><td>${diff == null ? '' : move(diff, true, W(Math.abs(diff)))}</td><td class="${w == null ? '' : tone(w, snap.targets.labour)}">${w == null ? (d.wages == null ? '' : `${W(d.wages)}${d.rostered ? ' rostered' : ''}`) : `<i>${w.toFixed(1)}%</i>${d.worked ? '' : ' rostered'}`}</td><td class="wide">${d.purchases == null ? '' : W(d.purchases)}</td></tr>`; };
     const supRows = ks.flatMap((k) => { const c = snap.stores[k].openWeek?.cogs; return (c?.suppliers ?? []).map((x) => ({ ...x, store: k, trim: c.trim?.name === x.name })); }).sort((x, y) => ((y.invoicedCents ?? 0) + (y.onOrderCents ?? 0)) - ((x.invoicedCents ?? 0) + (x.onOrderCents ?? 0)));
     const cards = [...(ks.length > 1 ? ks.map((k) => paceCard(esc(snap.stores[k].name), paceFor([k]), [k])) : []), paceCard(ks.length > 1 ? 'Both stores' : esc(snap.stores[ks[0]].name), pace, ks)].filter(Boolean);
     return `<div class="pacegrid" style="--n:${cards.length}">${cards.join('')}</div>
