@@ -769,10 +769,12 @@ const pricesPage = (suppliers) => `${nav('prices')}<h1>Prices</h1><details class
 const BILL_STATE = { entered: ['Entered in Xero', 'good'], 'in-xero': ['Already in Xero', 'good'], 'would-enter': ['Would be entered', ''], cannot: ['Not entered', 'bad'] };
 const HELD_WORD = { 'unknown-supplier': 'supplier not known', 'no-order': 'no Workforce order', 'line-sum': 'line does not add up', 'not-ordered': 'item not on the order', 'over-cap': 'over the cap', 'new-sender': 'new sending address', 'supplier-not-confirmed': 'supplier not confirmed', duplicate: 'copy' };
 const invoicesPage = (results, job, entered = [], history = {}) => {
+  // A notice or promotion with nothing attached is not something that might be an invoice: left out of the list and its counts.
+  results = results.filter((r) => !(r.kind === 'ignored' && r.noise === true));
   const tally = (values) => { const m = new Map(); for (const v of values) if (v) m.set(v, (m.get(v) ?? 0) + 1); return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(' · '); };
   // One answer per row, used by the row's pill and by the totals, so the two can never disagree.
   const judge = (r) => {
-    const state = r.kind === 'invoice' ? (r.bill?.status === 'ready' ? ['Ready', 'good'] : [r.bill?.status === 'held' ? 'Held' : String(r.bill?.status ?? 'Held'), 'bad']) : r.kind === 'unreadable' ? ['Unreadable', 'bad'] : [KIND_WORD[r.kind] ?? r.kind, ''];
+    const state = r.kind === 'invoice' ? (r.bill?.status === 'ready' ? ['Ready', 'good'] : [r.bill?.status === 'held' ? 'Held' : String(r.bill?.status ?? 'Held'), 'bad']) : r.kind === 'unreadable' ? ['Unreadable', 'bad'] : r.kind === 'ignored' && r.linked === true ? ['Invoice behind a link, not read', 'warn'] : r.kind === 'ignored' && r.reminder === true ? ['Reminder', ''] : [KIND_WORD[r.kind] ?? r.kind, ''];
     const d = r.decision ?? null;
     // The same answer the overview gives: a question the store's own Xero file settles is not asked here either.
     // A bill Xero already holds is settled whatever Books would have asked about it. A regular supplier's ordinary bill only settles a question to the owner.
