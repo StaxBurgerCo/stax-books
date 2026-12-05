@@ -94,8 +94,31 @@ const suppliersFor = (result, history) => {
     // More than one contact fits the name ("Fresco" against "Fresco Produce SA" and another): the one holding this invoice number is the supplier.
     else if (near.length > 1 && result.invoice?.number) { const holds = near.filter((s) => billIn(history, s.id, result.invoice.number)); if (holds.length === 1) found = holds; }
   }
+  // The printed ABN is not the one on the Xero contact of the same name. The public ABN register settles whether it is still the same
+  // business (abn-lookup.mjs): the printed ABN must be active there and registered under the very name the contact and the invoice both
+  // carry, and exactly one contact must fit. A sold business keeps its name under a new ABN; a stranger's ABN does not carry the name.
+  if (!found.length && abn.length === 11) {
+    const check = history.abnChecks?.[abn];
+    if (check?.active === true) {
+      const registered = [check.entityName, ...(check.names ?? [])].map(nameKey).filter((n) => n.length >= 5);
+      const same = history.suppliers.filter((s) => s.abn && s.abn !== abn && registered.includes(s.nameKey) && names.includes(s.nameKey));
+      if (same.length === 1) found = [{ ...same[0], abnNote: `The ABN on the Xero contact is out of date: the invoice's ABN is ${String(check.entityName ?? same[0].name).slice(0, 80)}, active on the ABN register under this name.` }];
+    }
+  }
   return found;
 };
+
+/** The printed ABNs worth one look on the public register: a bill that waits on the payee list, where a contact of the same name holds another ABN. */
+export function abnsToCheck(results, historyByStore) {
+  const out = new Set();
+  for (const r of results ?? []) {
+    const history = historyByStore?.[r?.store], abn = digits(r?.issuer?.abn ?? r?.supplier?.abn);
+    if (!history || abn.length !== 11 || !waitsOnPayee(r.decision)) continue;
+    const names = [r.supplier?.name, r.issuer?.name, r.decision?.supplier?.name, r.bill?.supplierName].map(nameKey).filter(Boolean);
+    if (history.suppliers.some((s) => s.abn && s.abn !== abn && names.includes(s.nameKey))) out.add(abn);
+  }
+  return [...out];
+}
 
 // A bill in Xero by the number printed on a document. Suppliers print "INV-1 / 88678" where Xero holds "INV-1": each part is tried.
 const billIn = (history, id, printed) => {
@@ -210,5 +233,5 @@ export function settleFromHistory(result, history) {
   if (!s || !reasons?.length || !reasons.every((r) => SETTLED_BY_HISTORY.has(r)) || s.bills < REGULAR_BILLS || !Number.isInteger(total)) return null;
   const noun = s.paid ? 'bills and bank payments' : 'bills';
   if (total > s.maxCents) return { state: 'over-usual', why: `${dollars(total)} is more than any of their ${s.bills} ${noun} in Xero in the last year (the largest was ${dollars(s.maxCents)}).` };
-  return { state: 'regular', why: `A regular supplier in Xero (${s.bills} ${noun} in the last year, the largest ${dollars(s.maxCents)}), and this one is within that.` };
+  return { state: 'regular', why: `A regular supplier in Xero (${s.bills} ${noun} in the last year, the largest ${dollars(s.maxCents)}), and this one is within that.${s.abnNote ? ` ${s.abnNote}` : ''}` };
 }
