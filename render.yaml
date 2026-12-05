@@ -29,8 +29,9 @@ services:
         value: test
       # Emails Books may send by itself while the mode above stays as it is. Only the owner's own yes puts a name here:
       # forward-to-dext (a link invoice's PDF to the store's Dext address), ask-resend (ask a supplier for an invoice their statement lists).
+      # Owner's yes, 5 Dec 2026 (decision card "Yes, both").
       - key: BOOKS_LIVE_EMAILS
-        value: ""
+        value: "forward-to-dext,ask-resend"
       # Each store's Dext email-in address (ends in @dext.cc). Left out, Books looks for it in the store's own mail.
       - key: BOOKS_DEXT_PROSPECT
         sync: false
