@@ -405,6 +405,20 @@ function render() {
   const pace = paceFor(ks), runCogs = pace ? cogsOf(ks) : null;
   const running = live && span === 1 && pace ? { running: true, final: false, weekStart: snap.stores[ks[0]].openWeek.weekStart ?? pace.days[0].date, weekEnd: snap.stores[ks[0]].openWeek.weekEnd ?? pace.days.at(-1).date, salesCents: pace.soFar, labourCents: pace.wages ?? 0, labourPct: pace.wages != null && pace.soFar > 0 ? Math.round((pace.wages / pace.soFar) * 1000) / 10 : 0, cosCents: runCogs?.counted ?? pace.purchases ?? null, otherCents: null, resultCents: null, trueCents: null, nightsMissing: 0, runs: [] } : null;
   const finals = payWeeks.filter((w) => w.final);
+  // The whole week the running week is heading for, as one sum that every card on the page uses: forecast sales, the week's roster cost,
+  // COGS, a full week of fixed costs and a usual week of extras. COGS is the larger of what the order list shows (invoiced plus the usual
+  // suppliers still to come) and the store's own COGS share of sales over its last four finished weeks, because suppliers outside the
+  // order list (drinks and others) do not show until their bills are in Xero. Extras is the middle of the last four finished weeks.
+  const head = (() => {
+    if (!running || pace.heading == null || !runCogs || lastWeek?.piles?.fixedCents == null || !pace.days.every((d) => d.wages != null)) return null;
+    const mid = (a) => { const v = [...a].sort((x, y) => x - y); return v.length ? v[Math.floor((v.length - 1) / 2)] : 0; };
+    let cos = 0, seen = 0, extras = 0;
+    for (const k of ks) { const c = snap.stores[k].openWeek.cogs, p = paceFor([k]), cosOf = (w) => w.piles?.cosCents ?? w.cosCents, past = (snap.stores[k].payWeeks ?? []).filter((w) => w.final && w.salesCents > 0 && cosOf(w) != null).slice(-4);
+      const own = (c.countedCents ?? 0) + (c.expectedCents ?? 0), rate = past.length ? past.reduce((a, w) => a + cosOf(w), 0) / past.reduce((a, w) => a + w.salesCents, 0) : 0;
+      seen += c.countedCents ?? 0; cos += Math.max(own, p?.heading != null ? Math.round(p.heading * rate) : 0); extras += mid(past.map((w) => w.piles?.extrasCents).filter((x) => x != null)); }
+    const wages = pace.days.reduce((a, d) => a + d.wages, 0), fixed = lastWeek.piles.fixedCents, before = pace.heading - wages - cos - fixed - extras, tax = Math.max(0, Math.round(before * 0.25));
+    return { sales: pace.heading, wages, cos, seen, fixed, extras, before, tax, profit: before - tax };
+  })();
   const one = running ?? finals.find((w) => w.weekEnd === openWeek) ?? lastWeek ?? null;
   const block = !one ? [] : [...finals.filter((w) => w.weekEnd < one.weekEnd).slice(-(span - 1)), one].slice(-span);
   const W = (n) => money(n, { whole: true });
@@ -442,6 +456,12 @@ function render() {
   const pts = (key, pct) => { const u = usualPct(key); if (many || u == null || pct == null) return ''; const d = Math.round((pct - u) * 10) / 10; return d === 0 ? `Same ${vs}` : `${move(d, false, `${Math.abs(d).toFixed(1)} pts`)} ${vs}`; };
   // The five tiles of the sum. Each has a label, a figure and one line that gives the figure its meaning.
   const tiles = !sel ? [] : (() => {
+    if (head) { const pc = (c) => Math.round((c / head.sales) * 1000) / 10, tg = (pct) => Math.round((head.sales * pct) / 100);
+      return [{ key: 'sales', label: 'Sales this week', cents: head.sales, ref: pace.fWeek ?? pace.uWeek, cap: pace.fWeek != null ? 'forecast for the week' : 'usual week', up: true, tone: '' },
+        { key: 'labour', label: 'Wages this week', cents: head.wages, ref: tg(snap.targets.labour), cap: `target (${snap.targets.labour}%)`, overCents: head.wages - tg(snap.targets.labour), tone: tone(pc(head.wages), snap.targets.labour), chip: `${pc(head.wages).toFixed(1)}%` },
+        { key: 'cos', label: 'COGS this week', cents: head.cos, ref: tg(snap.targets.food), cap: `budget (${snap.targets.food}%) · ${W(head.seen)} invoiced so far`, overCents: head.cos - tg(snap.targets.food), tone: tone(pc(head.cos), snap.targets.food), chip: `${pc(head.cos).toFixed(1)}%` },
+        { key: 'fixed', label: 'Fixed costs', cents: head.fixed, ref: null, tone: '', context: 'A full week' },
+        { key: 'extras', label: 'Extras', cents: head.extras, ref: null, tone: '', context: 'Usual week' }]; }
     const target = (pct) => Math.round((sel.salesCents * pct) / 100), out = [];
     const dSales = against('sales');
     out.push({ key: 'sales', label: running ? 'Sales so far' : 'Sales', cents: sel.salesCents, ref: running ? pace.fSoFar ?? pace.uSoFar : many ? null : usual('sales'), cap: running ? (pace.fSoFar != null ? 'forecast so far' : 'usual so far') : 'usual week', up: true, tone: '', band: !many && dSales != null ? (dSales >= 0 ? 'good' : 'crit') : '', context: many ? `${W(Math.round(sel.salesCents / block.length))} a week` : dSales == null ? '' : `<span class="${dSales >= 0 ? 'good' : 'crit'}">${dSales >= 0 ? '▲' : '▼'} ${W(Math.abs(dSales))}</span> ${vs}` });
@@ -523,7 +543,7 @@ function render() {
     return `<div class="half">${title ? `<div class="label"><span>${title}</span></div>` : ''}<div class="amt"><b>${cents == null ? '—' : W(cents)}</b>${pct == null ? '' : `<span class="mv ${flat ? '' : good ? 'up' : 'dn'}">${flat ? 'on track' : `${pct > 0 ? '▲' : '▼'} ${Math.abs(pct)}% ${upIsGood ? (pct > 0 ? 'ahead' : 'behind') : pct > 0 ? 'over' : 'under'}`}</span>`}</div>
       ${share == null ? '' : `<div class="bar"><i class="${upIsGood ? (share >= 1 ? 'good' : '') : share > 1.03 ? 'crit' : 'good'}" style="width:${Math.min(100, Math.max(2, share * 100))}%"></i></div><div class="cap"><b>${Math.round(share * 100)}%</b> of ${cap}</div>`}</div>`; };
   const wd = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'short', timeZone: 'UTC' });
-  const cogsHalf = (c) => `<div class="half"><div class="label"><span>COGS this week</span></div><div class="amt"><b>${W(c.counted)}</b><span class="mv ${c.room < 0 ? 'dn' : 'up'}">${c.room < 0 ? `over ${W(-c.room)}` : `room ${W(c.room)}`}</span></div>
+  const cogsHalf = (c) => `<div class="half"><div class="label"><span>COGS invoiced so far</span></div><div class="amt"><b>${W(c.counted)}</b><span class="mv ${c.room < 0 ? 'dn' : 'up'}">${c.room < 0 ? `over ${W(-c.room)}` : `room ${W(c.room)}`}</span></div>
       ${c.budget > 0 ? `<div class="bar"><i class="${c.room < 0 ? 'crit' : 'good'}" style="width:${Math.min(100, Math.max(2, (c.counted / c.budget) * 100))}%"></i></div><div class="cap"><b>${Math.round((c.counted / c.budget) * 100)}%</b> of ${W(c.budget)} budget (${c.pct}%) · ${W(c.invoiced)} invoiced · ${W(c.onOrder)} on order</div>` : ''}${c.trim ? `<div class="cap trim">Trim the next ${esc(c.trim.name)} order</div>` : ''}</div>`;
   const paceCard = (name, p, keys) => { if (!p) return ''; const cogs = cogsOf(keys);
     const span = p.done.length > 1 ? `${wd(p.done[0].date)}–${wd(p.done.at(-1).date)}` : wd(p.done[0].date), base = p.fSoFar ?? p.uSoFar, word = p.fSoFar != null ? 'forecast' : 'usual', goal = p.fWeek ?? p.uWeek;
@@ -547,14 +567,16 @@ function render() {
   const runFixed = running && lastWeek?.piles?.fixedCents != null ? Math.round((lastWeek.piles.fixedCents * pace.done.length) / 7) : null;
   // What the week is heading for: closed sales plus the forecast for the days left, the week's roster cost, the food counted plus the usual
   // suppliers still to come, and a full week of fixed costs. A week's food is bought early, so "so far" alone would read as a loss mid-week.
-  const weekWages = running && pace.days.every((d) => d.wages != null) ? pace.days.reduce((a, d) => a + d.wages, 0) : null;
-  const headCos = running && runCogs ? runCogs.counted + (runCogs.expected ?? 0) : null;
-  const headBefore = running && pace.heading != null && weekWages != null && headCos != null && lastWeek?.piles?.fixedCents != null ? pace.heading - weekWages - headCos - lastWeek.piles.fixedCents : null;
+  const weekWages = head ? head.wages : running && pace.days.every((d) => d.wages != null) ? pace.days.reduce((a, d) => a + d.wages, 0) : null;
+  const headCos = head ? head.cos : null;
+  const headBefore = head ? head.before : null;
   const soFarBefore = running && headBefore == null && runFixed != null && sel.cosCents != null && pace.wages != null ? sel.salesCents - sel.labourCents - sel.cosCents - runFixed : null;
   const runBefore = headBefore ?? soFarBefore;
   // The same 25% set-aside as a finished week, so the running figure is the full picture too. A losing week sets nothing aside.
   const runTax = runBefore == null ? null : Math.max(0, Math.round(runBefore * 0.25)), runProfit = runBefore == null ? null : runBefore - runTax;
   const runDetail = (t) => { const tbl = (head, rows) => `<div class="scroll" style="margin-top:8px"><table class="weeks"><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+    if (t.key === 'fixed') return `<div class="rows" style="margin-top:8px">${(lastWeek?.piles?.fixedShare ?? []).map((x) => `<div class="row"><div class="main"><b style="font-weight:500">${esc(x.who)}</b></div><div class="fig">${W(x.cents)}</div></div>`).join('')}</div>`;
+    if (t.key === 'extras') return '<div class="context" style="margin-top:8px">The middle of the last four finished weeks. This week\'s own extras show once the bank lines are in Xero.</div>';
     if (t.key === 'cos') { const sup = ks.flatMap((k) => { const c = snap.stores[k].openWeek?.cogs; return (c?.suppliers ?? []).map((x) => ({ ...x, store: k, trim: c.trim?.name === x.name })); }).sort((x, y) => ((y.invoicedCents ?? 0) + (y.onOrderCents ?? 0)) - ((x.invoicedCents ?? 0) + (x.onOrderCents ?? 0)));
       return !sup.length ? '<div class="context" style="margin-top:8px">No supplier invoices or orders this week yet</div>' : tbl(['Supplier', 'Invoiced', 'On order', 'Usual week', 'Stock'], sup.map((x) => `<tr><td>${esc(x.name)}${ks.length > 1 ? ` · ${esc(snap.stores[x.store].name)}` : ''}${x.trim ? ' <span class="warn">Trim</span>' : ''}</td><td>${W(x.invoicedCents ?? 0)}</td><td>${W(x.onOrderCents ?? 0)}</td><td>${x.usualCents == null ? '' : W(x.usualCents)}</td><td>${x.stockCents ? W(x.stockCents) : ''}</td></tr>`)); }
     if (t.key === 'labour') return tbl(['Day', 'Sales', 'Wages', ''], pace.days.map((d) => { const w = d.closed && d.wages != null && d.sales > 0 ? Math.round((d.wages / d.sales) * 1000) / 10 : null; return `<tr class="${d.closed ? '' : 'open'}"><td>${day(d.date)}</td><td>${d.closed ? W(d.sales) : ''}</td><td>${d.wages == null ? '' : `${W(d.wages)}${d.closed ? '' : ' rostered'}`}</td><td class="${w == null ? '' : tone(w, snap.targets.labour)}">${w == null ? '' : `<i>${w.toFixed(1)}%</i>`}</td></tr>`; }));
@@ -564,7 +586,7 @@ function render() {
       <div class="label"><span>${running ? (headBefore != null ? 'True profit · heading for' : 'True profit so far') : sel.trueCents != null ? 'True profit' : 'Profit before loans'} · ${period}</span></div>
       <div class="strong">${W(heroCents)}</div>
       ${(many ? block : [one]).some((w) => w.nightsMissing > 0) ? `<div class="context" style="margin:4px 0">${((n) => `<span class="crit">${n} night${n === 1 ? '' : 's'} not closed</span>`)((many ? block : [one]).reduce((a, w) => a + (w.nightsMissing ?? 0), 0))}</div>` : ''}
-      <div class="context">${(running ? [`${pace.done.length} of 7 days`, headBefore != null ? `Sales ${W(pace.heading)} · COGS ${W(headCos)}${runCogs.expected > 0 ? ` (${W(runCogs.expected)} expected)` : ''}` : runFixed == null ? '' : `Fixed costs ${W(runFixed)}`, runTax == null ? '' : `Income tax ${W(runTax)}`] : [many ? `${W(Math.round(resultCents / block.length))} a week` : uResult == null ? '' : `<span class="${resultCents >= uResult ? 'good' : 'crit'}">${resultCents >= uResult ? '▲' : '▼'} ${W(Math.abs(resultCents - uResult))}</span> ${vs}`, onTarget == null ? '' : `${move(resultCents - onTarget, true, W(Math.abs(resultCents - onTarget)))} vs target`, sel.taxAsideCents == null ? '' : `Tax and super ${W(sel.taxAsideCents)}`, sel.incomeTaxCents == null ? '' : `Income tax ${W(sel.incomeTaxCents)}`, hasPiles ? '' : `Fixed costs and extras not read from Xero yet${snap.reads?.bank?.state === 'failed' ? `: ${esc(snap.reads.bank.detail)}` : ''}`]).filter(Boolean).join(' · ')}</div>
+      <div class="context">${(running ? [`${pace.done.length} of 7 days`, headBefore != null ? `Before income tax ${W(headBefore)}` : runFixed == null ? '' : `Fixed costs ${W(runFixed)}`, runTax == null ? '' : `Income tax ${W(runTax)}`] : [many ? `${W(Math.round(resultCents / block.length))} a week` : uResult == null ? '' : `<span class="${resultCents >= uResult ? 'good' : 'crit'}">${resultCents >= uResult ? '▲' : '▼'} ${W(Math.abs(resultCents - uResult))}</span> ${vs}`, onTarget == null ? '' : `${move(resultCents - onTarget, true, W(Math.abs(resultCents - onTarget)))} vs target`, sel.taxAsideCents == null ? '' : `Tax and super ${W(sel.taxAsideCents)}`, sel.incomeTaxCents == null ? '' : `Income tax ${W(sel.incomeTaxCents)}`, hasPiles ? '' : `Fixed costs and extras not read from Xero yet${snap.reads?.bank?.state === 'failed' ? `: ${esc(snap.reads.bank.detail)}` : ''}`]).filter(Boolean).join(' · ')}</div>
     </section>
     <div class="sum" style="--n:${tiles.length}">${tiles.map((t, n) => `<div class="tile pick ${t.tone && t.key !== 'extras' ? `band ${t.tone}` : ''} ${openLine === t.key ? 'on' : ''}" data-line="${t.key}" tabindex="0" role="button" aria-expanded="${openLine === t.key}"><div class="label" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>${t.label}</span>${t.chip && t.tone ? `<span class="${t.tone}" style="text-transform:none;letter-spacing:0">${t.chip}</span>` : ''}</div>${t.ref > 0 ? half('', t.cents, Math.round((t.cents / t.ref - 1) * 100), !!t.up, t.cents / t.ref, `${W(t.ref)} ${t.cap}`) : `<div class="fig">${W(t.cents)}</div><div class="context">${t.context}</div>`}</div>`).join('')}</div>
     ${openTile ? `<section class="card"><div class="label"><span>${openTile.label} · ${running ? (openTile.key === 'cos' ? 'by supplier' : 'day by day') : WHO[openTile.key]} · ${period}</span><span>${W(openTile.cents)}</span></div>${running ? runDetail(openTile) : detail(openTile)}</section>` : ''}`;
@@ -587,7 +609,7 @@ function render() {
       if (runCogs && runCogs.room < 0) out.push({ key: 'cos', cents: -runCogs.room, title: 'COGS', text: `Over the week's budget${runCogs.trim ? ` · Trim the next ${esc(runCogs.trim.name)} order` : ''}` });
       else if (runCogs?.trim) out.push({ key: 'cos', cents: runCogs.trim.overUsualCents, title: 'COGS', text: `${esc(runCogs.trim.name)} is over its usual week · trim the next order` });
       // Break-even: the sales that cover the week's roster and fixed costs after food at this week's rate.
-      if (headBefore != null && pace.heading > 0 && headCos < pace.heading) { const need = Math.round((weekWages + lastWeek.piles.fixedCents) / (1 - headCos / pace.heading));
+      if (headBefore != null && pace.heading > 0 && headCos < pace.heading) { const need = Math.round((weekWages + head.fixed + head.extras) / (1 - headCos / pace.heading));
         if (need > pace.heading) out.push({ key: 'sales', cents: need - pace.heading, title: 'Sales', text: `Short of break-even · the week needs ${W(need)}, heading for ${W(pace.heading)}` }); }
       const behind = pace.done.map((d) => ({ d, gap: (d.forecast ?? d.usual) == null ? 0 : (d.forecast ?? d.usual) - d.sales })).sort((x, y) => y.gap - x.gap)[0];
       if (!out.some((o) => o.key === 'sales') && pace.fSoFar != null && pace.soFar < pace.fSoFar * 0.95) out.push({ key: 'sales', cents: pace.fSoFar - pace.soFar, title: 'Sales', text: `Behind forecast${behind?.gap > 0 ? ` · ${wd3(behind.d.date)} was ${W(behind.gap)} under` : ''}` });
