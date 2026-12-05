@@ -601,7 +601,7 @@ function render() {
     const seg = (from, to, cls) => (to - from <= 0 ? '' : `<i class="${cls}" style="left:${pc(from).toFixed(2)}%;width:${(pc(to) - pc(from)).toFixed(2)}%"></i>`);
     const bar = `<div class="bebar">${seg(0, Math.min(src.done, at), 'l')}${seg(at, src.done, 'past r')}<u style="left:${pc(at).toFixed(2)}%"></u></div>`;
     const gap = src.done - at;
-    return { at, html: bar, big: gap >= 0 ? `+${W(gap)} <span class="of">over break-even</span>` : `${W(src.done)} <span class="of">/ ${W(at)}</span>` };
+    return { at, html: bar, big: gap >= 0 ? `+${W(Math.round(gap * (1 - src.cos / src.week)))} <span class="of">profit past break-even</span>` : `${W(src.done)} <span class="of">/ ${W(at)}</span>` };
   })();
   // The profit sum under the bar: profit, less income tax, is the true profit.
   const calcLine = (before, tax, after) => `Profit ${W(before)} − income tax ${W(tax)} = <b style="color:hsl(var(--foreground))">true profit ${W(after)}</b>`;
