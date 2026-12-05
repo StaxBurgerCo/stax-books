@@ -38,7 +38,7 @@ export async function fetchWeekPlan({ baseUrl, token, week, fetcher = fetch }) {
   return { week, days: feed.days.filter((d) => ['prospect', 'grove'].includes(d?.site) && DAY.test(String(d?.date ?? ''))).slice(0, 14)
     .map((d) => ({ site: d.site, date: d.date, forecastIncCents: whole(d.forecastIncCents), wagesCents: whole(d.wagesCents), superCents: whole(d.superCents), minutes: whole(d.minutes),
       // A finished day's clocked shifts, costed by Workforce through the pay rules; null while a day is running or nobody clocked.
-      workedWagesCents: whole(d.workedWagesCents), workedSuperCents: whole(d.workedSuperCents), workedMinutes: whole(d.workedMinutes), notClocked: whole(d.notClocked) ?? 0 })) };
+      workedWagesCents: whole(d.workedWagesCents), workedSuperCents: whole(d.workedSuperCents), workedMinutes: whole(d.workedMinutes), notClocked: whole(d.notClocked) ?? 0, asRostered: whole(d.asRostered) ?? 0 })) };
 }
 
 export function checkPayrollFeed(feed, { site, week } = {}) {

@@ -249,7 +249,7 @@ test('the week in progress: seven rows with the closed nights beside what Workfo
   const plan = { week: '2026-11-30', at: '2026-12-04T00:00:00Z', days: [{ site: 'grove', date: '2026-11-30', forecastIncCents: 550000, wagesCents: 100000, superCents: 12000 }, { site: 'grove', date: '2026-12-05', forecastIncCents: 770000, wagesCents: 150000, superCents: 18000 }, { site: 'prospect', date: '2026-11-30', forecastIncCents: 1, wagesCents: 1, superCents: 0 }] };
   const out = openWeek({ feeds: [], today: '2026-12-04', site: 'grove', plan });
   assert.deepEqual([out.weekStart, out.weekEnd, out.days.length], ['2026-11-30', '2026-12-06', 7]);
-  assert.deepEqual(out.days[0], { date: '2026-11-30', closed: false, salesCents: null, forecastCents: 500000, wagesCents: 112000, wagesBasis: 'rostered', rosteredWagesCents: 112000, workedMinutes: null, notClocked: 0, rosteredMinutes: null, purchasesCents: null });
+  assert.deepEqual(out.days[0], { date: '2026-11-30', closed: false, salesCents: null, forecastCents: 500000, wagesCents: 112000, wagesBasis: 'rostered', rosteredWagesCents: 112000, workedMinutes: null, notClocked: 0, asRostered: 0, rosteredMinutes: null, purchasesCents: null });
   // A finished day Workforce has costed from the clock: the clocked cost is the day's wages, and the roster figure is kept beside it.
   const clocked = openWeek({ feeds: [], today: '2026-12-04', site: 'grove', plan: { ...plan, days: [{ ...plan.days[0], minutes: 2400, workedWagesCents: 110000, workedSuperCents: 13200, workedMinutes: 2640, notClocked: 1 }] } }).days[0];
   assert.deepEqual([clocked.wagesCents, clocked.wagesBasis, clocked.rosteredWagesCents, clocked.rosteredMinutes, clocked.workedMinutes, clocked.notClocked], [123200, 'worked', 112000, 2400, 2640, 1]);
