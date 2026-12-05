@@ -7,6 +7,9 @@
 //     the same services and is otherwise dropped. Whatever comes back is data: it goes to the same reader and checks as an attachment.
 
 const ALLOWED = ['tradifyhq.com', 'tradify.com', 'myob.com'];
+// Added by the owner's second yes (5 Dec 2026): where Tradify's invoice emails really point. Invoice pages only: nothing on this host is
+// opened unless its path starts with /invoice/.
+const INVOICE_PAGES_ONLY = ['tradehq.com.au'];
 const MAX_BYTES = 8 * 1024 * 1024, MAX_HOPS = 4, MAX_LINKS = 5, TIMEOUT_MS = 20000;
 
 /** True for an https address on one of the invoicing services (the host itself or a sub-domain of it), with no sign-in details in it. */
@@ -14,8 +17,8 @@ export function allowedLink(address) {
   let url;
   try { url = new URL(String(address)); } catch { return false; }
   if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return false;
-  const host = url.hostname.toLowerCase();
-  return ALLOWED.some((d) => host === d || host.endsWith(`.${d}`));
+  const host = url.hostname.toLowerCase(), on = (d) => host === d || host.endsWith(`.${d}`);
+  return ALLOWED.some(on) || (INVOICE_PAGES_ONLY.some(on) && url.pathname.startsWith('/invoice/'));
 }
 
 /** The allowed addresses in an email body or a web page, the likeliest invoice first. Text and HTML both work. */
@@ -27,8 +30,12 @@ export function invoiceLinks(text) {
   }
   const score = (a) => (/\.pdf(\?|$)/i.test(a) ? 3 : 0) + (/pdf|download/i.test(a) ? 2 : 0) + (/invoice|view|document|share/i.test(a) ? 1 : 0) - (/unsubscribe|privacy|terms|help|support|facebook|twitter|linkedin|\.(png|jpe?g|gif|css|js)(\?|$)/i.test(a) ? 5 : 0);
   // A service's own front page or an advertising link (the "powered by" footer) is never the invoice.
-  const advert = (a) => { const u = new URL(a); return u.pathname === '/' || u.pathname === '' || [...u.searchParams.keys()].some((k) => k.toLowerCase().startsWith('utm_')); };
-  return found.filter((a) => score(a) > -5 && !advert(a)).sort((a, b) => score(b) - score(a)).slice(0, MAX_LINKS);
+  const advert = (a) => { const u = new URL(a); return u.pathname === '/' || u.pathname === ''; };
+  // A button that does something when opened ("mark as paid", accept, approve, decline) is never followed: opening it would tell the
+  // supplier something Books has no business saying. Looked for in the path and in the names of the query keys.
+  const ACTS = /(^|[^a-z])(already[_-]?paid|mark[_-]?(as[_-]?)?paid|paid|pay|payment|accept|approve|decline|reject|confirm|dispute|cancel)([^a-z]|$)/i;
+  const acts = (a) => { const u = new URL(a); return ACTS.test(u.pathname) || [...u.searchParams.keys()].some((k) => ACTS.test(k)); };
+  return found.filter((a) => score(a) > -5 && !advert(a) && !acts(a)).sort((a, b) => score(b) - score(a)).slice(0, MAX_LINKS);
 }
 
 /** An address with everything that could identify the invoice taken out: the host, the path with long or mixed pieces as {id}, and the names of its query keys. */
@@ -43,7 +50,15 @@ function pageShape(html, at) {
   const hosts = new Set(), paths = new Set();
   for (const m of html.matchAll(/https:\/\/([a-z0-9.-]+)/gi)) { if (hosts.size < 15) hosts.add(m[1].toLowerCase()); }
   for (const m of html.matchAll(/["'`]((?:https:\/\/[a-z0-9.-]+)?\/[^"'`\s<>]{0,200}?(?:pdf|download|document|invoice)[^"'`\s<>]{0,100})["'`]/gi)) { const s = linkShape(m[1], at); if (s && paths.size < 12) paths.add(s); }
-  return { page: linkShape(at), bytes: html.length, title: (/<title[^>]*>([^<]{0,60})/i.exec(html)?.[1] ?? '').replace(/[^a-z |-]/gi, '').trim().slice(0, 40), hosts: [...hosts], paths: [...paths] };
+  // Every full address in the page by shape, so a file kept on a storage host shows up. On Amazon storage the first piece of the path is
+  // the bucket's name (not a token), so it is kept as written; whether the address is signed shows in its query key names.
+  const all = new Set();
+  for (const m of html.matchAll(/https:\/\/[^\s"'`<>)\\]+/gi)) {
+    const address = m[0].replace(/&amp;/g, '&'); let shape = linkShape(address); if (!shape) continue;
+    try { const u = new URL(address); if (/(^|\.)amazonaws\.com$/i.test(u.hostname)) { const [, bucket, ...rest] = u.pathname.split('/'); shape = `${u.hostname}/${String(bucket ?? '').slice(0, 40)}/${rest.map((p) => (/\.[a-z0-9]{2,4}$/i.test(p) ? `{id}${p.slice(p.lastIndexOf('.'))}` : '{id}')).join('/')}${[...u.searchParams.keys()].length ? `?${[...u.searchParams.keys()].slice(0, 8).join('&')}` : ''}`.slice(0, 200); } } catch { /* shape as it is */ }
+    if (all.size < 25 && !/fonts\.|fontawesome|googletagmanager|google\.com|stripe\.com|cdnjs\./i.test(shape)) all.add(shape);
+  }
+  return { page: linkShape(at), bytes: html.length, all: [...all], title: (/<title[^>]*>([^<]{0,60})/i.exec(html)?.[1] ?? '').replace(/[^a-z |-]/gi, '').trim().slice(0, 40), hosts: [...hosts], paths: [...paths] };
 }
 
 const isPdf = (bytes) => bytes.length > 1000 && bytes.subarray(0, 5).toString('latin1') === '%PDF-';
@@ -89,7 +104,10 @@ export async function fetchLinkedInvoice({ text, fetcher = fetch }) {
     if (isPdf(got.bytes)) return asFile(got);
     // A page about the invoice: one look inside it for a PDF on the same services, and no further.
     if (got.type.includes('html') || got.bytes.subarray(0, 200).toString('latin1').includes('<')) {
-      const inside = invoiceLinks(got.bytes.subarray(0, 400000).toString('utf8')).filter((a) => a !== link && /pdf|download/i.test(a)).slice(0, 3);
+      // Addresses written in full, and ones written from the site's root ("/invoice/abc/pdf"), which belong to the page's own host.
+      const html = got.bytes.subarray(0, 400000).toString('utf8');
+      const own = [...html.matchAll(/["'`](\/[^"'`\s<>]{1,300})["'`]/g)].map((m) => { try { return new URL(m[1].replace(/&amp;/g, '&'), got.at).href; } catch { return ''; } });
+      const inside = invoiceLinks(`${html} ${own.join(' ')}`).filter((a) => a !== link && a !== got.at && /pdf|download/i.test(a)).slice(0, 3);
       for (const next of inside) {
         try { const pdf = await get(next, fetcher); if (!pdf.why && isPdf(pdf.bytes)) return asFile(pdf); } catch { /* the next one is tried */ }
       }

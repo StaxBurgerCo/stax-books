@@ -346,7 +346,7 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
 
   // Running COGS for the week in progress: invoices read plus Workforce orders not yet invoiced, against the purchases target on where the week is heading.
   for (const key of Object.keys(NAMES)) {
-    const cogs = stores[key].openWeek && runningCogs({ week: stores[key].openWeek, invoices: bought[key] ?? [], orders: orders.filter((o) => o.site === key), payees: paidBack[key].payees ?? [], payeesFrom: deposits[key]?.from ?? null, targetBp: purchasesBp[key] ?? 3500 });
+    const cogs = stores[key].openWeek && runningCogs({ week: stores[key].openWeek, invoices: bought[key] ?? [], orders: orders.filter((o) => o.site === key), payees: paidBack[key].payees ?? [], unapproved: deposits[key]?.unapproved ?? [], payeesFrom: deposits[key]?.from ?? null, targetBp: purchasesBp[key] ?? 3500 });
     if (cogs) stores[key].openWeek.cogs = { ...cogs, ordersAt };
   }
   const pay = payroll ? payrollSnapshot(payroll, { today }) : null;

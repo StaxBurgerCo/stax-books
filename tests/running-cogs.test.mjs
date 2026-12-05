@@ -79,3 +79,18 @@ test('running COGS: goods Xero holds this week from a supplier with no mailbox i
   assert.deepEqual([out.invoicedCents, out.inMailboxCents, out.inXeroCents], [250000, 210000, 40000]);
   assert.deepEqual(out.suppliers.map((s) => [s.name, s.inMailboxCents, s.inXeroCents]), [['Meatco Sample', 210000, 0], ['Counter Sample Foods', 0, 40000]]);
 });
+
+test('running COGS: a goods bill in Xero as a draft or awaiting approval counts for the week, marked not approved, never twice', async () => {
+  const { unapprovedBills } = await import('../src/week-costs.mjs');
+  const accounts = [{ Code: '310', Name: 'Food', Type: 'DIRECTCOSTS' }, { Code: '400', Name: 'Rent', Type: 'EXPENSE' }];
+  const bill = (name, Status, SubTotal, code, date = '2026-12-02') => ({ Type: 'ACCPAY', Status, DateString: `${date}T00:00:00`, Contact: { Name: name }, SubTotal, Total: SubTotal * 1.1, TotalTax: SubTotal * 0.1, LineItems: code ? [{ AccountCode: code }] : [{}] });
+  const rows = unapprovedBills({ accounts, from: '2026-11-20', bills: [bill('Smallgoods Sample', 'DRAFT', 884.5, '310'), bill('Meatco Sample Pty Ltd', 'SUBMITTED', 300, null), bill('Landlord Sample', 'DRAFT', 2000, '400'), bill('Smallgoods Sample', 'AUTHORISED', 50, '310'), bill('Old Sample', 'DRAFT', 10, '310', '2026-10-01')] });
+  assert.deepEqual(rows.map((r) => [r.who, r.netCents, r.status, r.group]), [['Landlord Sample', 200000, 'draft', 'other'], ['Smallgoods Sample', 88450, 'draft', 'cos'], ['Meatco Sample', 30000, 'awaiting approval', null]]);
+  const out = runningCogs({ week, payees, payeesFrom: '2026-09-21', unapproved: rows, invoices: [] });
+  // Rent is not goods. The uncoded Meatco bill counts because Meatco's earlier bills were goods.
+  assert.deepEqual([out.invoicedCents, out.inXeroCents, out.notApprovedCents], [118450, 118450, 118450]);
+  assert.deepEqual(out.xeroByStatus, { draft: { bills: 1, cents: 88450 }, 'awaiting approval': { bills: 1, cents: 30000 } });
+  // With Meatco's invoice read from the mailbox this week, its draft in Xero is the same goods and is not added again.
+  const both = runningCogs({ week, payees, payeesFrom: '2026-09-21', unapproved: rows, invoices: [{ supplier: 'Meatco Sample', date: '2026-12-02', cents: 30000 }] });
+  assert.deepEqual([both.invoicedCents, both.notApprovedCents], [118450, 88450]);
+});

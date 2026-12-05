@@ -59,3 +59,28 @@ test('the advertising link in the footer is never followed, and every link in th
   assert.deepEqual([got.file, none.asked.length, got.seen.emailLinks], [null, 0, ['click.mailer.example/ls/click?upn', 'www.tradifyhq.com/?utm_source&utm_medium']]);
   assert.doesNotMatch(JSON.stringify(got), /SECRET/);
 });
+
+test('a button that does something (already paid, accept, pay) is never followed; an invoice link with advertising keys still is', () => {
+  const text = 'https://app.tradifyhq.com/invoice/Abc123456789xyz?utm_source=x&utm_medium=email https://app.tradifyhq.com/invoice/Abc123456789xyz?utm_source=x&already_paid=1 https://app.tradifyhq.com/invoice/Abc123456789xyz/accept https://app.tradifyhq.com/pay/Abc123456789xyz https://www.tradifyhq.com/?utm_source=x';
+  assert.deepEqual(invoiceLinks(text), ['https://app.tradifyhq.com/invoice/Abc123456789xyz?utm_source=x&utm_medium=email']);
+});
+
+test('the invoice button site: invoice pages only, and a PDF address written from the site root is found', async () => {
+  assert.equal(allowedLink('https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x'), true);
+  for (const bad of ['https://tradehq.com.au/', 'https://tradehq.com.au/login', 'https://tradehq.com.au/files/x.pdf', 'http://tradehq.com.au/invoice/x', 'https://tradehq.com.au.evil.example/invoice/x']) assert.equal(allowedLink(bad), false, bad);
+  const text = 'https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x&already_paid=1 https://www.tradifyhq.com/?utm_source=x';
+  assert.deepEqual(invoiceLinks(text), ['https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x']);
+  const site = web({ 'https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x': answer(200, '<html><a href="/invoice/Abc123456789xyz/pdf">Download PDF</a><a href="/invoice/Abc123456789xyz/pay">Pay now</a><a href="/files/other.pdf">x</a></html>', { 'content-type': 'text/html' }),
+    'https://tradehq.com.au/invoice/Abc123456789xyz/pdf': answer(200, pdf, { 'content-type': 'application/pdf' }) });
+  const got = await fetchLinkedInvoice({ text, fetcher: site.fetcher });
+  assert.equal(got.file.viaLink, 'tradehq.com.au');
+  assert.deepEqual(site.asked.map(([u]) => u), ['https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x', 'https://tradehq.com.au/invoice/Abc123456789xyz/pdf']);
+});
+
+test('a page that keeps its PDF on a storage host shows that address by shape: bucket kept, file name and signature values gone', async () => {
+  const page = web({ 'https://tradehq.com.au/invoice/Abc123456789xyz': answer(200, '<html><script>PDFObject.embed("https://s3.us-west-1.amazonaws.com/made-up-bucket/acct9988/Invoice-MadeUp-123.pdf?X-Amz-Signature=SECRETsig&X-Amz-Expires=600", "#v")</script></html>', { 'content-type': 'text/html' }) });
+  const got = await fetchLinkedInvoice({ text: 'https://tradehq.com.au/invoice/Abc123456789xyz', fetcher: page.fetcher });
+  assert.deepEqual([got.file, page.asked.length], [null, 1]); // the storage host is not allowed, so it is never opened
+  assert.deepEqual(got.seen.all, ['s3.us-west-1.amazonaws.com/made-up-bucket/{id}/{id}.pdf?X-Amz-Signature&X-Amz-Expires']);
+  assert.doesNotMatch(JSON.stringify(got.seen), /SECRET|MadeUp|9988/);
+});
