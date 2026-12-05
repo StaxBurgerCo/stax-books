@@ -61,7 +61,9 @@ export function runningCogs({ week, invoices = [], orders = [], payees = [], pay
   // A weekly supplier part way through its week (two of three deliveries billed, nothing on order yet for the weekend): while days are still
   // open, the rest of its usual week is still to come.
   const daysOpen = week.days.some((d) => !d.closed);
-  const topUpCents = !daysOpen || weeks < 4 ? 0 : suppliers.reduce((t, s) => { const u = usual.get(s.key), total = s.invoicedCents + s.onOrderCents; return t + (u && u.weeks.size / weeks >= 0.6 && total > 0 && total < s.usualCents ? s.usualCents - total : 0); }, 0);
+  // Taken together: a supplier already over its usual week takes that much off, so the weekly suppliers as a group head for their usual week
+  // and no further (seen live 5 Dec 2026: topping each one up alone put Prospect at 39.5% of sales against a real 33.8%).
+  const topUpCents = !daysOpen || weeks < 4 ? 0 : Math.max(0, suppliers.reduce((t, s) => { const u = usual.get(s.key), total = s.invoicedCents + s.onOrderCents - s.stockCents; return t + (u && u.weeks.size / weeks >= 0.6 && s.usualCents > 0 ? s.usualCents - total : 0); }, 0));
   const expectedCents = regularCents + occasionalCents + topUpCents;
 
   const salesSoFarCents = week.days.reduce((t, d) => t + (d.closed ? d.salesCents ?? 0 : 0), 0);
