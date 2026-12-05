@@ -65,6 +65,9 @@ export function runningCogs({ week, invoices = [], orders = [], payees = [], pay
   // and no further (seen live 5 Dec 2026: topping each one up alone put Prospect at 39.5% of sales against a real 33.8%).
   const topUpCents = !daysOpen || weeks < 4 ? 0 : Math.max(0, suppliers.reduce((t, s) => { const u = usual.get(s.key), total = s.invoicedCents + s.onOrderCents - s.stockCents; return t + (u && u.weeks.size / weeks >= 0.6 && s.usualCents > 0 ? s.usualCents - total : 0); }, 0));
   const expectedCents = regularCents + occasionalCents + topUpCents;
+  // Who makes up what is still to come from suppliers not billed this week, so the figure can be checked by eye.
+  const expectedFrom = [...usual].filter(([k, u]) => !by.has(k) && weeks >= 4 && u.weeks.size >= 2 && usualOf(k) > 0)
+    .map(([k, u]) => ({ name: u.name, cents: usualOf(k), weeksPaid: u.weeks.size, ofWeeks: weeks, kind: u.weeks.size / weeks >= 0.6 ? 'weekly' : 'now and then' })).sort((a, b) => b.cents - a.cents).slice(0, 15);
 
   const salesSoFarCents = week.days.reduce((t, d) => t + (d.closed ? d.salesCents ?? 0 : 0), 0);
   const open = week.days.filter((d) => !d.closed), headingCents = open.every((d) => Number.isInteger(d.forecastCents)) ? salesSoFarCents + open.reduce((t, d) => t + d.forecastCents, 0) : null;
@@ -72,7 +75,7 @@ export function runningCogs({ week, invoices = [], orders = [], payees = [], pay
   const roomCents = budgetCents === null ? null : budgetCents - countedCents;
   const state = budgetCents === null ? 'no-sales' : roomCents < 0 ? 'over' : roomCents < expectedCents ? 'tight' : 'ok';
   const over = suppliers.filter((s) => !s.stockCents && s.usualCents > 0).map((s) => ({ name: s.name, usualCents: s.usualCents, overUsualCents: s.invoicedCents + s.onOrderCents - s.usualCents })).sort((a, b) => b.overUsualCents - a.overUsualCents)[0];
-  return { targetBp, salesSoFarCents, headingCents, budgetCents, invoicedCents, onOrderCents, countedCents, stockCents, expectedCents, expectedOccasionalCents: occasionalCents, expectedTopUpCents: topUpCents, roomCents, state,
+  return { targetBp, salesSoFarCents, headingCents, budgetCents, invoicedCents, onOrderCents, countedCents, stockCents, expectedCents, expectedOccasionalCents: occasionalCents, expectedTopUpCents: topUpCents, expectedRegularCents: regularCents, expectedFrom, roomCents, state,
     // A supplier a few dollars above its usual week is not a reason to trim: it has to be well over (15% and $150), seen live 4 Dec 2026.
     trim: state !== 'ok' && state !== 'no-sales' && over && over.overUsualCents >= 15000 && over.overUsualCents >= over.usualCents * 0.15 ? { name: over.name, overUsualCents: over.overUsualCents } : null, unpricedOrders,
     suppliers: suppliers.slice(0, 12).map(({ key, ...s }) => s) };

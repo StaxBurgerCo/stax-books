@@ -36,7 +36,9 @@ export async function fetchWeekPlan({ baseUrl, token, week, fetcher = fetch }) {
   if (feed?.schema !== 'stax-books-week' || feed.week !== week || !Array.isArray(feed.days)) throw new Error('Workforce sent a planned week Books could not read.');
   const whole = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
   return { week, days: feed.days.filter((d) => ['prospect', 'grove'].includes(d?.site) && DAY.test(String(d?.date ?? ''))).slice(0, 14)
-    .map((d) => ({ site: d.site, date: d.date, forecastIncCents: whole(d.forecastIncCents), wagesCents: whole(d.wagesCents), superCents: whole(d.superCents), minutes: whole(d.minutes) })) };
+    .map((d) => ({ site: d.site, date: d.date, forecastIncCents: whole(d.forecastIncCents), wagesCents: whole(d.wagesCents), superCents: whole(d.superCents), minutes: whole(d.minutes),
+      // A finished day's clocked shifts, costed by Workforce through the pay rules; null while a day is running or nobody clocked.
+      workedWagesCents: whole(d.workedWagesCents), workedSuperCents: whole(d.workedSuperCents), workedMinutes: whole(d.workedMinutes), notClocked: whole(d.notClocked) ?? 0 })) };
 }
 
 export function checkPayrollFeed(feed, { site, week } = {}) {
