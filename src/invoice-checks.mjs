@@ -32,7 +32,7 @@ function issue(code, to, message, extra = {}) {
 const each = (cents) => (Number.isInteger(cents) ? formatCents(cents) : '$' + (cents / 100).toFixed(4));
 
 export function checkInvoice(invoice, context) {
-  const { supplier, order, catalogue = {}, knownInvoices = [], limits = {} } = context;
+  const { supplier, order, catalogue = {}, knownInvoices = [], limits = {}, boughtBefore = {} } = context;
   const issues = [];
   const notes = []; // things worth telling the owner that do not hold the bill
   const tolerance = limits.priceToleranceCents ?? 0;
@@ -115,10 +115,19 @@ export function checkInvoice(invoice, context) {
         heldCents += extraCents;
       } else notes.push({ code: 'extra-charge', cents: extraCents, message: `Extra charges of ${formatCents(extraCents)} (${names}).` });
     }
+    let addedCents = 0;
     for (const line of lines) {
       if (line.extra === true) continue;
       const want = ordered.get(line.sku);
       if (!want) {
+        // A top-up added after the order went in: an item this supplier has invoiced before, at about the price it was last time (within 10%),
+        // passes with a note. Together such lines may be a quarter of the bill at most. A new item, a price jump or more than that is still asked.
+        const before = line.sku ? boughtBefore[line.sku]?.unitCents : null;
+        if (before && line.unitCents != null && line.lineCents > 0 && Math.abs(line.unitCents - before) * 10 <= before && (addedCents + line.lineCents) * 4 <= invoice.totalCents) {
+          addedCents += line.lineCents;
+          notes.push({ code: 'added-after-order', sku: line.sku, cents: line.lineCents, message: `"${line.description ?? line.sku}" was not on the order. Bought from them before at about this price, so it passes.` });
+          continue;
+        }
         issues.push(issue('not-ordered', TO_SUPPLIER, `"${line.description ?? line.sku}" was not on the order.`, { sku: line.sku, cents: line.lineCents }));
         heldCents += line.lineCents;
         continue;

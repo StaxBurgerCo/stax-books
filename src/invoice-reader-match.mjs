@@ -231,6 +231,8 @@ export function prepareInvoice({ reading, sender, emailText = '', mailboxStore =
     order: order ? { store: order.store, lines: order.lines.map((l) => ({ sku: l.sku, qty: l.qty, ...(l.received != null ? { received: l.received } : {}) })) } : null,
     // The Workforce price list is only an agreed price once Zaynn says it is right (books.catalogueTrusted). Until then
     // nothing is compared with it, so a wrong list price can never hold a bill or send a supplier an email about price.
-    catalogue: catalogueTrusted ? catalogueFor(supplier, basis) : {}, knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {} };
+    catalogue: catalogueTrusted ? catalogueFor(supplier, basis) : {}, knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {},
+    // What this supplier last invoiced for each item, in the same GST basis as this invoice (another basis cannot be compared, so it is left out).
+    boughtBefore: Object.fromEntries(Object.entries(books.lastPrices?.[supplier?.id] ?? {}).filter(([, p]) => p?.basis === basis && p.unitCents > 0).map(([sku, p]) => [sku, { unitCents: p.unitCents }])) };
   return { invoice, context, supplier, how, store, order, lines, basis, flags, catalogueTrusted, standingNotice };
 }

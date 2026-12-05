@@ -12,6 +12,7 @@ import { approvalKey } from './approvals.mjs';
 import { tillToBank } from './till-to-bank.mjs';
 import { settleFromHistory, historyNote } from './xero-history.mjs';
 import { pileOf } from './week-costs.mjs';
+import { formatCents } from './money.mjs';
 
 const NAMES = { prospect: 'Prospect', grove: 'Golden Grove' };
 const day = (v) => String(v ?? '').slice(0, 10);
@@ -271,6 +272,10 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
 
   // One line per invoice: the newest result for a supplier and number wins (an invoice can be read again).
   const seen = new Set();
+  // Every invoice number Books holds, so an invoice a statement once called missing drops off the list the moment it arrives.
+  const flat = (v) => String(v ?? '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const heldNumbers = new Set(invoiceResults.filter((x) => x.kind === 'invoice' && x.invoice?.number).map((x) => `${x.store}|${flat(x.invoice.number)}`));
+  const askedFor = new Set();
   for (const saved of invoiceResults) {
     const r = rejudge(saved);
     const store = NAMES[r.store] ? r.store : null;
@@ -310,6 +315,18 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
       holds.push({ store, who, kind: short(why) || (r.kind === 'unreadable' ? 'Could not read the invoice' : r.kind === 'statement' ? 'Statement to check' : 'Held'), level: d?.urgent ? 'crit' : 'warn', cents,
         detail: why.slice(0, 400), ref: r.invoice?.number ?? null, area: 'invoices', paper: r.kind,
         ...(r.kind === 'invoice' && r.invoice?.number && !aboutBank ? { approveKey: key } : {}) });
+    }
+    // A statement names invoices that never reached the accounts mailbox: goods delivered that the books do not hold. That is the owner's to
+    // chase (Books sends a supplier nothing without his word), so it sits in Needs you with the numbers and amounts until the copies arrive.
+    if (r.kind === 'statement' && !answered && r.supplier && Array.isArray(r.reconcile?.missing)) {
+      const missing = r.reconcile.missing.filter((m) => m?.reference && !heldNumbers.has(`${store}|${flat(m.reference)}`) && !askedFor.has(`${store}|${flat(m.reference)}`));
+      if (missing.length) {
+        for (const m of missing) askedFor.add(`${store}|${flat(m.reference)}`);
+        const list = missing.slice(0, 8).map((m) => `${m.reference}${m.date ? ` (${day(m.date)})` : ''}${Number.isInteger(m.amountCents) ? ` ${formatCents(m.amountCents)}` : ''}`).join(', ');
+        holds.push({ store, who, kind: missing.length === 1 ? 'Invoice never received' : `${missing.length} invoices never received`, level: 'warn', cents: missing.reduce((t, m) => t + (Number.isInteger(m.amountCents) ? m.amountCents : 0), 0),
+          detail: `Their statement lists ${list}${missing.length > 8 ? ` and ${missing.length - 8} more` : ''}, and no copy has reached the accounts mailbox. To ask: "Please resend invoice${missing.length === 1 ? '' : 's'} ${missing.slice(0, 8).map((m) => m.reference).join(', ')} to the ${NAMES[store]} accounts address."`.slice(0, 500),
+          ref: null, area: 'invoices', paper: 'missing-invoice', missing: missing.map((m) => ({ reference: m.reference, date: m.date ?? null, amountCents: m.amountCents ?? null })) });
+      }
     }
     // Price changes are against what the same supplier last invoiced for the item (the price list is built from invoices).
     for (const c of r.priceChanges ?? []) {

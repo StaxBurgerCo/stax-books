@@ -68,9 +68,13 @@ export function checkReading({ reading, message, file, books }) {
   ] : changesSinceLastInvoice({ lines, supplier, basis: prepared.basis, last: books.lastPrices?.[supplier?.id] ?? {}, toleranceCents: books.limits?.priceToleranceCents ?? 0 });
   // The account for each line, from the shared account list: the item first, then the supplier, otherwise the bill is
   // held until a rule exists. GST is never taken from the account: it comes from the invoice.
+  // A food line whose own account this store's Xero does not have (cheese, say) goes to that store's one general food account, when it has
+  // exactly one. It is food either way, so the bill is not held for want of a finer account (owner, 5 Dec 2026: "all this needs a fix up").
+  const FOOD_LINE = /^30[1-7]\d$/, GENERAL_FOOD = '3190';
+  const codesIn = (st, code) => { const own = storeCodesFor(st, code); if (own.length || !FOOD_LINE.test(String(code))) return own; const general = storeCodesFor(st, GENERAL_FOOD); return general.length === 1 ? general : own; };
   const coded = lines.map((l) => {
     const placed = placeBillLine({ supplier: supplier?.name ?? reading.supplierName ?? '', description: l.description, invoiceNumber: invoice.number ?? '' });
-    return placed.code ? { code: placed.code, name: sharedLine(placed.code)?.name ?? null, by: placed.by, why: placed.why, storeCodes: store ? storeCodesFor(store, placed.code) : [] } : { code: null, name: null, by: null, why: placed.why, storeCodes: [] };
+    return placed.code ? { code: placed.code, name: sharedLine(placed.code)?.name ?? null, by: placed.by, why: placed.why, storeCodes: store ? codesIn(store, placed.code) : [] } : { code: null, name: null, by: null, why: placed.why, storeCodes: [] };
   });
   const uncoded = lines.filter((l, i) => !coded[i].code && l.lineCents);
   if (supplier && store && uncoded.length) flags.push({ code: 'no-account', to: TO_OWNER, freezeSupplier: false,
