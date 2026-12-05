@@ -338,6 +338,13 @@ export function placeStoreAccount(store, code) {
 }
 
 /** The store's own Xero account code(s) that feed a shared line (for writing back to that store's Xero). */
+// Each store's own "Other Food" account: where the bookkeeper coded food that has no finer account in
+// that store's Xero (cheese, sauces, oil before the shared list exists). Golden Grove also maps 310 Cost
+// of Goods Sold and 328 Purchases Coles to 3190, but its cheese, 80 lines in 12 months, all sit on 322.
+export const GENERAL_FOOD_ACCOUNT = { prospect: '319', grove: '322' };
+/** The store's general food account code, or null for an unknown store. */
+export const generalFoodAccount = (store) => GENERAL_FOOD_ACCOUNT[store] ?? null;
+
 export function storeCodesFor(store, sharedCode) {
   return STORE_ACCOUNTS[store].filter((r) => r.to === String(sharedCode)).map((r) => r.code);
 }
