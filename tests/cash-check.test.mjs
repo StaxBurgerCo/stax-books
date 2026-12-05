@@ -34,7 +34,9 @@ test('server: the Cash page shows the facts per store from what the runs have ke
   const PASSWORD = 'a made up owner password';
   const env = { BOOKS_PUBLIC_URL: 'https://books.example.com', BOOKS_OWNER_PASSWORD_HASH: hashPassword(PASSWORD), BOOKS_KEY: 'ab'.repeat(32), BOOKS_DATA_DIR: mkdtempSync(join(tmpdir(), 'books-')) };
   const feeds = [feed('2026-11-20', 50000, 50000), feed('2026-11-21', 60000, 58000)];
-  const liveData = async () => ({ today: '2026-12-02', closes: { prospect: feeds, grove: [] }, deposits: { prospect: { at: '2026-12-02T00:00:00Z', from: '2026-09-18', deposits: [{ date: '2026-11-23', tender: 'cash', amountCents: 100000 }] } } });
+  const liveData = async () => ({ today: '2026-12-02', closes: { prospect: feeds, grove: [] }, deposits: { prospect: { at: '2026-12-02T00:00:00Z', from: '2026-09-18', deposits: [{ date: '2026-11-23', tender: 'cash', amountCents: 100000 }] } },
+    tillCounts: { prospect: { '2026-11-21': { count: { name: 'Sample Closer', at: '2026-11-21T11:20:00.000Z', countedCents: 113000, takingsCents: 58000 }, lastOut: { name: 'Sample Closer', at: '2026-11-21T11:30:00.000Z' } }, '2026-11-20': { count: null, lastOut: { name: 'Other Sample', at: '2026-11-20T11:45:00.000Z' } } }, grove: {} } });
+  // The night before the first Stax count is left blank, not marked as missed.
   const server = createBooksServer({ env, fetcher: async () => { throw new Error('no network'); }, runs: { status: () => [], invoiceResults: () => [], liveData }, connections: { xero: null, mail: null } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -43,7 +45,9 @@ test('server: the Cash page shows the facts per store from what the runs have ke
     const signIn = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base }, body: new URLSearchParams({ password: PASSWORD }) });
     const cookie = signIn.headers.get('set-cookie').split(';')[0];
     const html = await (await fetch(`${base}/cash`, { headers: { cookie } })).text();
-    for (const text of ['Count against the till', 'of 2 nights matched · 1 short −$20.00', 'Cash not in Xero yet', 'Not in Xero yet</th>', '$1,000.00', 'No closed nights have been read for this store yet.', 'dates and amounts only']) assert.ok(html.includes(text), text);
+    for (const text of ['Count against the till', 'of 2 nights matched · 1 short −$20.00', 'Cash not in Xero yet', 'Not in Xero yet</th>', '$1,000.00', 'No closed nights have been read for this store yet.', 'This page shows facts only', '<th>Closed by</th>', 'Sample Closer <span class="kind">counted 9:50pm</span>', 'Other Sample <span class="kind">out 10:15pm</span>', '<span class="pill good">−$20.00</span>']) assert.ok(html.includes(text), text);
+    assert.ok(!html.includes('Not counted</span>'), 'no missed count before the count began');
+    for (const text of []) assert.ok(html.includes(text), text);
   } finally { server.close(); }
 });
 
@@ -59,4 +63,27 @@ test('cash check: with no float entered, the float is read from the gap between 
   const loose = cashCheck({ floatCents: null, feeds: [0, 9000, -12000, 20000, -5000, 15000, 30000, -20000].map((o, i) => feed(day(i), 40000, 70000 + o, { float: null })), today: '2026-12-02' });
   assert.deepEqual([loose.float.steady, loose.float.offNights, loose.float.offShortCents], [false, [], null]);
   assert.equal(cashCheck({ floatCents: null, feeds: [feed(day(0), 40000, 40000)], today: '2026-12-02' }).float, null);
+});
+
+test('till counts from Workforce: filed by store and night, the float off the count, set beside the till on the same night', async () => {
+  const { shapeTillCounts, fetchTillCounts } = await import('../src/till-counts.mjs');
+  const wire = { schema: 'stax-books-till-counts', version: 1, from: '2026-11-01', today: '2026-12-02', floatCents: 55000, nights: [
+    { site: 'prospect', date: '2026-11-21', count: { countedCents: 113000, at: '2026-11-21T11:20:00.000Z', name: 'Sample Closer', floatCents: 55000 }, lastOut: { name: 'Sample Closer', role: 'Service', at: '2026-11-21T11:30:00.000Z', frontOfHouse: true } },
+    { site: 'prospect', date: '2026-11-20', count: null, lastOut: { name: 'Other Sample', role: null, at: '2026-11-20T11:45:00.000Z', frontOfHouse: false } },
+    { site: 'elsewhere', date: '2026-11-20', count: { countedCents: 1 } }, { site: 'grove', date: 'not a day' }] };
+  const by = shapeTillCounts(wire);
+  assert.deepEqual(Object.keys(by.prospect).sort(), ['2026-11-20', '2026-11-21']); assert.deepEqual(by.grove, {});
+  assert.deepEqual(by.prospect['2026-11-21'].count, { name: 'Sample Closer', at: '2026-11-21T11:20:00.000Z', countedCents: 113000, takingsCents: 58000 });
+  assert.equal(by.prospect['2026-11-20'].count, null);
+  assert.throws(() => shapeTillCounts({ schema: 'something else' }), /could not read/);
+  const out = cashCheck({ feeds: [feed('2026-11-20', 50000, 50000), feed('2026-11-21', 60000, 58000)], today: '2026-12-02', people: by.prospect });
+  const night = Object.fromEntries(out.nights.map((n) => [n.date, n]));
+  assert.deepEqual(night['2026-11-21'].staxCount, { name: 'Sample Closer', at: '2026-11-21T11:20:00.000Z', takingsCents: 58000, differenceCents: -2000 });
+  assert.equal(night['2026-11-20'].closedBy, 'Other Sample'); assert.equal(night['2026-11-20'].staxCount, undefined);
+  // GET only, the key in the header, https only.
+  const calls = [];
+  const fetcher = async (url, init) => { calls.push([url, init.method, init.headers.authorization]); return { ok: true, json: async () => wire }; };
+  await fetchTillCounts({ baseUrl: 'https://workforce.example.com', token: 'k'.repeat(40), from: '2026-11-01', fetcher });
+  assert.deepEqual(calls, [['https://workforce.example.com/api/books/till-counts?from=2026-11-01', 'GET', `Bearer ${'k'.repeat(40)}`]]);
+  await assert.rejects(fetchTillCounts({ baseUrl: 'http://workforce.example.com', token: 'k'.repeat(40), from: '2026-11-01', fetcher }), /https/);
 });

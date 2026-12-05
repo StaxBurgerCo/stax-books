@@ -14,8 +14,9 @@ const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 8640
  * @param {string|null} o.depositsFrom  the day the Xero read starts
  * @param {string} o.today
  * @param {number} [o.days]
+ * @param {object|null} [o.people]  from Workforce, by night: { count: { name, at, takingsCents }, lastOut: { name, at } } (src/till-counts.mjs)
  */
-export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, today, days = 70, floatCents = STORE_FLOAT_CENTS }) {
+export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, today, days = 70, floatCents = STORE_FLOAT_CENTS, people = null }) {
   const dates = Array.from({ length: days }, (_, i) => addDays(today, i - days));
   const report = feeds.length ? nightlyReport({ feeds, dates, today, floatCents }) : { nights: [] };
   const nights = [], tillBy = new Map();
@@ -91,5 +92,12 @@ export function cashCheck({ feeds = [], deposits = null, depositsFrom = null, to
       return { tender, tillCents: till, xeroCents: xero, deposits: rows.length, gapCents: till - xero };
     });
   }
-  return { nights: nights.reverse(), summary, banking, tenders, float };
+  // Who closed and the second count typed into Stax, set beside the same night. Facts only: a name, a time, a figure.
+  if (people) for (const n of nights) {
+    const p = people[n.date]; if (!p) continue;
+    if (p.lastOut) { n.closedBy = p.lastOut.name; n.closedAt = p.lastOut.at; }
+    if (p.count) n.staxCount = { name: p.count.name, at: p.count.at, takingsCents: p.count.takingsCents,
+      differenceCents: p.count.takingsCents == null || !n.closed || n.tillCents == null ? null : p.count.takingsCents - n.tillCents };
+  }
+  return { nights: nights.reverse(), summary, banking, tenders, float, people: Boolean(people) };
 }

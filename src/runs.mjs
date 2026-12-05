@@ -10,7 +10,8 @@ import { workforceBooksLoader, fetchWorkforceFeed } from './workforce-feed.mjs';
 import { fetchCloseFeed } from './kitchen-feed.mjs';
 import { createCloseStore } from './close-store.mjs';
 import { addDays, pullCloses } from './nightly-close.mjs';
-import { payrollJobFromEnv } from './payroll-run.mjs';
+import { payrollJobFromEnv, payrollFeedKey } from './payroll-run.mjs';
+import { fetchTillCounts } from './till-counts.mjs';
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { createXero, xeroDay } from './xero.mjs';
 import { withLedger } from './xero-ledger.mjs';
@@ -41,6 +42,8 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
   const dataDir = env.BOOKS_DATA_DIR ?? './private';
   const last = { feedError: null, closes: null, closesError: null };
   const weekOrders = { asked: 0, at: null, orders: [] };
+  const tillCounts = { asked: 0, at: null, by: null };
+  const tillKey = payrollFeedKey(env.BOOKS_WORKFORCE_PAYROLL_TOKEN, env.BOOKS_WORKFORCE_FEED_TOKEN);
 
   // Supplier invoices. The Workforce price list is not trusted (Zaynn, 28 Nov 2026), so catalogueTrusted stays off.
   const limits = () => ({ perBillCents: wholeCents(env.BOOKS_PER_BILL_CAP_CENTS, 150000), extraChargeCents: wholeCents(env.BOOKS_EXTRA_CHARGE_CENTS, 0), priceToleranceCents: 0 });
@@ -259,6 +262,11 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
             cents: Math.round((o.lines ?? []).reduce((t, l) => t + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0) * 100), unpriced: (o.lines ?? []).some((l) => !(Number(l.unitPrice) > 0)) }));
         } catch { /* the last good answer stands */ }
       }
+      // Who closed each night and the second till count staff type into Stax: asked of Workforce at most every ten minutes, the last good answer kept.
+      if (env.BOOKS_WORKFORCE_URL && tillKey && now() - tillCounts.asked > 10 * 60000) {
+        tillCounts.asked = now();
+        try { tillCounts.by = await fetchTillCounts({ baseUrl: env.BOOKS_WORKFORCE_URL, token: tillKey, from: addDays(today, -75), fetcher }); tillCounts.at = new Date(now()).toISOString(); } catch { /* the last good answer stands */ }
+      }
       const closesBy = {};
       for (const site of SITES) closesBy[site] = closeStore ? (await closeStore.all(site)).map((c) => c.feed) : [];
       let pay = null;
@@ -268,7 +276,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       const withChecks = Object.fromEntries(Object.entries(held ?? {}).map(([k, v]) => [k, v?.history ? { ...v, history: { ...v.history, abnChecks: checks } } : v]));
       const pending = abnsToCheck(invoiceResults, Object.fromEntries(Object.entries(withChecks).map(([k, v]) => [k, v?.history ?? null]))).filter((a) => !checks[a]);
       if (pending.length) abnChecks.ensure(pending);
-      return { today, closes: closesBy, invoiceResults, payroll: pay, deposits: withChecks, orders: weekOrders.orders, ordersAt: weekOrders.at };
+      return { today, closes: closesBy, invoiceResults, payroll: pay, deposits: withChecks, orders: weekOrders.orders, ordersAt: weekOrders.at, tillCounts: tillCounts.by };
     },
     /** After the confirmed payee list changes: invoices held only for that are read again on the next run. Returns how many. */
     payeesChanged: () => invoiceStore?.forgetWaitingOnPayees?.() ?? 0,

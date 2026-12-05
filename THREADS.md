@@ -20,6 +20,7 @@ The code lives in the private GitHub repo `StaxBurgerCo/stax-books` (since 29 No
 | Payroll: pay run checks against Workforce, posting, super, leave, award rates | Automate pay runs and super in Books | `src/{xero-payroll,payroll-feed,payroll-match,payroll-run,super-tracker,leave-owed,award-rates}.mjs`, `scripts/payroll.mjs`, `tests/payroll.test.mjs`, `fixtures/payroll-sample.mjs`, `docs/payroll.md`; Workforce side `server/books-payroll-feed.mjs` |
 | Targets for wages and purchases, and the feed Workforce holds the roster and orders to | Set Books targets and enforce them in Workforce | `src/targets.mjs`, `tests/targets.test.mjs`, `docs/targets.md` (wired in `src/server.mjs` at `/targets` and `/api/targets/feed`); Workforce side `server/books-targets.mjs` |
 | Invoice prices for the Workforce order list | Keep order prices updated from invoices | `src/prices-feed.mjs`, `tests/prices-feed.test.mjs`, `docs/prices-feed.md` (wired in `src/server.mjs` at `/api/prices/feed`); Workforce side `server/books-prices.mjs` |
+| Who closed the till, and the second count staff type into Stax | Make FOH count the till before clock-out | `src/till-counts.mjs` (read in `src/runs.mjs`, shown by `nightsTable` on the Cash page in `src/server.mjs`); Workforce side `server/till-count.mjs` |
 
 ## How the pieces meet
 - Invoice reader → `checkInvoice` → `planPaymentRun` → `buildAba`.
