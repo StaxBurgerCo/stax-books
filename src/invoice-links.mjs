@@ -27,8 +27,12 @@ export function invoiceLinks(text) {
   }
   const score = (a) => (/\.pdf(\?|$)/i.test(a) ? 3 : 0) + (/pdf|download/i.test(a) ? 2 : 0) + (/invoice|view|document|share/i.test(a) ? 1 : 0) - (/unsubscribe|privacy|terms|help|support|facebook|twitter|linkedin|\.(png|jpe?g|gif|css|js)(\?|$)/i.test(a) ? 5 : 0);
   // A service's own front page or an advertising link (the "powered by" footer) is never the invoice.
-  const advert = (a) => { const u = new URL(a); return u.pathname === '/' || u.pathname === '' || [...u.searchParams.keys()].some((k) => k.toLowerCase().startsWith('utm_')); };
-  return found.filter((a) => score(a) > -5 && !advert(a)).sort((a, b) => score(b) - score(a)).slice(0, MAX_LINKS);
+  const advert = (a) => { const u = new URL(a); return u.pathname === '/' || u.pathname === ''; };
+  // A button that does something when opened ("mark as paid", accept, approve, decline) is never followed: opening it would tell the
+  // supplier something Books has no business saying. Looked for in the path and in the names of the query keys.
+  const ACTS = /(^|[^a-z])(already[_-]?paid|mark[_-]?(as[_-]?)?paid|paid|pay|payment|accept|approve|decline|reject|confirm|dispute|cancel)([^a-z]|$)/i;
+  const acts = (a) => { const u = new URL(a); return ACTS.test(u.pathname) || [...u.searchParams.keys()].some((k) => ACTS.test(k)); };
+  return found.filter((a) => score(a) > -5 && !advert(a) && !acts(a)).sort((a, b) => score(b) - score(a)).slice(0, MAX_LINKS);
 }
 
 /** An address with everything that could identify the invoice taken out: the host, the path with long or mixed pieces as {id}, and the names of its query keys. */

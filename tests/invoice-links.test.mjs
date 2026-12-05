@@ -59,3 +59,8 @@ test('the advertising link in the footer is never followed, and every link in th
   assert.deepEqual([got.file, none.asked.length, got.seen.emailLinks], [null, 0, ['click.mailer.example/ls/click?upn', 'www.tradifyhq.com/?utm_source&utm_medium']]);
   assert.doesNotMatch(JSON.stringify(got), /SECRET/);
 });
+
+test('a button that does something (already paid, accept, pay) is never followed; an invoice link with advertising keys still is', () => {
+  const text = 'https://app.tradifyhq.com/invoice/Abc123456789xyz?utm_source=x&utm_medium=email https://app.tradifyhq.com/invoice/Abc123456789xyz?utm_source=x&already_paid=1 https://app.tradifyhq.com/invoice/Abc123456789xyz/accept https://app.tradifyhq.com/pay/Abc123456789xyz https://www.tradifyhq.com/?utm_source=x';
+  assert.deepEqual(invoiceLinks(text), ['https://app.tradifyhq.com/invoice/Abc123456789xyz?utm_source=x&utm_medium=email']);
+});
