@@ -60,3 +60,8 @@ test('running COGS: a weekly supplier part way through its week has the rest of 
   const done = runningCogs({ week: { ...week, days: week.days.map((d) => ({ ...d, closed: true, salesCents: 500000 })) }, payees, payeesFrom: '2026-09-21', invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 120000 }] });
   assert.equal(done.expectedTopUpCents, 0);
 });
+
+test('running COGS: a weekly supplier already over its usual week takes that off what the others still have to come', () => {
+  const out = runningCogs({ week, payees, payeesFrom: '2026-09-21', targetBp: 3500, invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 120000 }, { supplier: 'Bakery Madeup', date: '2026-12-01', cents: 50000 }] });
+  assert.equal(out.expectedTopUpCents, 80000 - 20000);
+});
