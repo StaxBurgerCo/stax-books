@@ -178,7 +178,7 @@ export function noAttachment(subject) {
     if (/\b(reminder|overdue|due in|past due|final notice)\b/i.test(text)) return { ...issuer, reminder: true, summary: `A reminder about an invoice${name ? ` from ${name}` : ''}. No invoice attached.` };
     return { ...issuer, linked: true, summary: `An invoice${name ? ` from ${name}` : ''} sent as a link, not read. Books reads attachments only.` };
   }
-  if (NOT_INVOICE_SUBJECT.test(text) || /\b(promotion|special offer|sale ends|% off|unsubscribe|webinar)\b/i.test(text)) return { noise: true, summary: 'Not an invoice (a notice or promotion).' };
+  if (NOT_INVOICE_SUBJECT.test(text) || /\b(promotions?|special offers?|specials|sale ends|\d+ ?% off|unsubscribe|webinar|free|buy \d+ get \d+|new range|price drop)\b/i.test(text)) return { noise: true, summary: 'Not an invoice (a notice or promotion).' };
   return { summary: 'No invoice attached.' };
 }
 
@@ -194,7 +194,7 @@ export async function processMessage({ message, files = [], reader, books }) {
   // An attachment whose own name says invoice is read whatever the subject says ("Order confirmation" with INV-1234.pdf attached).
   const namedInvoice = files.some((f) => /inv(oice)?[\s_-]*\d|invoice/i.test(String(f.name ?? '')));
   const skip = files.length > 0 && !saysStatement && !namedInvoice && subjectSaysNotAnInvoice(message.subject);
-  if (skip) results.push({ kind: 'not-an-invoice', documentType: 'other', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, notRead: true,
+  if (skip) results.push({ kind: 'not-an-invoice', documentType: 'other', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, notRead: true, noise: true,
     summary: 'The subject says this is not an invoice, so the attachment was not read.' });
   const cover = { from: message.from, subject: message.subject, text: message.text };
   const ask = async (how) => { try { return await how(); } catch (error) { if (error instanceof ReaderError && error.code === 'refused') return null; throw error; } };

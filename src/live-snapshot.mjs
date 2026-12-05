@@ -203,6 +203,8 @@ export function rejudge(r) {
   // An email with nothing attached, read before Books told these apart: named now from its subject (an invoice behind a link, a reminder, a notice).
   if (r?.kind === 'ignored' && !r.file && r.linked == null && r.reminder == null && r.noise == null && r.summary === 'No invoice attached.') { const more = noAttachment(r.message?.subject); return more.linked || more.reminder || more.noise ? { ...r, ...more, issuer: more.issuer ?? r.issuer } : r; }
   if (r?.kind === 'invoice' && d?.ready === false && /payee list/.test(d.waitingOn ?? '') && /coca.?cola|\bccep\b|\bcca\b/i.test(`${r.supplier?.name ?? ''} ${r.issuer?.name ?? ''} ${d.supplier?.name ?? ''}`)) { const { waitingOn, ...rest } = d; return { ...r, decision: { ...rest, ready: true, why: `${d.why ?? ''} Paid by direct debit, so no payee is needed.`.trim() } }; }
+  // An attachment left unread because the subject says it is no invoice (an order confirmation, a delivery notice) is a notice too.
+  if (r?.kind === 'not-an-invoice' && r.notRead && !r.file && r.noise == null && !r.forOwner) return { ...r, noise: true };
   if (r?.kind !== 'invoice' || d?.action !== 'query-supplier') return r;
   const lines = r.invoice?.lines ?? [], number = String(r.invoice?.number ?? '').replace(/\s+/g, '').toLowerCase();
   const weighed = (i) => { const l = lines.find((x) => x.sku === i.sku && x.qty === 1 && x.unitCents > 0) ?? lines.find((x) => x.qty === 1 && x.unitCents > 0 && String(i.message ?? '').includes(` at ${x.unitCents} cents is not ${x.lineCents} cents`)); return Boolean(l && l.lineCents >= l.unitCents * 2 && l.lineCents <= l.unitCents * 400); };
