@@ -77,6 +77,31 @@ function statementQuery(result, supplier) {
   return { email: { to, subject: `Query on your statement (Stax Burger Co ${store})`, body, key }, reason: null };
 }
 
+const flatRef = (v) => String(v ?? '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+/**
+ * Asking a supplier to send again the invoices their statement lists and Stax never received (owner, 5 Dec 2026). Once per invoice.
+ * @param {object} result    a statement result
+ * @param {object} supplier  as Stax holds it: { name, emails }
+ * @param {object} o         { sent, have(reference): true when the invoice has arrived or Xero holds it }
+ * @returns {{ email: { to, subject, body, key, keys } | null, reason: string | null }}
+ */
+export function resendRequest(result, supplier, { sent = memorySent(), have = () => false } = {}) {
+  if (result?.kind !== 'statement' || !result.supplier?.id) return { email: null, reason: 'not a statement from a known supplier' };
+  const all = [...(result.check?.issues ?? []), ...(result.flags ?? [])];
+  if (result.freezeSupplier || all.some((i) => i.freezeSupplier || OWNER_ONLY.has(i.code) || /bank/.test(String(i.code)))) return { email: null, reason: 'goes to the owner, not the sender' };
+  const keyOf = (reference) => `resend|${result.store}|${result.supplier.id}|${flatRef(reference)}`;
+  const missing = (result.check?.issues ?? []).filter((i) => i.code === 'statement-missing-invoice' && flatRef(i.reference).length >= 4 && !sent.has(keyOf(i.reference)) && !have(i.reference)).slice(0, 20);
+  if (!missing.length) return { email: null, reason: 'nothing to ask for' };
+  const to = [...new Set((supplier?.emails ?? []).map((e) => String(e).trim().toLowerCase()).filter(validEmail))].slice(0, 10);
+  if (!to.length) return { email: null, reason: 'no email address held for this supplier' };
+  const store = STORE_NAMES[result.store] ?? result.store ?? '';
+  const body = [`Hi ${supplier.name},`, '', `Your statement${result.statement?.date ? ` dated ${result.statement.date}` : ''} for Stax Burger Co ${store} lists ${missing.length === 1 ? 'an invoice' : 'invoices'} we have not received:`, '',
+    ...missing.map((i) => `- ${i.reference}${Number.isInteger(i.cents) ? ` (${formatCents(i.cents)})` : ''}`), '',
+    `Could you please send ${missing.length === 1 ? 'a copy' : 'copies'} as PDF to this address so ${missing.length === 1 ? 'it' : 'they'} can be checked and paid.`, '', 'Thanks,', `Stax Burger Co ${store} accounts`].join('\n');
+  const keys = missing.map((i) => keyOf(i.reference));
+  return { email: { to, subject: `Please resend invoice${missing.length === 1 ? '' : 's'} ${missing.slice(0, 4).map((i) => i.reference).join(', ')} (Stax Burger Co ${store})`, body, key: keys[0], keys }, reason: null };
+}
+
 /** Remembers which supplier queries have gone, so none is sent twice. The service swaps in a kept store. */
 export function memorySent(initial = []) {
   const set = new Set(initial);
@@ -88,10 +113,10 @@ export function memorySent(initial = []) {
  * @param {object} input { mailbox, email, store, settings, audit, sent, fetcher }
  * @returns {Promise<{ done: boolean, reason?: string }>}
  */
-export async function sendSupplierQuery({ mailbox, email, store = mailbox.store, settings, audit, sent = memorySent(), fetcher = fetch }) {
+export async function sendSupplierQuery({ mailbox, email, store = mailbox.store, settings, audit, sent = memorySent(), fetcher = fetch, action = 'email-supplier' }) {
   if (!email?.to?.length || !email.to.every(validEmail) || !email.subject || !email.body) throw new MailboxError('refused', 'The email is not complete.');
   if (sent.has(email.key)) return { done: false, reason: 'already sent' };
-  const outcome = await guardedWrite({ settings, audit, store, kind: 'email', action: 'email-supplier',
+  const outcome = await guardedWrite({ settings, audit, store, kind: 'email', action,
     // The whole draft is logged, so in test and shadow modes Zaynn can read exactly what would have gone.
     detail: { from: mailbox.mailbox, to: email.to, subject: email.subject, body: email.body, key: email.key },
     run: async () => {
@@ -105,6 +130,6 @@ export async function sendSupplierQuery({ mailbox, email, store = mailbox.store,
       return { accepted: true };
     } });
   // A send Microsoft may have accepted is never retried on its own: it is marked as gone and left for a person to check.
-  if (outcome.done || outcome.reason === 'failed') sent.add(email.key);
+  if (outcome.done || outcome.reason === 'failed') for (const k of email.keys ?? [email.key]) sent.add(k);
   return { done: outcome.done, reason: outcome.reason };
 }

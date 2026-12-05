@@ -49,6 +49,8 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
   const reader = createInvoiceReader({ apiKey: env.ANTHROPIC_API_KEY ?? '', fetcher });
   const invoiceStore = givenInvoiceStore ?? (mail ? openInvoiceStore(env.BOOKS_INVOICE_DB ?? `${dataDir}/invoices.sqlite`) : null);
   const invoices = mail ? createInvoiceRun({ mailboxes: [...Object.values(mail), ...photoBoxes], reader, store: invoiceStore, audit, settings, fetcher, now, linkReader: ({ text }) => fetchLinkedInvoice({ text, fetcher }),
+    dextAddresses: { prospect: env.BOOKS_DEXT_PROSPECT, grove: env.BOOKS_DEXT_GROVE },
+    historyOf: async (store) => { try { return JSON.parse(await readFile(`${dataDir}/sales-deposits.json`, 'utf8'))[store]?.history ?? null; } catch { return null; } },
     loadInvoiceBooks: async () => { last.feedError = null; return loadInvoiceBooks(); } }) : null;
 
   // Till closes.

@@ -24,7 +24,7 @@ import { withLedger, ledgerHealth } from './xero-ledger.mjs';
 import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
 import { buildLiveSnapshot, invoicedPrices, rejudge } from './live-snapshot.mjs';
-import { settleFromHistory, waitsOnPayee } from './xero-history.mjs';
+import { settleFromHistory, waitsOnPayee, payeeWaitNote } from './xero-history.mjs';
 import { openApprovals } from './approvals.mjs';
 import { planPaymentsFromXero, forScreen } from './payments-from-xero.mjs';
 import { billFlow, billsToTrace } from './bill-flow.mjs';
@@ -795,7 +795,7 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
       .filter(Boolean).map(String).filter((v, i, all) => all.indexOf(v) === i).slice(0, 8);
     const who = r.supplier?.name ?? r.decision?.supplier?.name ?? r.issuer?.name ?? 'No supplier matched';
     const d = r.decision ?? null;
-    const next = answered ? settled.why : d ? `${d.waitingOn ? `Waiting on: ${String(d.waitingOn).replace(/\.$/, '')}. ` : ''}${reasonOf(r)}`.trim() || (ACTION_WORD[d.action] ?? d.action) : null;
+    const next = answered ? settled.why : d ? `${d.waitingOn ? `Waiting on: ${String(d.waitingOn).replace(/\.$/, '')}. ${payeeWaitNote(r, history[r.store] ?? null) ?? ''} ` : ''}${reasonOf(r)}`.trim() || (ACTION_WORD[d.action] ?? d.action) : null;
     const owing = r.kind === 'statement' && Number.isInteger(r.statement?.owingCents) ? r.statement.owingCents : d?.amountCents;
     const weighed = (r.invoice?.lines ?? []).filter((l) => l.byWeight === true).length;
     const facts = [STORE_NAME[r.store] ?? null, niceDay(String(r.invoice?.date ?? r.at ?? '').slice(0, 10)), r.order?.id ? 'matched to its order' : r.kind === 'invoice' ? 'no order' : null, weighed ? `${weighed} line${weighed === 1 ? '' : 's'} by weight` : null, copies > 1 ? `emailed ${copies} times` : null];
