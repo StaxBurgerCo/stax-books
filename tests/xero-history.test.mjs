@@ -12,7 +12,7 @@ const held = (number, cents, reasons, over = {}) => ({ kind: 'invoice', store: '
 test('supplier history: a year of approved bills per Xero contact, and every bill number Xero holds', () => {
   const forest = history.suppliers.find((s) => s.id === 'c-f');
   assert.deepEqual([forest.abn, forest.bills, forest.maxCents, forest.lastDate], ['11222333444', 8, 80000, '2026-11-28']);
-  assert.deepEqual(history.bills['c-f|om91'], { status: 'DRAFT', totalCents: 9200 });
+  assert.deepEqual(history.bills['c-f|om91'], { status: 'DRAFT', totalCents: 9200, date: '2026-11-29' });
   assert.equal(history.bills['c-f|omv'], undefined);
 });
 

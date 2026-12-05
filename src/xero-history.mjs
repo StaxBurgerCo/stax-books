@@ -33,7 +33,12 @@ export function supplierHistory({ bills = [], contacts = [], moneyInAndOut = [],
     if (b?.Type !== 'ACCPAY' || ['VOIDED', 'DELETED'].includes(b.Status) || !b.Contact?.ContactID) continue;
     const id = b.Contact.ContactID, total = figureCents(b.Total), date = xeroDay(b.DateString ?? b.Date);
     const number = numberKey(b.InvoiceNumber);
-    if (number) numbers[`${id}|${number}`] = { status: b.Status, totalCents: total };
+    // What was entered for the bill (date, GST, and the amount on each account code), so Books' own reading can be laid beside it.
+    if (number) {
+      const byAccount = {};
+      for (const l of b.LineItems ?? []) { const code = String(l.AccountCode ?? ''), amount = figureCents(l.LineAmount); if (code && Number.isInteger(amount)) byAccount[code] = (byAccount[code] ?? 0) + amount; }
+      numbers[`${id}|${number}`] = { status: b.Status, totalCents: total, ...(date ? { date } : {}), ...(b.TotalTax != null ? { taxCents: figureCents(b.TotalTax) } : {}), ...(Object.keys(byAccount).length ? { accounts: byAccount, incGst: b.LineAmountTypes === 'Inclusive' } : {}) };
+    }
     // Every contact with a bill is findable, for the "already in Xero" answer; only approved bills count as history.
     const s = by.get(id) ?? entry(id, b.Contact.Name);
     by.set(id, s);
@@ -170,6 +175,14 @@ export function xeroHolds(result, history, number = result?.invoice?.number) {
   if (!history || !number) return false;
   const key = numberKey(number);
   return suppliersFor(result, history).some((s) => billIn(history, s.id, number)) || (key.length >= 5 && Object.keys(history.bills).filter((k) => k.endsWith(`|${key}`)).length === 1);
+}
+
+/** The bill this store's Xero holds for an invoice Books read (same supplier and number), or null. */
+export function xeroBillOf(result, history) {
+  if (!history || !result?.invoice?.number) return null;
+  for (const s of suppliersFor(result, history)) { const b = billIn(history, s.id, result.invoice.number); if (b) return b; }
+  const key = numberKey(result.invoice.number), hits = key.length >= 5 ? Object.entries(history.bills).filter(([k]) => k.endsWith(`|${key}`)) : [];
+  return hits.length === 1 ? hits[0][1] : null;
 }
 
 // One business entered twice in Xero under the same name (no two different ABNs between them) has one history: its bills add up.

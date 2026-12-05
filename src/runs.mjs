@@ -202,7 +202,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
             yearBills = await client.bills({ modifiedSince: new Date(now() - 400 * 86400000).toISOString() });
             // Bills in Xero and not approved yet, for the week in progress (from the same read: no extra Xero call).
             saved[store].unapproved = unapprovedBills({ bills: yearBills, accounts, from: new Date(now() - 21 * 86400000).toISOString().slice(0, 10) });
-            if (yearMoney) saved[store].history = supplierHistory({ bills: yearBills, contacts: await client.contacts(), moneyInAndOut: yearMoney, today });
+            if (yearMoney) saved[store].history = { ...supplierHistory({ bills: yearBills, contacts: await client.contacts(), moneyInAndOut: yearMoney, today }), rule: 2 };
           });
           // Who is paid regularly: the fixed costs. From a year of bills and bank lines; from the last 75 days when the year could not be read.
           await part('fixed costs', async () => {
@@ -317,7 +317,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         // After a restart only the stores whose saved read is older than five and three quarter hours, or incomplete, are read again: a deploy should not spend Xero's daily allowance.
         const boot = async () => {
           const had = await deposits.all();
-          const stale = SITES.filter((k) => !(had[k]?.at && now() - Date.parse(had[k].at) < 345 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular && had[k].fixedShare && had[k].fixedRule === 6 && Array.isArray(had[k].unapproved)));
+          const stale = SITES.filter((k) => !(had[k]?.at && now() - Date.parse(had[k].at) < 345 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular && had[k].fixedShare && had[k].fixedRule === 6 && Array.isArray(had[k].unapproved) && had[k].history.rule === 2));
           const newest = SITES.map((k) => had[k]?.at).filter(Boolean).sort().at(-1) ?? null;
           if (newest) { depositsLast.at = newest; depositsLast.counts = Object.fromEntries(SITES.map((k) => [k, had[k]?.deposits?.length ?? 0])); }
           if (stale.length) run(stale);

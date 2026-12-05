@@ -25,6 +25,7 @@ import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
 import { buildLiveSnapshot, invoicedPrices, rejudge } from './live-snapshot.mjs';
 import { settleFromHistory, waitsOnPayee, payeeWaitNote } from './xero-history.mjs';
+import { booksAgainstXero } from './books-against-xero.mjs';
 import { openApprovals } from './approvals.mjs';
 import { planPaymentsFromXero, forScreen } from './payments-from-xero.mjs';
 import { billFlow, billsToTrace } from './bill-flow.mjs';
@@ -409,6 +410,8 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
           return send(res, 200, plainSnapshot({ ...buildLiveSnapshot({ ...live, purchasesBp: { prospect: targets.get('prospect').purchasesBp, grove: targets.get('grove').purchasesBp }, approvals: approvals.all(), settings, targets: { labour: targets.get('prospect').wagesBp / 100, food: targets.get('prospect').purchasesBp / 100 } }), reads: { bank: job('Sales money in the bank'), worked: Object.fromEntries(STORES.map((k) => [k, live.payroll?.stores?.[k]?.workedNote ?? live.payroll?.stores?.[k]?.error ?? null])) },
             // The tax checks from the BAS read Books already holds (no Xero call is made for this): the GST credit to bring in before the period ends.
             taxChecks: Object.fromEntries(STORES.map((k) => { const p = basReads.get(k).read?.prompts ?? null; return [k, p ? { asAt: p.asAt, periodEnd: p.periodEnd, daysLeft: p.daysLeft, payBeforeGstCents: p.payBefore?.gstCents ?? null, payBeforeBills: p.payBefore?.bills ?? null, payBeforeOwingCents: p.payBefore?.owingCents ?? null, oldBills: p.payBefore?.oldBills ?? null, oldGstCents: p.payBefore?.oldGstCents ?? null, possibleGstCents: p.unclaimed?.possibleGstCents ?? null } : null]; })),
+            // Books beside Dext: every bill Books read laid beside the one really in Xero, from 5 Dec 2026 (look-only, see books-against-xero.mjs).
+            booksAgainstXero: Object.fromEntries(STORES.map((k) => [k, live.deposits?.[k]?.history?.rule === 2 ? booksAgainstXero({ results: (live.invoiceResults ?? []).map(rejudge), history: live.deposits[k].history, store: k, from: '2026-11-23' }) : null])),
             signedIn: access.state === 'ready' })); }
         const snapshot = buildSnapshot(await loadBooks(), settings);
         return send(res, 200, { ...snapshot, payroll: payrollSnapshot(samplePayroll(snapshot.asOf), { today: snapshot.asOf }), signedIn: access.state === 'ready' });
