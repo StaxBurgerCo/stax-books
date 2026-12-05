@@ -324,6 +324,8 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
     /** One line per job for the Connections page. */
     status() {
       const run = invoices?.status() ?? null;
+      // Where passing link invoices to Dext stands, per store. Never the address itself.
+      const dextNote = (r) => (r?.dext ? ` Dext: ${[['prospect', 'Prospect'], ['grove', 'Golden Grove']].filter(([k]) => r.dext[k]).map(([k, n]) => `${n} ${r.dext[k].address === 'yes' ? `address ${r.dext[k].from}` : `no address (${r.dext[k].from})`}, sending ${r.dext[k].on ? 'on' : 'off'}`).join('; ')}. ${r.dext.forwarded} passed on, ${r.resendAsked ?? 0} resend${(r.resendAsked ?? 0) === 1 ? '' : 's'} asked.` : '');
       const invoiceLine = !mail ? ['waiting', 'The accounts mailboxes are not set up yet.']
         : !Object.values(mail).some((m) => m.status().connected) ? ['waiting', 'No mailbox is connected yet.']
         : !reader.enabled ? ['waiting', 'Invoice reading is not set up yet.']
@@ -332,7 +334,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         : !run ? ['running', 'First read has not finished yet.']
         : run.skipped ? ['waiting', `Waiting: ${run.skipped}.`]
         : run.stopped ? ['failed', `The last read stopped early: ${String(run.stopped).slice(0, 300)}`]
-        : ['running', `Last read found ${run.found} invoice${run.found === 1 ? '' : 's'}: ${run.ready} ready, ${run.held} held, ${run.supplierQueries} supplier quer${run.supplierQueries === 1 ? 'y' : 'ies'} (${run.sent} sent).`];
+        : ['running', `Last read found ${run.found} invoice${run.found === 1 ? '' : 's'}: ${run.ready} ready, ${run.held} held, ${run.supplierQueries} supplier quer${run.supplierQueries === 1 ? 'y' : 'ies'} (${run.sent} sent).${dextNote(run)}`];
       const closeLine = !closesSet ? ['waiting', 'The Kitchen feed is not set up yet.']
         : last.closesError ? ['failed', `Could not read the closes: ${last.closesError}`]
         : !last.closes ? ['running', 'First read has not finished yet.']
