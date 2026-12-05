@@ -152,6 +152,25 @@ export const subjectSaysStatement = (subject) => /\b(statements?|account summary
 export const subjectSaysNotAnInvoice = (subject) => NOT_INVOICE_SUBJECT.test(String(subject ?? '')) && !/\binvoices?\b/i.test(String(subject ?? ''));
 
 /**
+ * An email with nothing attached, told apart by its subject alone (the text of an email is never followed):
+ *   linked    "Invoice FM-123 from Some Supplier": a real invoice sent as a link (Tradify, MYOB). Books reads attachments only, so it is
+ *             not read, and the row names the supplier so the gap can be seen.
+ *   reminder  "Reminder: invoice due", "is overdue": about an invoice sent before.
+ *   noise     a delivery notice, an order confirmation, a promotion: never an invoice.
+ */
+export function noAttachment(subject) {
+  const text = String(subject ?? '').replace(/\s+/g, ' ').trim();
+  if (/\binvoices?\b/i.test(text)) {
+    const name = /\b(?:from|for)\s+(.{2,80}?)(?:\s+is\s+overdue|\s+due\b|\s*$)/i.exec(text)?.[1]?.trim() ?? null;
+    const issuer = name ? { issuer: { name: name.slice(0, 80), abn: null } } : {};
+    if (/\b(reminder|overdue|due in|past due|final notice)\b/i.test(text)) return { ...issuer, reminder: true, summary: `A reminder about an invoice${name ? ` from ${name}` : ''}. No invoice attached.` };
+    return { ...issuer, linked: true, summary: `An invoice${name ? ` from ${name}` : ''} sent as a link, not read. Books reads attachments only.` };
+  }
+  if (NOT_INVOICE_SUBJECT.test(text) || /\b(promotion|special offer|sale ends|% off|unsubscribe|webinar)\b/i.test(text)) return { noise: true, summary: 'Not an invoice (a notice or promotion).' };
+  return { summary: 'No invoice attached.' };
+}
+
+/**
  * One email. Each PDF or picture attachment is read on its own. An email with no invoice attached is still
  * checked for a change-of-bank-details notice, which always goes to the owner.
  * @returns {Promise<Array>} results from checkReading, or one 'bank-notice' / 'ignored' entry
@@ -209,7 +228,7 @@ export async function processMessage({ message, files = [], reader, books }) {
       flags: [{ code: 'bank-change-notice', to: TO_OWNER, freezeSupplier: Boolean(supplier), message: `${supplier?.name ?? message.from} emailed about changed bank details. Nothing is changed${supplier ? ' and payments to them are frozen' : ''} until you confirm by phone.` }],
       forOwner: true, freezeSupplier: Boolean(supplier), summary: 'An email about changed bank details. Goes to Zaynn.' });
   }
-  if (!results.length) results.push({ kind: 'ignored', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, summary: 'No invoice attached.' });
+  if (!results.length) results.push({ kind: 'ignored', message: brief(message), file: null, flags: [], forOwner: false, freezeSupplier: false, ...noAttachment(message.subject) });
   // Every result leaves with one decision: what Books does next, and why.
   for (const r of results) r.decision = decide(r, { register: books.register ?? [], knownInvoices: books.knownInvoices ?? [], limits: books.limits ?? {}, payeesByAbn: books.payeesByAbn ?? {} });
   return results;

@@ -1155,3 +1155,14 @@ test('a photo of a shop receipt: no order, nobody to pay, GST kept; a paper invo
   // A photo of a Workforce supplier's paper invoice is not a receipt.
   assert.notEqual(choose(run(greensRaw(), photo)).receipt, true);
 });
+
+test('an email with nothing attached is told apart by its subject: an invoice behind a link, a reminder, a notice', async () => {
+  const { noAttachment } = await import('../src/mailbox-invoices.mjs');
+  const linked = noAttachment('Invoice AB-65654 from Sample Smallgoods SA');
+  assert.deepEqual([linked.linked, linked.issuer.name], [true, 'Sample Smallgoods SA']);
+  assert.match(linked.summary, /sent as a link, not read/);
+  assert.deepEqual([noAttachment('Reminder: Invoice IV02058 due in 3 days').reminder, noAttachment('Invoice for Sample Foods is overdue').issuer.name], [true, 'Sample Foods']);
+  assert.equal(noAttachment('Sample Produce - Delivery notification').noise, true);
+  assert.equal(noAttachment('Sales Order Confirmation : SO1359532').noise, true);
+  assert.deepEqual(noAttachment('Hello there'), { summary: 'No invoice attached.' });
+});
