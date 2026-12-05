@@ -1166,3 +1166,35 @@ test('an email with nothing attached is told apart by its subject: an invoice be
   assert.equal(noAttachment('Sales Order Confirmation : SO1359532').noise, true);
   assert.deepEqual(noAttachment('Hello there'), { summary: 'No invoice attached.' });
 });
+
+test('inbox: an invoice sent as a link is read through the link reader; when the link gives nothing the row says why', async () => {
+  const box = (subject) => ({ mailbox: 'grove.accounts@stax.example', store: 'grove', listMessages: async () => [email({ id: 'L1', internetMessageId: '<l1@example>', from: 'no-reply@tradifyhq.example', subject, text: 'View it at https://app.tradifyhq.com/view/abc', hasAttachments: false })], attachments: async () => ({ files: [] }) });
+  const reader = { read: async () => cleanRead(greensRaw()) };
+  let asked = 0;
+  const viaLink = await readInbox({ mailbox: box('Invoice SG-1001 from Sample Greens'), reader, books: books(), seen: memorySeen(),
+    linkReader: async ({ text }) => { asked += 1; assert.match(text, /tradifyhq/); return { file: { name: 'linked-invoice.pdf', type: 'application/pdf', kind: 'pdf', data: Buffer.from('%PDF-1.7 made up').toString('base64'), viaLink: 'app.tradifyhq.com' } }; } });
+  assert.deepEqual([asked, viaLink.results[0].kind, viaLink.results[0].viaLink, viaLink.results[0].invoice.number], [1, 'invoice', 'app.tradifyhq.com', 'SG-1001']);
+  const nothing = await readInbox({ mailbox: box('Invoice SG-1001 from Sample Greens'), reader, books: books(), seen: memorySeen(), linkReader: async () => ({ file: null, why: 'the link opens a web page with no PDF to read (it may need a sign-in)' }) });
+  assert.deepEqual([nothing.results[0].kind, nothing.results[0].linked], ['ignored', true]);
+  assert.match(nothing.results[0].summary, /sent as a link, not read\. Books opened the link: the link opens a web page/);
+  // An email that is not an invoice by its subject never has its links opened.
+  let opened = 0;
+  await readInbox({ mailbox: box('Big summer promotion'), reader, books: books(), seen: memorySeen(), linkReader: async () => { opened += 1; return { file: null, why: 'x' }; } });
+  assert.equal(opened, 0);
+});
+
+test('bank details: a stray is only raised when two reads of the file agree; a digit that reads two ways raises nothing', async () => {
+  const stray = { bsb: '484-799', account_number: '55556666', account_name: 'Sample Greens' };
+  const files = [{ name: 'SG-1001.pdf', type: 'application/pdf', data: 'JVBERi0xLjc=' }];
+  const twice = async (second) => { let n = 0; const reader = { read: async () => { n += 1; return cleanRead(greensRaw({ bank: n === 1 ? stray : second })); } }; const out = await processMessage({ message: email(), files, reader, books: books() }); return { r: out[0], n }; };
+  // The same stray details both times: the alarm, exactly as before.
+  const agreed = await twice(stray);
+  assert.deepEqual([agreed.n, agreed.r.freezeSupplier, agreed.r.decision.urgent, agreed.r.bankReadTwice], [2, true, true, undefined]);
+  // The second read gives other digits again: the scan cannot be read, so no alarm and no details kept.
+  const unclear = await twice({ ...stray, account_number: '55558666' });
+  assert.deepEqual([unclear.n, unclear.r.freezeSupplier, unclear.r.bankUnclear, unclear.r.invoice.bank, unclear.r.check.issues.some((i) => i.code === 'bank-details-changed')], [2, false, true, null, false]);
+  // An invoice whose details match the confirmed ones is read once.
+  const fine = await twice(undefined);
+  assert.equal((await (async () => { let n = 0; await processMessage({ message: email(), files, reader: { read: async () => { n += 1; return cleanRead(greensRaw()); } }, books: books() }); return n; })()), 1);
+  assert.ok(fine);
+});

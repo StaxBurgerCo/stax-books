@@ -256,3 +256,16 @@ test('the week in progress: seven rows with the closed nights beside what Workfo
   assert.deepEqual([out.days[5].forecastCents, out.days[6].forecastCents], [700000, null]);
   assert.equal(openWeek({ feeds: [], today: '2026-12-04', site: 'grove', plan: { ...plan, week: '2026-11-23' } }), null);
 });
+
+test('an invoice a statement names that never arrived goes to Needs you, and drops off when the copy arrives', async () => {
+  const { buildLiveSnapshot } = await import('../src/live-snapshot.mjs');
+  const statement = { kind: 'statement', store: 'grove', at: '2026-12-04T01:00:00Z', supplier: { id: 's', name: 'Sample Wholesalers' }, statement: { date: '2026-12-01', owingCents: 374234 }, summary: 'x',
+    reconcile: { matched: 3, missing: [{ reference: 'F-100', date: '2026-11-20', amountCents: 256716 }, { reference: 'F-200', date: '2026-11-23', amountCents: 117518 }], differs: [], paidButListed: [], comparedFrom: '2026-10-01' },
+    decision: { action: 'query-supplier', ready: true, why: 'x' }, check: { issues: [] }, flags: [] };
+  const hold = buildLiveSnapshot({ today: '2026-12-05', invoiceResults: [statement] }).holds.find((h) => h.paper === 'missing-invoice');
+  assert.deepEqual([hold.store, hold.who, hold.kind, hold.cents], ['grove', 'Sample Wholesalers', '2 invoices never received', 374234]);
+  assert.match(hold.detail, /F-100 \(2026-11-20\) \$2,567\.16, F-200/);
+  const arrived = { kind: 'invoice', store: 'grove', at: '2026-12-05T01:00:00Z', supplier: { id: 's', name: 'Sample Wholesalers' }, invoice: { number: 'F100', date: '2026-11-20', totalCents: 256716, gstCents: 0 }, bill: { status: 'ready' }, check: { issues: [] }, flags: [] };
+  const left = buildLiveSnapshot({ today: '2026-12-05', invoiceResults: [arrived, statement] }).holds.find((h) => h.paper === 'missing-invoice');
+  assert.deepEqual([left.kind, left.cents], ['Invoice never received', 117518]);
+});

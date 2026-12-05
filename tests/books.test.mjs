@@ -322,3 +322,16 @@ test('invoice checks: by weight, more than 5 kg over the order is queried with t
   assert.deepEqual(unknown.issues, []);
   assert.match(unknown.notes.find((n) => n.code === 'by-weight').message, /carton weight is not known/);
 });
+
+test('a line not on the order passes when it was bought from them before at about the same price, up to a quarter of the bill', async () => {
+  const { checkInvoice } = await import('../src/invoice-checks.mjs');
+  const context = { supplier: { id: 'p', name: 'Made Up Packaging', confirmed: true, bank: null }, order: { store: 'grove', lines: [{ sku: 'box', qty: 10 }] }, catalogue: {}, knownInvoices: [], limits: {}, boughtBefore: { bag: { unitCents: 1000 }, glove: { unitCents: 500 } } };
+  const box = { sku: 'box', description: 'Burger box', qty: 10, unitCents: 4000, lineCents: 40000 };
+  const inv = (lines) => ({ supplierId: 'p', number: 'N1', date: '2026-12-02', store: 'grove', totalCents: lines.reduce((t, l) => t + l.lineCents, 0), lines });
+  const topUp = checkInvoice(inv([box, { sku: 'bag', description: 'Paper bag', qty: 5, unitCents: 1050, lineCents: 5250 }]), context);
+  assert.deepEqual([topUp.issues, topUp.heldCents, topUp.notes.some((n) => n.code === 'added-after-order')], [[], 0, true]);
+  // A price jump, a new item, and extra lines worth more than a quarter of the bill are still asked about.
+  assert.ok(checkInvoice(inv([box, { sku: 'bag', description: 'Paper bag', qty: 5, unitCents: 1300, lineCents: 6500 }]), context).issues.some((i) => i.code === 'not-ordered'));
+  assert.ok(checkInvoice(inv([box, { sku: 'cup', description: 'Cup', qty: 5, unitCents: 1000, lineCents: 5000 }]), context).issues.some((i) => i.code === 'not-ordered'));
+  assert.ok(checkInvoice(inv([box, { sku: 'glove', description: 'Gloves', qty: 30, unitCents: 500, lineCents: 15000 }]), context).issues.some((i) => i.code === 'not-ordered'));
+});

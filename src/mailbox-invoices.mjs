@@ -10,7 +10,7 @@ import { unreadable, ReaderError } from './invoice-reader.mjs';
 import { decide } from './invoice-reader-decide.mjs';
 import { readStatement, reconcileStatement } from './invoice-reader-statement.mjs';
 import { formatCents } from './money.mjs';
-import { placeBillLine, sharedLine, storeCodesFor } from './chart-of-accounts.mjs';
+import { placeBillLine, sharedLine, storeCodesFor, generalFoodAccount } from './chart-of-accounts.mjs';
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const brief = (m) => ({ id: m.internetMessageId ?? m.id, from: m.from, subject: m.subject, receivedAt: m.receivedAt, mailbox: m.mailbox ?? null, store: m.store ?? null });
@@ -68,9 +68,12 @@ export function checkReading({ reading, message, file, books }) {
   ] : changesSinceLastInvoice({ lines, supplier, basis: prepared.basis, last: books.lastPrices?.[supplier?.id] ?? {}, toleranceCents: books.limits?.priceToleranceCents ?? 0 });
   // The account for each line, from the shared account list: the item first, then the supplier, otherwise the bill is
   // held until a rule exists. GST is never taken from the account: it comes from the invoice.
+  // A food line whose own account this store's Xero does not have (cheese, say) goes to that store's general food account (named per store in the account list). It is food either way, so the bill is not held for want of a finer account (owner, 5 Dec 2026: "all this needs a fix up").
+  const FOOD_LINE = /^30[1-7]\d$/;
+  const codesIn = (st, code) => { const own = storeCodesFor(st, code); if (own.length || !FOOD_LINE.test(String(code))) return own; const general = generalFoodAccount(st); return general ? [general] : own; };
   const coded = lines.map((l) => {
     const placed = placeBillLine({ supplier: supplier?.name ?? reading.supplierName ?? '', description: l.description, invoiceNumber: invoice.number ?? '' });
-    return placed.code ? { code: placed.code, name: sharedLine(placed.code)?.name ?? null, by: placed.by, why: placed.why, storeCodes: store ? storeCodesFor(store, placed.code) : [] } : { code: null, name: null, by: null, why: placed.why, storeCodes: [] };
+    return placed.code ? { code: placed.code, name: sharedLine(placed.code)?.name ?? null, by: placed.by, why: placed.why, storeCodes: store ? codesIn(store, placed.code) : [] } : { code: null, name: null, by: null, why: placed.why, storeCodes: [] };
   });
   const uncoded = lines.filter((l, i) => !coded[i].code && l.lineCents);
   if (supplier && store && uncoded.length) flags.push({ code: 'no-account', to: TO_OWNER, freezeSupplier: false,
@@ -151,6 +154,15 @@ const NOT_INVOICE_SUBJECT = /\b(statements?|remittance|order confirmation|sales 
 export const subjectSaysStatement = (subject) => /\b(statements?|account summary|outstanding accounts?)\b/i.test(String(subject ?? '')) && !/\binvoices?\b/i.test(String(subject ?? ''));
 export const subjectSaysNotAnInvoice = (subject) => NOT_INVOICE_SUBJECT.test(String(subject ?? '')) && !/\binvoices?\b/i.test(String(subject ?? ''));
 
+/** True when a checked invoice prints bank details that differ from the confirmed ones (a Workforce supplier, or a payee held by its ABN). */
+function straysFromConfirmed(result, books) {
+  if (result?.kind !== 'invoice') return false;
+  if ((result.check?.issues ?? []).some((i) => i.code === 'bank-details-changed')) return true;
+  const digits = (v) => String(v ?? '').replace(/\D/g, '');
+  const held = result.supplier ? null : books.payeesByAbn?.[digits(result.issuer?.abn)], printed = result.invoice?.bank;
+  return Boolean(held?.confirmed && held.bank && printed?.bsb && printed?.accountNumber && (digits(printed.bsb) !== digits(held.bank.bsb) || digits(printed.accountNumber) !== digits(held.bank.accountNumber)));
+}
+
 /**
  * An email with nothing attached, told apart by its subject alone (the text of an email is never followed):
  *   linked    "Invoice FM-123 from Some Supplier": a real invoice sent as a link (Tradify, MYOB). Books reads attachments only, so it is
@@ -210,7 +222,21 @@ export async function processMessage({ message, files = [], reader, books }) {
         : checkStatement({ statement, message, file, books })));
       continue;
     }
-    const result = checkReading({ reading, message, file, books });
+    let result = checkReading({ reading, message, file, books });
+    // Bank details that stray from the confirmed ones are the most serious thing Books can say, and a scan can turn one digit into another.
+    // So the file is read a second time before it is said (owner, 5 Dec 2026: "nice n fresh hasn't changed account I dont think?"). Two reads
+    // that agree raise it as before. Two reads that differ mean the digits could not be read: no alarm from that, and the invoice says so.
+    // Nothing is ever paid from an invoice's printed details either way; payments use the confirmed payee list only.
+    if (straysFromConfirmed(result, books) && reading.bank) {
+      const again = await ask(() => reader.read({ files: [f], email: cover }));
+      const digits = (b) => `${String(b?.bsb ?? '').replace(/\D/g, '')}|${String(b?.accountNumber ?? '').replace(/\D/g, '')}`;
+      if (again && again.confidence !== 'unreadable' && digits(again.bank) !== digits(reading.bank)) {
+        const second = again.bank ? checkReading({ reading: { ...reading, bank: again.bank }, message, file, books }) : null;
+        // The second read matches the confirmed details: that is what is printed. Otherwise neither read can be trusted, so no details are kept.
+        result = second && !straysFromConfirmed(second, books) ? second : { ...checkReading({ reading: { ...reading, bank: null }, message, file, books }), bankUnclear: true };
+        result.bankReadTwice = true;
+      }
+    }
     if (result.kind === 'invoice' && result.invoice.number) {
       // Later files in the same run see this invoice as known, so a copy attached twice is caught.
       books.knownInvoices = [...(books.knownInvoices ?? []), { supplierId: result.invoice.supplierId, number: result.invoice.number, date: result.invoice.date, totalCents: result.invoice.totalCents }];
@@ -259,7 +285,7 @@ const setUpFault = (error) => error instanceof ReaderError && ['key', 'request',
  *          run must start from, so the rest are not skipped.
  * @returns {Promise<{ results: Array, read: number, stopped: string|null, more: string|null }>}
  */
-export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since, keep = null, limit = 1000, strikes = memoryStrikes(), now = () => Date.now() }) {
+export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since, keep = null, limit = 1000, strikes = memoryStrikes(), now = () => Date.now(), linkReader = null }) {
   const results = [];
   let read = 0, stopped = null, more = null, readerWorked = false, waiting = 0;
   const suspects = [];
@@ -285,8 +311,18 @@ export async function readInbox({ mailboxes, mailbox, reader, books, seen = memo
       const struck = strikes.get(key);
       if (struck && now() - Date.parse(struck.lastAt) < Math.min(MAX_WAIT_MS, WAIT_MS * 2 ** (struck.count - 1)) - 60000) { waiting += 1; if (struck.count >= STRIKES) suspects.push({ key, message, box, struck }); continue; }
       try {
-        const { files } = message.hasAttachments ? await box.attachments(message.id) : { files: [] };
+        let { files } = message.hasAttachments ? await box.attachments(message.id) : { files: [] };
+        // An invoice sent as a link with nothing attached: the PDF behind the link is read as if it had been attached (see invoice-links.mjs).
+        let link = null;
+        if (!files.length && linkReader && !box.photos && noAttachment(message.subject).linked) {
+          link = await linkReader({ text: message.text });
+          audit?.record({ store: box.store ?? undefined, action: link.file ? 'read:invoice-link' : 'failed:invoice-link', mode: settings.mode, detail: { message: brief(message), host: link.file?.viaLink ?? null, why: link.why ?? null } });
+          if (link.passing) throw new Error(`The invoice link could not be opened yet: ${link.why}.`);
+          if (link.file) files = [link.file];
+        }
         const found = await processMessage({ message, files, reader, books });
+        if (link?.file) for (const r of found) r.viaLink = link.file.viaLink;
+        else if (link) for (const r of found) if (r.kind === 'ignored') { r.linkTried = link.why; if (link.seen) r.linkSeen = link.seen; r.summary = `${String(r.summary).replace(/ Books reads attachments only\.$/, '')} Books opened the link: ${link.why}.`; }
         if (keep) await keep({ key, found, message }); else seen.add(key);
         strikes.clear(key);
         if (found.some((r) => r.file && !r.notRead)) readerWorked = true;

@@ -4,7 +4,7 @@
 // It reads the mailboxes with GET only. The one thing it can send is a supplier query, and only when Books is live.
 
 import { DatabaseSync } from 'node:sqlite';
-import { readInbox, rememberPrices, subjectSaysStatement } from './mailbox-invoices.mjs';
+import { readInbox, rememberPrices, subjectSaysStatement, noAttachment } from './mailbox-invoices.mjs';
 import { supplierQuery, sendSupplierQuery } from './mailbox-send.mjs';
 
 const FIRST_LOOK_BACK_DAYS = 14;
@@ -185,7 +185,7 @@ export function openInvoiceStore(path = ':memory:') {
  *   store             from openInvoiceStore
  *   audit, settings   the audit log and the Books settings (mode, paused)
  */
-export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, audit, settings, fetcher = fetch, now = () => Date.now() }) {
+export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, audit, settings, fetcher = fetch, now = () => Date.now(), linkReader = null }) {
   let running = false, timer = null;
 
   async function runOnce() {
@@ -208,13 +208,21 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
       store.once?.('reread-bank-notices-2026-12-03', () => store.forgetBankNotices(now()));
       store.once?.('reread-owner-questions-2026-12-03', () => store.forgetOwnerQuestions(now()));
       store.once?.('reread-unreadable-and-new-senders-2026-12-04', () => store.forgetUnreadable(now()) + store.forgetEmails((r) => r.file && r.kind === 'invoice' && !r.freezeSupplier && (r.flags ?? []).some((f) => f.code === 'new-sender'), 'invoices flagged as from a new sender forgotten to be read again', now()));
+      // Invoices sent as a link were filed unread until Books could open the link (5 Dec 2026): read again once, now that it can.
+      if (linkReader) store.once?.('reread-linked-invoices-2026-12-05', () => store.forgetEmails((r) => r.kind === 'ignored' && !r.file && noAttachment(r.message?.subject).linked === true, 'emails with an invoice behind a link forgotten to be read again', now()));
+      // The first try met a page with no PDF and kept nothing about it; one more look, this time keeping the page's shape (hosts and paths only).
+      if (linkReader) store.once?.('reread-linked-invoices-2026-12-05-shape', () => store.forgetEmails((r) => r.kind === 'ignored' && !r.file && r.linkTried && !r.linkSeen, 'linked invoices looked at again to see the page', now()));
+      // Bank alarms raised on a single read are read again under the two-read rule: a real change is raised again, a misread digit is not.
+      store.once?.('reread-bank-strays-2026-12-05', () => store.forgetEmails((r) => r.file && r.kind === 'invoice' && (r.check?.issues ?? []).some((i) => i.code === 'bank-details-changed'), 'invoices with a bank details alarm forgotten to be read twice', now()));
+      // Bills held under rules mended the same day (a food line with no finer account, a known item added after the order) are read again once.
+      store.once?.('reread-held-lines-2026-12-05', () => store.forgetEmails((r) => r.file && r.kind === 'invoice' && !r.freezeSupplier && !r.decision?.urgent && ((r.check?.issues ?? []).some((i) => i.code === 'not-ordered') || (r.bill?.lines ?? []).some((l) => l.account?.code && !(l.account.storeCodes ?? []).length)), 'invoices held on an unordered line or a missing account forgotten to be read again', now()));
       const forgotten = (store.forgetRejectedReads?.() ?? 0) + (store.forgetSkippedStatements?.() ?? 0);
       const { knownInvoices, usedOrderIds, lastPrices, readFiles } = store.known();
       const since = new Date((forgotten ? 0 : Date.parse(store.lastRun()?.readFrom ?? '')) || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
       const started = new Date(now()).toISOString();
       // Each email's results are kept the moment it is handled (store.keep), not at the end of the run: a run can take
       // many minutes, and a new release restarts the service in the middle of one.
-      const out = await readInbox({ mailboxes: connected, reader, audit, settings, seen: store.seen, since,
+      const out = await readInbox({ mailboxes: connected, reader, audit, settings, seen: store.seen, since, linkReader,
         keep: ({ key, found }) => store.keep(key, found, started), strikes: store.strikes, now,
         books: { ...books, lastPrices, readFiles, knownInvoices: [...(books.knownInvoices ?? []), ...knownInvoices], usedOrderIds: new Set([...(books.usedOrderIds ?? []), ...usedOrderIds]) } });
       let queries = 0, sent = 0;

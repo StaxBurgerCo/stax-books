@@ -191,3 +191,13 @@ test('Foodland food and kitchen lines go to menu development, other lines are he
   assert.equal(other.hold, true);
   assert.equal(sharedLine('4230').name, 'Menu development');
 });
+
+test('each store has one general food account, and it maps to 3190', async () => {
+  const { generalFoodAccount } = await import('../src/chart-of-accounts.mjs');
+  for (const store of ['prospect', 'grove']) {
+    const code = generalFoodAccount(store);
+    assert.equal(STORE_ACCOUNTS[store].find((r) => r.code === code).to, '3190');
+  }
+  assert.equal(generalFoodAccount('grove'), '322');
+  assert.equal(generalFoodAccount('nowhere'), null);
+});

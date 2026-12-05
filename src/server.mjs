@@ -42,6 +42,7 @@ import { samplePayroll } from '../fixtures/payroll-sample.mjs';
 import { costsPage, readCostReport } from './cost-report.mjs';
 import { plainPayee } from './week-costs.mjs';
 import { openTargets, buildTargets, targetsFeed, targetsPage, feedAccess } from './targets.mjs';
+import { pricesFeed } from './prices-feed.mjs';
 import { payWeeks } from './live-snapshot.mjs';
 
 const webDir = fileURLToPath(new URL('../web/', import.meta.url));
@@ -350,6 +351,14 @@ export function createBooksServer({ env = process.env, loadBooks = () => sampleB
         const allowed = feedAccess(env.BOOKS_TARGETS_FEED_TOKEN || env.BOOKS_WORKFORCE_FEED_TOKEN, req.headers.authorization);
         if (allowed !== 'ok') return send(res, allowed === 'off' ? 503 : 401, { error: allowed === 'off' ? 'The targets feed is not switched on.' : 'Not authorised.' });
         return send(res, 200, targetsFeed(await targetsNow(), { now: now() }));
+      }
+
+      if (path === '/api/prices/feed') {
+        // Look-only, for Workforce, by the secret the two already share: the newest invoiced price of each item (src/prices-feed.mjs).
+        if (!get) return send(res, 405, { error: 'Read only.' });
+        const allowed = feedAccess(env.BOOKS_TARGETS_FEED_TOKEN || env.BOOKS_WORKFORCE_FEED_TOKEN, req.headers.authorization);
+        if (allowed !== 'ok') return send(res, allowed === 'off' ? 503 : 401, { error: allowed === 'off' ? 'The prices feed is not switched on.' : 'Not authorised.' });
+        return send(res, 200, pricesFeed(runs?.invoiceResults?.(5000) ?? [], { now: now() }));
       }
 
       if (access.state === 'shut') return page(res, 503, 'Books is not set up', '<h1>Books is not set up yet</h1><details class="about"><summary>About this page</summary><p class="sub">The owner password and key have not been set on the server, so every page stays shut.</p></details>');
