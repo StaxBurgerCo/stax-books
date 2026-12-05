@@ -4,6 +4,7 @@
 // till to bank, the payment run) is left out and the dashboard says so, rather than showing a guess.
 
 import { runningCogs, supplierKey } from './running-cogs.mjs';
+import { noAttachment } from './mailbox-invoices.mjs';
 import { nightlySnapshot } from './snapshot.mjs';
 import { nightlyReport, datesBetween } from './nightly-close.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
@@ -198,6 +199,8 @@ function merged(holds) {
  */
 export function rejudge(r) {
   const d = r?.decision;
+  // An email with nothing attached, read before Books told these apart: named now from its subject (an invoice behind a link, a reminder, a notice).
+  if (r?.kind === 'ignored' && !r.file && r.linked == null && r.reminder == null && r.noise == null && r.summary === 'No invoice attached.') { const more = noAttachment(r.message?.subject); return more.linked || more.reminder || more.noise ? { ...r, ...more, issuer: more.issuer ?? r.issuer } : r; }
   if (r?.kind === 'invoice' && d?.ready === false && /payee list/.test(d.waitingOn ?? '') && /coca.?cola|\bccep\b|\bcca\b/i.test(`${r.supplier?.name ?? ''} ${r.issuer?.name ?? ''} ${d.supplier?.name ?? ''}`)) { const { waitingOn, ...rest } = d; return { ...r, decision: { ...rest, ready: true, why: `${d.why ?? ''} Paid by direct debit, so no payee is needed.`.trim() } }; }
   if (r?.kind !== 'invoice' || d?.action !== 'query-supplier') return r;
   const lines = r.invoice?.lines ?? [], number = String(r.invoice?.number ?? '').replace(/\s+/g, '').toLowerCase();
