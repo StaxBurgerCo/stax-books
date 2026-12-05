@@ -41,8 +41,10 @@ export function runningCogs({ week, invoices = [], orders = [], payees = [], pay
   const first = payeesFrom ?? before.map((p) => p.date).sort()[0] ?? null;
   const weeks = first ? Math.max(1, Math.round((at(week.weekStart) - at(first)) / (7 * DAY))) : 0;
   const usual = new Map();
-  for (const p of before) { const k = supplierKey(p.who), u = usual.get(k) ?? { name: plainPayee(p.who), cents: 0, weeks: new Set() }; u.cents += p.netCents; u.weeks.add(Math.floor(at(p.date) / (7 * DAY))); usual.set(k, u); }
-  const usualOf = (k) => (weeks >= 4 && usual.has(k) ? Math.max(0, Math.round(usual.get(k).cents / weeks)) : 0);
+  for (const p of before) { const k = supplierKey(p.who), u = usual.get(k) ?? { name: plainPayee(p.who), cents: 0, recentCents: 0, weeks: new Set() }; u.cents += p.netCents; if (at(p.date) >= at(week.weekStart) - 28 * DAY) u.recentCents += p.netCents; u.weeks.add(Math.floor(at(p.date) / (7 * DAY))); usual.set(k, u); }
+  // A supplier bought from most weeks is judged on its last four weeks, so the usual follows trade when it rises or falls (seen live 5 Dec 2026:
+  // a ten-week average sat well above a quieter month). One bought from now and then needs the whole history to average out.
+  const usualOf = (k) => { if (weeks < 4 || !usual.has(k)) return 0; const u = usual.get(k); return Math.max(0, Math.round(u.weeks.size / weeks >= 0.6 ? u.recentCents / 4 : u.cents / weeks)); };
 
   const suppliers = [...by].map(([k, r]) => {
     const total = r.invoicedCents + r.onOrderCents, u = usualOf(k), often = weeks ? (usual.get(k)?.weeks.size ?? 0) / weeks : 0;

@@ -65,3 +65,10 @@ test('running COGS: a weekly supplier already over its usual week takes that off
   const out = runningCogs({ week, payees, payeesFrom: '2026-09-21', targetBp: 3500, invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 120000 }, { supplier: 'Bakery Madeup', date: '2026-12-01', cents: 50000 }] });
   assert.equal(out.expectedTopUpCents, 80000 - 20000);
 });
+
+test('running COGS: a weekly supplier\'s usual week follows its last four weeks, not the whole history', () => {
+  // Meat was $2,000 a week for ten weeks; make the last four $1,000.
+  const quieter = payees.map((p) => (p.who.startsWith('Meatco') && p.date >= '2026-11-02' ? { ...p, netCents: 100000 } : p));
+  const out = runningCogs({ week, payees: quieter, payeesFrom: '2026-09-21', invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 50000 }] });
+  assert.equal(out.suppliers[0].usualCents, 100000);
+});
