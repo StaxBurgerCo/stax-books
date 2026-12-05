@@ -10,7 +10,7 @@ import { nightlyReport, datesBetween } from './nightly-close.mjs';
 import { payrollSnapshot } from './payroll-run.mjs';
 import { approvalKey } from './approvals.mjs';
 import { tillToBank } from './till-to-bank.mjs';
-import { settleFromHistory, historyNote } from './xero-history.mjs';
+import { settleFromHistory, historyNote, waitsOnPayee } from './xero-history.mjs';
 import { pileOf } from './week-costs.mjs';
 import { formatCents } from './money.mjs';
 
@@ -305,7 +305,19 @@ export function buildLiveSnapshot({ today, closes = {}, invoiceResults = [], pay
     // bill from a supplier with a year of history. Never for anything about bank details.
     // A bill Xero already holds is settled whatever Books would have asked about it, the same as on the Invoices page.
     const settled = (forOwner || r.kind === 'invoice') && !aboutBank ? settleFromHistory(r, deposits[store]?.history ?? null) : null;
-    const answered = settled && (settled.state === 'in-xero' || (forOwner && ['regular', 'statement-agrees'].includes(settled.state)));
+    const answered = settled && (settled.state === 'in-xero' || ((forOwner || waitsOnPayee(d)) && ['regular', 'statement-agrees'].includes(settled.state)));
+    // A finished week's cost of goods is what Xero holds. Goods Books has read for that week that Xero does not hold yet are named on the
+    // week, so a figure that is still short says so. Nothing is added to the figure itself.
+    if ((r.kind === 'invoice' || r.kind === 'credit-note') && goods && Number.isInteger(r.invoice?.totalCents) && deposits[store]?.history && !openDay) {
+      const date = String(r.invoice.date ?? '').slice(0, 10), week = (stores[store].payWeeks ?? []).find((w) => date >= w.weekStart && date <= w.weekEnd);
+      const inXero = week ? settleFromHistory(r, deposits[store].history) : null;
+      if (week && !(inXero && /^in-xero/.test(inXero.state))) {
+        const ex = (r.kind === 'credit-note' ? -1 : 1) * (r.invoice.totalCents - (Number.isInteger(r.invoice.gstCents) ? r.invoice.gstCents : 0));
+        week.notInXero ??= { count: 0, cents: 0, list: [] };
+        week.notInXero.count += 1; week.notInXero.cents += ex;
+        if (week.notInXero.list.length < 12) week.notInXero.list.push({ who, ref: r.invoice.number ?? null, date, cents: ex });
+      }
+    }
     if (answered) forOwner = false;
     const ready = decided === 'approved' ? true : decided === 'set-aside' ? false : answered ? true : d ? d.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') : r.bill?.status === 'ready';
     // A filed paper (a second copy, a shop receipt already paid at the counter) is neither waiting to be entered nor held.

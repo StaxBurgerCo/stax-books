@@ -88,3 +88,12 @@ test('self-settling: a looser name, a number with extra parts, a document Books 
     { state: 'statement-differs', why: '1 invoice on their statement is not in Xero (S-9, $40.00). 1 has a different amount in Xero (S-2: statement $260.00, Xero $250.00).' });
   assert.equal(settleFromHistory(st([row('PMT', 10000, 'payment')]), h), null);
 });
+
+test('a right bill that waits only on the payee list is settled when Xero knows the supplier as a regular', () => {
+  const waiting = (number, cents, over = {}) => ({ ...held(number, cents, null), decision: { action: 'enter-service-bill', ready: false, waitingOn: 'They are not on the confirmed payee list yet.', ...over } });
+  assert.equal(settleFromHistory(waiting('OM-OIL', 60000), history).state, 'regular');
+  assert.equal(settleFromHistory(waiting('OM-OIL', 250000), history).state, 'over-usual');
+  // Waiting on something else, or a supplier with a thin history: still held.
+  assert.equal(settleFromHistory(waiting('OM-OIL', 60000, { waitingOn: 'It has not been read as a statement yet.' }), history), null);
+  assert.equal(settleFromHistory({ ...waiting('N-9', 5000), issuer: { name: 'New Bloke', abn: '99888777666' } }, history), null);
+});
