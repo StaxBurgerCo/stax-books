@@ -421,7 +421,7 @@ function render() {
     let cos = 0, seen = 0, extras = 0;
     for (const k of ks) { const c = snap.stores[k].openWeek.cogs, p = paceFor([k]), cosOf = (w) => w.piles?.cosCents ?? w.cosCents, past = (snap.stores[k].payWeeks ?? []).filter((w) => w.final && w.salesCents > 0 && cosOf(w) != null).slice(-4);
       const own = (c.countedCents ?? 0) + (c.expectedCents ?? 0), rate = past.length ? past.reduce((a, w) => a + cosOf(w), 0) / past.reduce((a, w) => a + w.salesCents, 0) : 0;
-      seen += c.countedCents ?? 0; cos += Math.max(own, p?.heading != null ? Math.round(p.heading * rate) : 0); extras += mid(past.map((w) => w.piles?.extrasCents).filter((x) => x != null)); }
+      seen += c.countedCents ?? 0; cos += rate > 0 && p?.heading != null ? Math.max(c.countedCents ?? 0, Math.round(p.heading * rate)) : own; extras += mid(past.map((w) => w.piles?.extrasCents).filter((x) => x != null)); }
     const wages = pace.days.reduce((a, d) => a + d.wages, 0), fixed = lastWeek.piles.fixedCents, before = pace.heading - wages - cos - fixed - extras, tax = Math.max(0, Math.round(before * 0.25));
     return { sales: pace.heading, wages, cos, seen, fixed, extras, before, tax, profit: before - tax };
   })();
@@ -602,7 +602,12 @@ function render() {
   })();
   // The profit sum under the bar: profit, less income tax, is the true profit.
   const calcLine = (before, tax, after) => `Profit ${W(before)} − income tax ${W(tax)} = <b style="color:hsl(var(--foreground))">true profit ${W(after)}</b>`;
-  const beCalc = !be ? null : running ? (headBefore == null ? null : `Heading for · ${calcLine(headBefore, runTax, runProfit)}`) : sel.trueCents != null && sel.afterTaxCents != null ? calcLine(sel.trueCents, sel.trueCents - sel.afterTaxCents, sel.afterTaxCents) : null;
+  // Over several weeks a store's losing weeks come off its winning ones before the 25% is taken, as its tax return does. Each store is its own company.
+  const blockTax = !many || running ? null : (() => { const ends = new Set(block.map((w) => w.weekEnd)); let tax = 0;
+    for (const k of ks) { const ws = (snap.stores[k].payWeeks ?? []).filter((w) => w.final && ends.has(w.weekEnd)); if (ws.length !== ends.size || !ws.every((w) => w.incomeTax)) return null;
+      tax += Math.max(0, Math.round(ws.reduce((a, w) => a + w.incomeTax.baseCents, 0) * ws[0].incomeTax.rateBp / 10000)); }
+    return tax; })();
+  const beCalc = !be ? null : running ? (headBefore == null ? null : `Heading for · ${calcLine(headBefore, runTax, runProfit)}`) : sel.trueCents != null && sel.afterTaxCents != null ? (() => { const tax = blockTax ?? sel.trueCents - sel.afterTaxCents; return calcLine(sel.trueCents, tax, sel.trueCents - tax); })() : null;
   const heroBlock = !sel ? '' : `<section class="card feature ${heroCents == null ? '' : `band ${heroCents >= 0 ? 'good' : 'crit'}`}" id="hero">
       <div class="label"><span>${be ? 'Break-even' : running ? (headBefore != null ? 'True profit · heading for' : 'True profit so far') : sel.trueCents != null ? 'True profit' : 'Profit before loans'} · ${period}</span></div>
       <div class="strong">${be ? be.big : W(heroCents)}</div>
