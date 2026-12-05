@@ -15,7 +15,7 @@ import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { createXero, xeroDay } from './xero.mjs';
 import { withLedger } from './xero-ledger.mjs';
 import { salesDeposits } from './till-to-bank.mjs';
-import { dailyCosts, dailyBankOut, costsByPayee, regularPayees, cosHeavyPayees, fixedShare } from './week-costs.mjs';
+import { dailyCosts, dailyBankOut, costsByPayee, unapprovedBills, regularPayees, cosHeavyPayees, fixedShare } from './week-costs.mjs';
 import { supplierHistory } from './xero-history.mjs';
 import { bankAllocation } from './bank-allocation.mjs';
 import { profitFromXero, profitPeriods, unreconciledSummary } from './xero-profit.mjs';
@@ -192,6 +192,8 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
           let yearBills = null;
           await part('history', async () => {
             yearBills = await client.bills({ modifiedSince: new Date(now() - 400 * 86400000).toISOString() });
+            // Bills in Xero and not approved yet, for the week in progress (from the same read: no extra Xero call).
+            saved[store].unapproved = unapprovedBills({ bills: yearBills, accounts, from: new Date(now() - 21 * 86400000).toISOString().slice(0, 10) });
             if (yearMoney) saved[store].history = supplierHistory({ bills: yearBills, contacts: await client.contacts(), moneyInAndOut: yearMoney, today });
           });
           // Who is paid regularly: the fixed costs. From a year of bills and bank lines; from the last 75 days when the year could not be read.

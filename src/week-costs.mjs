@@ -4,6 +4,7 @@
 // Nothing is spread or averaged: a monthly bill lands whole in the week it is dated.
 
 import { documentLines } from './xero-audit.mjs';
+import { xeroDay } from './xero.mjs';
 
 const GROUP = { DIRECTCOSTS: 'cos', EXPENSE: 'other', OVERHEADS: 'other' };
 const PAYROLL = /wage|salar|payroll|super/i;
@@ -60,6 +61,26 @@ export function dailyBankOut({ invoices = [], creditNotes = [], moneyInAndOut = 
     by.set(k, (by.get(k) ?? 0) + (group === 'gst' ? l.taxCents : l.debitCents));
   }
   return [...by].map(([k, netCents]) => ({ date: k.slice(0, 10), group: k.slice(11), netCents })).sort((a, b) => a.date.localeCompare(b.date) || a.group.localeCompare(b.group));
+}
+
+/**
+ * Bills that are in Xero but not approved yet (Draft, or Awaiting approval), by who and day, before GST. Dext drops a supplier's invoice
+ * into Xero as one of these, so it is an invoice that has arrived, never an estimate, but it is not in the books until it is approved.
+ * For the week in progress only (owner, 5 Dec 2026: "How does xero have them in bills but you don't have them?").
+ * @returns {Array<{ date, who, netCents, status: 'draft' | 'awaiting approval', group: 'cos' | 'other' | null }>}  group null: no account on the bill yet
+ */
+export function unapprovedBills({ bills = [], accounts = [], from }) {
+  const kind = new Map(accounts.filter((a) => a.Code && GROUP[a.Type] && !PAYROLL.test(a.Name ?? '')).map((a) => [String(a.Code), GROUP[a.Type]]));
+  const cents = (v) => Math.round(Number(v ?? 0) * 100), out = [];
+  for (const b of bills) {
+    if (b?.Type !== 'ACCPAY' || !['DRAFT', 'SUBMITTED'].includes(b.Status)) continue;
+    const date = xeroDay(b.DateString ?? b.Date); if (!date || (from && date < from)) continue;
+    const net = Number.isFinite(Number(b.SubTotal)) ? cents(b.SubTotal) : cents(b.Total) - cents(b.TotalTax);
+    if (!Number.isInteger(net) || net === 0) continue;
+    const groups = new Set((b.LineItems ?? []).map((l) => kind.get(String(l.AccountCode ?? ''))).filter(Boolean));
+    out.push({ date, who: plainPayee(b.Contact?.Name ?? '').slice(0, 60) || 'No name in Xero', netCents: net, status: b.Status === 'DRAFT' ? 'draft' : 'awaiting approval', group: groups.size === 1 ? [...groups][0] : groups.has('cos') ? 'cos' : null });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date) || b.netCents - a.netCents);
 }
 
 /**
