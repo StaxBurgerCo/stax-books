@@ -7,6 +7,9 @@
 //     the same services and is otherwise dropped. Whatever comes back is data: it goes to the same reader and checks as an attachment.
 
 const ALLOWED = ['tradifyhq.com', 'tradify.com', 'myob.com'];
+// Added by the owner's second yes (5 Dec 2026): where Tradify's invoice emails really point. Invoice pages only: nothing on this host is
+// opened unless its path starts with /invoice/.
+const INVOICE_PAGES_ONLY = ['tradehq.com.au'];
 const MAX_BYTES = 8 * 1024 * 1024, MAX_HOPS = 4, MAX_LINKS = 5, TIMEOUT_MS = 20000;
 
 /** True for an https address on one of the invoicing services (the host itself or a sub-domain of it), with no sign-in details in it. */
@@ -14,8 +17,8 @@ export function allowedLink(address) {
   let url;
   try { url = new URL(String(address)); } catch { return false; }
   if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return false;
-  const host = url.hostname.toLowerCase();
-  return ALLOWED.some((d) => host === d || host.endsWith(`.${d}`));
+  const host = url.hostname.toLowerCase(), on = (d) => host === d || host.endsWith(`.${d}`);
+  return ALLOWED.some(on) || (INVOICE_PAGES_ONLY.some(on) && url.pathname.startsWith('/invoice/'));
 }
 
 /** The allowed addresses in an email body or a web page, the likeliest invoice first. Text and HTML both work. */
@@ -93,7 +96,10 @@ export async function fetchLinkedInvoice({ text, fetcher = fetch }) {
     if (isPdf(got.bytes)) return asFile(got);
     // A page about the invoice: one look inside it for a PDF on the same services, and no further.
     if (got.type.includes('html') || got.bytes.subarray(0, 200).toString('latin1').includes('<')) {
-      const inside = invoiceLinks(got.bytes.subarray(0, 400000).toString('utf8')).filter((a) => a !== link && /pdf|download/i.test(a)).slice(0, 3);
+      // Addresses written in full, and ones written from the site's root ("/invoice/abc/pdf"), which belong to the page's own host.
+      const html = got.bytes.subarray(0, 400000).toString('utf8');
+      const own = [...html.matchAll(/["'`](\/[^"'`\s<>]{1,300})["'`]/g)].map((m) => { try { return new URL(m[1].replace(/&amp;/g, '&'), got.at).href; } catch { return ''; } });
+      const inside = invoiceLinks(`${html} ${own.join(' ')}`).filter((a) => a !== link && a !== got.at && /pdf|download/i.test(a)).slice(0, 3);
       for (const next of inside) {
         try { const pdf = await get(next, fetcher); if (!pdf.why && isPdf(pdf.bytes)) return asFile(pdf); } catch { /* the next one is tried */ }
       }

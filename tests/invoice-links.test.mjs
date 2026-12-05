@@ -64,3 +64,15 @@ test('a button that does something (already paid, accept, pay) is never followed
   const text = 'https://app.tradifyhq.com/invoice/Abc123456789xyz?utm_source=x&utm_medium=email https://app.tradifyhq.com/invoice/Abc123456789xyz?utm_source=x&already_paid=1 https://app.tradifyhq.com/invoice/Abc123456789xyz/accept https://app.tradifyhq.com/pay/Abc123456789xyz https://www.tradifyhq.com/?utm_source=x';
   assert.deepEqual(invoiceLinks(text), ['https://app.tradifyhq.com/invoice/Abc123456789xyz?utm_source=x&utm_medium=email']);
 });
+
+test('the invoice button site: invoice pages only, and a PDF address written from the site root is found', async () => {
+  assert.equal(allowedLink('https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x'), true);
+  for (const bad of ['https://tradehq.com.au/', 'https://tradehq.com.au/login', 'https://tradehq.com.au/files/x.pdf', 'http://tradehq.com.au/invoice/x', 'https://tradehq.com.au.evil.example/invoice/x']) assert.equal(allowedLink(bad), false, bad);
+  const text = 'https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x&already_paid=1 https://www.tradifyhq.com/?utm_source=x';
+  assert.deepEqual(invoiceLinks(text), ['https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x']);
+  const site = web({ 'https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x': answer(200, '<html><a href="/invoice/Abc123456789xyz/pdf">Download PDF</a><a href="/invoice/Abc123456789xyz/pay">Pay now</a><a href="/files/other.pdf">x</a></html>', { 'content-type': 'text/html' }),
+    'https://tradehq.com.au/invoice/Abc123456789xyz/pdf': answer(200, pdf, { 'content-type': 'application/pdf' }) });
+  const got = await fetchLinkedInvoice({ text, fetcher: site.fetcher });
+  assert.equal(got.file.viaLink, 'tradehq.com.au');
+  assert.deepEqual(site.asked.map(([u]) => u), ['https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x', 'https://tradehq.com.au/invoice/Abc123456789xyz/pdf']);
+});
