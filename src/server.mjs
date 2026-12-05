@@ -770,7 +770,7 @@ const BILL_STATE = { entered: ['Entered in Xero', 'good'], 'in-xero': ['Already 
 const HELD_WORD = { 'unknown-supplier': 'supplier not known', 'no-order': 'no Workforce order', 'line-sum': 'line does not add up', 'not-ordered': 'item not on the order', 'over-cap': 'over the cap', 'new-sender': 'new sending address', 'supplier-not-confirmed': 'supplier not confirmed', duplicate: 'copy' };
 const invoicesPage = (results, job, entered = [], history = {}) => {
   // A notice or promotion with nothing attached is not something that might be an invoice: left out of the list and its counts.
-  results = results.filter((r) => !(r.kind === 'ignored' && r.noise === true));
+  results = results.filter((r) => r.noise !== true);
   const tally = (values) => { const m = new Map(); for (const v of values) if (v) m.set(v, (m.get(v) ?? 0) + 1); return [...m].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(' · '); };
   // One answer per row, used by the row's pill and by the totals, so the two can never disagree.
   const judge = (r) => {
