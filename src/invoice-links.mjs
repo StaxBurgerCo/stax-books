@@ -50,7 +50,15 @@ function pageShape(html, at) {
   const hosts = new Set(), paths = new Set();
   for (const m of html.matchAll(/https:\/\/([a-z0-9.-]+)/gi)) { if (hosts.size < 15) hosts.add(m[1].toLowerCase()); }
   for (const m of html.matchAll(/["'`]((?:https:\/\/[a-z0-9.-]+)?\/[^"'`\s<>]{0,200}?(?:pdf|download|document|invoice)[^"'`\s<>]{0,100})["'`]/gi)) { const s = linkShape(m[1], at); if (s && paths.size < 12) paths.add(s); }
-  return { page: linkShape(at), bytes: html.length, title: (/<title[^>]*>([^<]{0,60})/i.exec(html)?.[1] ?? '').replace(/[^a-z |-]/gi, '').trim().slice(0, 40), hosts: [...hosts], paths: [...paths] };
+  // Every full address in the page by shape, so a file kept on a storage host shows up. On Amazon storage the first piece of the path is
+  // the bucket's name (not a token), so it is kept as written; whether the address is signed shows in its query key names.
+  const all = new Set();
+  for (const m of html.matchAll(/https:\/\/[^\s"'`<>)\\]+/gi)) {
+    const address = m[0].replace(/&amp;/g, '&'); let shape = linkShape(address); if (!shape) continue;
+    try { const u = new URL(address); if (/(^|\.)amazonaws\.com$/i.test(u.hostname)) { const [, bucket, ...rest] = u.pathname.split('/'); shape = `${u.hostname}/${String(bucket ?? '').slice(0, 40)}/${rest.map((p) => (/\.[a-z0-9]{2,4}$/i.test(p) ? `{id}${p.slice(p.lastIndexOf('.'))}` : '{id}')).join('/')}${[...u.searchParams.keys()].length ? `?${[...u.searchParams.keys()].slice(0, 8).join('&')}` : ''}`.slice(0, 200); } } catch { /* shape as it is */ }
+    if (all.size < 25 && !/fonts\.|fontawesome|googletagmanager|google\.com|stripe\.com|cdnjs\./i.test(shape)) all.add(shape);
+  }
+  return { page: linkShape(at), bytes: html.length, all: [...all], title: (/<title[^>]*>([^<]{0,60})/i.exec(html)?.[1] ?? '').replace(/[^a-z |-]/gi, '').trim().slice(0, 40), hosts: [...hosts], paths: [...paths] };
 }
 
 const isPdf = (bytes) => bytes.length > 1000 && bytes.subarray(0, 5).toString('latin1') === '%PDF-';

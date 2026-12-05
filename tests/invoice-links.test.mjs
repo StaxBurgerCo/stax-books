@@ -76,3 +76,11 @@ test('the invoice button site: invoice pages only, and a PDF address written fro
   assert.equal(got.file.viaLink, 'tradehq.com.au');
   assert.deepEqual(site.asked.map(([u]) => u), ['https://tradehq.com.au/invoice/Abc123456789xyz?utm_source=x', 'https://tradehq.com.au/invoice/Abc123456789xyz/pdf']);
 });
+
+test('a page that keeps its PDF on a storage host shows that address by shape: bucket kept, file name and signature values gone', async () => {
+  const page = web({ 'https://tradehq.com.au/invoice/Abc123456789xyz': answer(200, '<html><script>PDFObject.embed("https://s3.us-west-1.amazonaws.com/made-up-bucket/acct9988/Invoice-MadeUp-123.pdf?X-Amz-Signature=SECRETsig&X-Amz-Expires=600", "#v")</script></html>', { 'content-type': 'text/html' }) });
+  const got = await fetchLinkedInvoice({ text: 'https://tradehq.com.au/invoice/Abc123456789xyz', fetcher: page.fetcher });
+  assert.deepEqual([got.file, page.asked.length], [null, 1]); // the storage host is not allowed, so it is never opened
+  assert.deepEqual(got.seen.all, ['s3.us-west-1.amazonaws.com/made-up-bucket/{id}/{id}.pdf?X-Amz-Signature&X-Amz-Expires']);
+  assert.doesNotMatch(JSON.stringify(got.seen), /SECRET|MadeUp|9988/);
+});
