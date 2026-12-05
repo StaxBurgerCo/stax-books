@@ -142,6 +142,13 @@ export function historyNote(result, history) {
 /** True for a bill that is right and waits only on the supplier being on the confirmed payee list. That list guards payments, not bills. */
 export const waitsOnPayee = (decision) => decision?.ready === false && /payee list/.test(decision?.waitingOn ?? '') && (decision.action === 'enter-bill' || decision.action === 'enter-service-bill');
 
+/** True when this store's Xero holds a bill with this number for the supplier a result is from. */
+export function xeroHolds(result, history, number = result?.invoice?.number) {
+  if (!history || !number) return false;
+  const key = numberKey(number);
+  return suppliersFor(result, history).some((s) => billIn(history, s.id, number)) || (key.length >= 5 && Object.keys(history.bills).filter((k) => k.endsWith(`|${key}`)).length === 1);
+}
+
 // One business entered twice in Xero under the same name (no two different ABNs between them) has one history: its bills add up.
 const oneBusiness = (found) => {
   if (found.length === 1) return found[0];

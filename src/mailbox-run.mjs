@@ -5,7 +5,10 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { readInbox, rememberPrices, subjectSaysStatement, noAttachment } from './mailbox-invoices.mjs';
-import { supplierQuery, sendSupplierQuery } from './mailbox-send.mjs';
+import { supplierQuery, sendSupplierQuery, resendRequest } from './mailbox-send.mjs';
+import { forwardToDext, dextAddress, dextKey, DEXT_DOMAIN } from './dext-forward.mjs';
+import { mayWrite } from './guard.mjs';
+import { xeroHolds } from './xero-history.mjs';
 
 const FIRST_LOOK_BACK_DAYS = 14;
 
@@ -26,6 +29,7 @@ export function openInvoiceStore(path = ':memory:') {
       status TEXT, for_owner INTEGER NOT NULL, body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS mail_strikes (key TEXT PRIMARY KEY, count INTEGER NOT NULL, first_at TEXT NOT NULL, last_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS one_offs (name TEXT PRIMARY KEY, at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS kept_values (name TEXT PRIMARY KEY, value TEXT NOT NULL, at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS mail_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, summary TEXT NOT NULL);
   `);
   const set = (table) => {
@@ -38,6 +42,11 @@ export function openInvoiceStore(path = ':memory:') {
   const addRun = db.prepare('INSERT INTO mail_runs (at, summary) VALUES (?, ?)'), lastRun = db.prepare('SELECT * FROM mail_runs ORDER BY id DESC LIMIT 1');
   return {
     db, seen: set('mail_seen'), sent: set('mail_sent'),
+    /** Small facts worked out once and kept (a store's Dext address found in its own mail). */
+    kept: {
+      get: (name) => db.prepare('SELECT value, at FROM kept_values WHERE name = ?').get(name) ?? null,
+      set: (name, value, at = new Date().toISOString()) => { db.prepare('INSERT INTO kept_values (name, value, at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, at = excluded.at').run(name, String(value), at); },
+    },
     /** Emails that failed to be read: how often and since when, so one bad email is not paid for every 15 minutes for ever. */
     strikes: {
       get: (key) => { const r = db.prepare('SELECT count, first_at, last_at FROM mail_strikes WHERE key = ?').get(key); return r ? { count: r.count, firstAt: r.first_at, lastAt: r.last_at } : null; },
@@ -185,8 +194,26 @@ export function openInvoiceStore(path = ':memory:') {
  *   store             from openInvoiceStore
  *   audit, settings   the audit log and the Books settings (mode, paused)
  */
-export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, audit, settings, fetcher = fetch, now = () => Date.now(), linkReader = null }) {
+export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, audit, settings, fetcher = fetch, now = () => Date.now(), linkReader = null, dextAddresses = {}, historyOf = async () => null }) {
   let running = false, timer = null;
+
+  // Where a store's Dext email-in address comes from: the host's setting, else the one address at Dext's domain that the store's own
+  // mailbox has written to (looked for at most once a day). Two different addresses in the mail settle nothing.
+  async function dextFor(box) {
+    const set = dextAddress(dextAddresses[box.store]);
+    if (set) return { address: set, from: 'set' };
+    const kept = store.kept?.get(`dext|${box.store}`);
+    if (kept && dextAddress(kept.value)) return { address: kept.value, from: 'found in the mailbox' };
+    const looked = store.kept?.get(`dext-looked|${box.store}`);
+    if (!box.addressesAt || (looked && now() - Date.parse(looked.at) < 86400000)) return { address: null, from: looked?.value ?? 'not looked for' };
+    let found = [];
+    try { found = (await box.addressesAt(DEXT_DOMAIN)).map(dextAddress).filter(Boolean); } catch { return { address: null, from: 'the mailbox could not be searched' }; }
+    const at = new Date(now()).toISOString();
+    if (found.length === 1) { store.kept.set(`dext|${box.store}`, found[0], at); return { address: found[0], from: 'found in the mailbox' }; }
+    const why = found.length ? `${found.length} different Dext addresses in the mailbox` : 'no Dext address in the mailbox';
+    store.kept.set(`dext-looked|${box.store}`, why, at);
+    return { address: null, from: why };
+  }
 
   async function runOnce() {
     if (running) return { skipped: 'the last run is still going' };
@@ -230,7 +257,25 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
       const started = new Date(now()).toISOString();
       // Each email's results are kept the moment it is handled (store.keep), not at the end of the run: a run can take
       // many minutes, and a new release restarts the service in the middle of one.
-      const out = await readInbox({ mailboxes: connected, reader, audit, settings, seen: store.seen, since, linkReader,
+      // Invoices that came as a link are passed on to Dext with the PDF Books fetched, unless Xero already holds them.
+      const dext = { forwarded: 0 }, history = {};
+      for (const box of connected.filter((m) => !m.photos && m.store)) {
+        history[box.store] = await historyOf(box.store).catch(() => null);
+        const where = await dextFor(box);
+        const on = mayWrite({ settings, store: box.store, kind: 'email', action: 'forward-to-dext' }).allowed;
+        dext[box.store] = { address: where.address, from: where.from, on };
+        // Link invoices read before this was switched on are read once more so the PDF is in hand. Only while a send can really happen.
+        if (on && where.address && linkReader && history[box.store]) store.forgetEmails((r) => r.store === box.store && r.kind === 'invoice' && r.viaLink && !r.freezeSupplier && r.invoice?.number && !store.sent.has(dextKey(r)) && !xeroHolds(r, history[box.store]), 'linked invoices read again to pass them on to Dext', now());
+      }
+      const onLinkFile = async ({ box, file, found }) => {
+        const where = dext[box.store];
+        for (const result of found.filter((r) => r.kind === 'invoice' && r.invoice?.number && !r.freezeSupplier)) {
+          if (!where?.address || !history[box.store] || xeroHolds(result, history[box.store])) continue;
+          try { const outcome = await forwardToDext({ mailbox: box, to: where.address, file, result, settings, audit, sent: store.sent, fetcher }); if (outcome.done) dext.forwarded += 1; }
+          catch (error) { audit?.record({ store: box.store, action: 'failed:forward-to-dext', mode: settings.mode, detail: { number: result.invoice.number, error: String(error?.message ?? error) } }); }
+        }
+      };
+      const out = await readInbox({ mailboxes: connected, reader, audit, settings, seen: store.seen, since, linkReader, onLinkFile,
         keep: ({ key, found }) => store.keep(key, found, started), strikes: store.strikes, now,
         books: { ...books, lastPrices, readFiles, knownInvoices: [...(books.knownInvoices ?? []), ...knownInvoices], usedOrderIds: new Set([...(books.usedOrderIds ?? []), ...usedOrderIds]) } });
       let queries = 0, sent = 0;
@@ -247,10 +292,33 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
           audit?.record({ store: result.store ?? undefined, action: 'failed:supplier-query', mode: settings.mode, detail: { supplier: result.supplier?.name ?? null, number: result.invoice?.number ?? null, error: String(error?.message ?? error) } });
         }
       }
+      // A statement that lists invoices Stax never received: the supplier is asked once per invoice to send them again. Statements already
+      // held are looked at too (the newest per supplier and store), so one read before this was switched on is not lost.
+      let resendAsked = 0;
+      try {
+        const rows = store.list(400), arrived = new Set(rows.filter((r) => r.kind === 'invoice' && r.invoice?.number).map((r) => `${r.store}|${String(r.invoice.number).replace(/[^a-z0-9]/gi, '').toLowerCase()}`));
+        const newest = new Map();
+        for (const r of [...out.results, ...rows]) { if (r.kind !== 'statement' || !r.supplier?.id || !r.store) continue; const k = `${r.store}|${r.supplier.id}`; if (!newest.has(k)) newest.set(k, r); }
+        for (const result of newest.values()) {
+          if (Date.parse(result.at ?? result.message?.receivedAt ?? '') < now() - 45 * 86400000) continue;
+          const box = connected.find((m) => m.store === result.store && !m.photos);
+          if (!box) continue;
+          history[result.store] ??= await historyOf(result.store).catch(() => null);
+          // With no read of Xero to check against, nobody is asked: Dext may already have entered the invoice.
+          if (!history[result.store]) continue;
+          const have = (reference) => arrived.has(`${result.store}|${String(reference).replace(/[^a-z0-9]/gi, '').toLowerCase()}`) || xeroHolds(result, history[result.store], reference);
+          const { email } = resendRequest(result, books.suppliers?.[result.supplier.id], { sent: store.sent, have });
+          if (!email) continue;
+          const outcome = await sendSupplierQuery({ mailbox: box, email, store: result.store, settings, audit, sent: store.sent, fetcher, action: 'ask-resend' });
+          if (outcome.done) resendAsked += email.keys.length;
+        }
+      } catch (error) { audit?.record({ action: 'failed:ask-resend', mode: settings.mode, detail: { error: String(error?.message ?? error) } }); }
       // The next run looks again from a day before this one started: emails can land late, and "seen" stops repeats.
       const summary = { read: out.read, found: out.results.length, ready: out.results.filter((r) => r.bill?.status === 'ready').length,
         held: out.results.filter((r) => r.bill?.status === 'held' || r.kind === 'unreadable').length, forOwner: out.results.filter((r) => r.forOwner).length,
-        supplierQueries: queries, sent, stopped: out.stopped,
+        supplierQueries: queries, sent, stopped: out.stopped, resendAsked,
+        // Where each store stands on passing link invoices to Dext. The address itself is never written here.
+        dext: { forwarded: dext.forwarded, ...Object.fromEntries(Object.entries(dext).filter(([k]) => k !== 'forwarded').map(([k, v]) => [k, { address: v.address ? 'yes' : 'no', from: v.from, on: v.on }])) },
         // A mailbox with more emails than one run lists: start the next run at the last one listed, so none is skipped.
         readFrom: out.stopped || out.waiting ? since : new Date(Math.min(now() - 86400000, Date.parse(out.more ?? '') || Infinity)).toISOString() };
       store.recordRun(summary, started);

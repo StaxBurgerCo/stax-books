@@ -285,7 +285,7 @@ const setUpFault = (error) => error instanceof ReaderError && ['key', 'request',
  *          run must start from, so the rest are not skipped.
  * @returns {Promise<{ results: Array, read: number, stopped: string|null, more: string|null }>}
  */
-export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since, keep = null, limit = 1000, strikes = memoryStrikes(), now = () => Date.now(), linkReader = null }) {
+export async function readInbox({ onLinkFile = null, mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since, keep = null, limit = 1000, strikes = memoryStrikes(), now = () => Date.now(), linkReader = null }) {
   const results = [];
   let read = 0, stopped = null, more = null, readerWorked = false, waiting = 0;
   const suspects = [];
@@ -322,6 +322,8 @@ export async function readInbox({ mailboxes, mailbox, reader, books, seen = memo
         }
         const found = await processMessage({ message, files, reader, books });
         if (link?.file) for (const r of found) r.viaLink = link.file.viaLink;
+        // The fetched PDF is handed on once (to be passed to Dext); a failure there never loses the read.
+        if (link?.file && onLinkFile) { try { await onLinkFile({ box, file: link.file, found }); } catch { /* logged by the caller */ } }
         else if (link) for (const r of found) if (r.kind === 'ignored') { r.linkTried = link.why; if (link.seen) r.linkSeen = link.seen; r.summary = `${String(r.summary).replace(/ Books reads attachments only\.$/, '')} Books opened the link: ${link.why}.`; }
         if (keep) await keep({ key, found, message }); else seen.add(key);
         strikes.clear(key);

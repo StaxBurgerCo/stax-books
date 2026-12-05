@@ -12,6 +12,8 @@ export function loadSettings(env = process.env) {
     paused: (env.BOOKS_PAUSED ?? 'false').toLowerCase() === 'true', // the off switch
     pausedStores: (env.BOOKS_PAUSED_STORES ?? '').split(',').map((s) => s.trim()).filter(Boolean),
     payDay: Number(env.BOOKS_PAY_DAY ?? 2), // 0 Sunday .. 2 Tuesday
+    // Emails the owner has switched on by name while everything else stays as it is (5 Dec 2026). Only these two can be named.
+    liveEmails: (env.BOOKS_LIVE_EMAILS ?? '').split(',').map((s) => s.trim()).filter((s) => ['forward-to-dext', 'ask-resend'].includes(s)),
   };
 }
 
@@ -19,8 +21,9 @@ export function loadSettings(env = process.env) {
  * Decide whether a write may happen right now.
  * @returns {{ allowed: boolean, reason: string }}
  */
-export function mayWrite({ settings, store, kind, tenant }) {
-  if (settings.mode !== 'live') return { allowed: false, reason: `mode is ${settings.mode}, nothing is written` };
+export function mayWrite({ settings, store, kind, tenant, action }) {
+  const named = kind === 'email' && (settings.liveEmails ?? []).includes(action);
+  if (settings.mode !== 'live' && !named) return { allowed: false, reason: `mode is ${settings.mode}, nothing is written` };
   if (settings.paused) return { allowed: false, reason: 'the off switch is on' };
   if (store && settings.pausedStores.includes(store)) return { allowed: false, reason: `${store} is paused` };
   if (kind === 'xero') {
@@ -43,7 +46,7 @@ export function mayWrite({ settings, store, kind, tenant }) {
  * logged as "would do" and `run` is never called.
  */
 export async function guardedWrite({ settings, audit, store, kind, action, detail, tenant, run }) {
-  const gate = mayWrite({ settings, store, kind, tenant });
+  const gate = mayWrite({ settings, store, kind, tenant, action });
   if (!gate.allowed) {
     audit.record({ store, action: `would:${action}`, mode: settings.mode, detail: { ...detail, notDone: gate.reason } });
     return { done: false, reason: gate.reason };

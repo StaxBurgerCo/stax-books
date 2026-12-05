@@ -198,6 +198,15 @@ export function createMailbox({ config, tokens, fetcher = fetch, mailbox, store 
       return out.slice(0, limit);
     },
 
+    /** Addresses at one domain that this mailbox has written to or been copied with (a search of its own mail). Read only. */
+    async addressesAt(domain) {
+      if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(String(domain))) throw new MailboxError('refused', 'Not a domain.');
+      const page = await graphGet(`${root}/messages?${new URLSearchParams({ $search: `"${domain}"`, $select: 'toRecipients,ccRecipients', $top: '50' })}`);
+      const found = new Set();
+      for (const m of page.value ?? []) for (const r of [...(m.toRecipients ?? []), ...(m.ccRecipients ?? [])]) { const a = String(r?.emailAddress?.address ?? '').toLowerCase(); if (a.endsWith(`@${domain}`)) found.add(a); }
+      return [...found];
+    },
+
     /** The PDF and image attachments of one message, as base64. Other files are listed in `skipped`. */
     async attachments(messageId) {
       const page = await graphGet(`${root}/messages/${encodeURIComponent(messageId)}/attachments`);
