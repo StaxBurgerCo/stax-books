@@ -325,7 +325,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
     status() {
       const run = invoices?.status() ?? null;
       // Where passing link invoices to Dext stands, per store. Never the address itself.
-      const dextNote = (r) => (r?.dext ? ` Dext: ${[['prospect', 'Prospect'], ['grove', 'Golden Grove']].filter(([k]) => r.dext[k]).map(([k, n]) => `${n} ${r.dext[k].address === 'yes' ? `address ${r.dext[k].from}` : `no address (${r.dext[k].from})`}, sending ${r.dext[k].on ? 'on' : 'off'}`).join('; ')}. ${r.dext.forwarded} passed on, ${r.resendAsked ?? 0} resend${(r.resendAsked ?? 0) === 1 ? '' : 's'} asked.` : '');
+      const dextNote = (r) => (r?.dext ? ` Dext: ${[['prospect', 'Prospect'], ['grove', 'Golden Grove']].filter(([k]) => r.dext[k]).map(([k, n]) => `${n} ${r.dext[k].address === 'yes' ? `address ${r.dext[k].from}` : `no address (${r.dext[k].from})`}, sending ${r.dext[k].on ? 'on' : 'off'}`).join('; ')}. ${r.dext.forwarded} passed on, ${r.resendAsked ?? 0} resend${(r.resendAsked ?? 0) === 1 ? '' : 's'} asked${r.lastDay ? `; in the last day ${r.lastDay.passedOn} passed on, ${r.lastDay.resendsAsked} asked` : ''}.` : '');
       const invoiceLine = !mail ? ['waiting', 'The accounts mailboxes are not set up yet.']
         : !Object.values(mail).some((m) => m.status().connected) ? ['waiting', 'No mailbox is connected yet.']
         : !reader.enabled ? ['waiting', 'Invoice reading is not set up yet.']

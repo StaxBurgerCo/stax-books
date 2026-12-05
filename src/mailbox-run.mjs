@@ -66,7 +66,13 @@ export function openInvoiceStore(path = ':memory:') {
       catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     /** Newest first. */
-    list(limit = 200) { return rows.all(limit).map((r) => ({ id: r.id, at: r.at, ...JSON.parse(r.body) })); },
+    list(limit = 200) {
+      // An invoice that came as a link carries when its PDF was passed on to Dext (dextSent), read from the record of what was sent.
+      const when = db.prepare('SELECT at FROM mail_sent WHERE key = ?');
+      return rows.all(limit).map((r) => { const body = JSON.parse(r.body); const sentAt = body.kind === 'invoice' && body.viaLink && body.invoice?.number ? when.get(dextKey(body))?.at ?? null : null; return { id: r.id, at: r.at, ...body, ...(sentAt ? { dextSent: sentAt } : {}) }; });
+    },
+    /** How many emails of one kind have gone since a time ('dext|' or 'resend|'). */
+    sentSince: (prefix, since) => db.prepare('SELECT COUNT(*) AS n FROM mail_sent WHERE key LIKE ? AND at >= ?').get(`${prefix}%`, since).n,
     /** Invoices already entered, for catching copies, and the orders already taken by a ready bill. */
     known() {
       const knownInvoices = [], usedOrderIds = new Set(), lastPrices = {};
@@ -321,6 +327,8 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
       const summary = { read: out.read, found: out.results.length, ready: out.results.filter((r) => r.bill?.status === 'ready').length,
         held: out.results.filter((r) => r.bill?.status === 'held' || r.kind === 'unreadable').length, forOwner: out.results.filter((r) => r.forOwner).length,
         supplierQueries: queries, sent, stopped: out.stopped, resendAsked,
+        // The same two counts over the last 24 hours, so a send in an earlier run still shows.
+        lastDay: { passedOn: store.sentSince?.('dext|', new Date(now() - 86400000).toISOString()) ?? 0, resendsAsked: store.sentSince?.('resend|', new Date(now() - 86400000).toISOString()) ?? 0 },
         // Where each store stands on passing link invoices to Dext. The address itself is never written here.
         dext: { forwarded: dext.forwarded, ...Object.fromEntries(Object.entries(dext).filter(([k]) => k !== 'forwarded' && k !== 'reread').map(([k, v]) => [k, { address: v.address ? 'yes' : 'no', from: v.from, on: v.on }])) },
         // A mailbox with more emails than one run lists: start the next run at the last one listed, so none is skipped.
