@@ -309,10 +309,14 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
         // After a restart only the stores whose saved read is older than five and three quarter hours, or incomplete, are read again: a deploy should not spend Xero's daily allowance.
         const boot = async () => {
           const had = await deposits.all();
-          const stale = SITES.filter((k) => !(had[k]?.at && now() - Date.parse(had[k].at) < 345 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular && had[k].fixedShare && had[k].fixedRule === 6));
+          const stale = SITES.filter((k) => !(had[k]?.at && now() - Date.parse(had[k].at) < 345 * 60000 && had[k].payees && had[k].history && had[k].allocation && had[k].regular && had[k].fixedShare && had[k].fixedRule === 6 && Array.isArray(had[k].unapproved)));
           const newest = SITES.map((k) => had[k]?.at).filter(Boolean).sort().at(-1) ?? null;
           if (newest) { depositsLast.at = newest; depositsLast.counts = Object.fromEntries(SITES.map((k) => [k, had[k]?.deposits?.length ?? 0])); }
           if (stale.length) run(stale);
+          // A read that was fresh at this restart is due six hours after it was made, not six hours after the restart: with several
+          // releases in a day the six-hour timer alone would keep starting again and the read would go stale.
+          const fresh = SITES.filter((k) => !stale.includes(k) && had[k]?.at);
+          if (fresh.length) setTimeout(() => run(fresh), Math.max(60000, Math.min(...fresh.map((k) => Date.parse(had[k].at))) + 6 * 3600000 - now())).unref?.();
         };
         setTimeout(() => { boot().catch(() => run()); }, 150000).unref?.();
         stops.push(() => clearInterval(timer));
