@@ -16,12 +16,13 @@ import { createXero, xeroDay } from './xero.mjs';
 import { withLedger } from './xero-ledger.mjs';
 import { salesDeposits } from './till-to-bank.mjs';
 import { dailyCosts, dailyBankOut, costsByPayee, unapprovedBills, regularPayees, cosHeavyPayees, fixedShare } from './week-costs.mjs';
-import { supplierHistory } from './xero-history.mjs';
+import { supplierHistory, abnsToCheck } from './xero-history.mjs';
 import { bankAllocation } from './bank-allocation.mjs';
 import { profitFromXero, profitPeriods, unreconciledSummary } from './xero-profit.mjs';
 import { xeroBillFor, contactFor, alreadyInXero } from './bill-entry.mjs';
 import { approvalKey } from './approvals.mjs';
 import { fetchLinkedInvoice } from './invoice-links.mjs';
+import { createAbnChecks } from './abn-lookup.mjs';
 
 const SITES = ['prospect', 'grove'];
 const adelaideToday = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Adelaide' }).format(new Date(ms));
@@ -46,11 +47,13 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
   const feedSet = Boolean(env.BOOKS_WORKFORCE_URL && env.BOOKS_WORKFORCE_FEED_TOKEN);
   const loadInvoiceBooks = workforceBooksLoader({ baseUrl: env.BOOKS_WORKFORCE_URL, token: env.BOOKS_WORKFORCE_FEED_TOKEN, payees: () => payees?.forChecks() ?? {}, limits, fetcher,
     onError: (error) => { last.feedError = String(error?.message ?? error); } });
+  // The public ABN register, for a printed ABN that is not the one on the supplier's Xero contact (abn-lookup.mjs).
+  const abnChecks = createAbnChecks({ file: `${dataDir}/abn-checks.json`, fetcher, now });
   const reader = createInvoiceReader({ apiKey: env.ANTHROPIC_API_KEY ?? '', fetcher });
   const invoiceStore = givenInvoiceStore ?? (mail ? openInvoiceStore(env.BOOKS_INVOICE_DB ?? `${dataDir}/invoices.sqlite`) : null);
   const invoices = mail ? createInvoiceRun({ mailboxes: [...Object.values(mail), ...photoBoxes], reader, store: invoiceStore, audit, settings, fetcher, now, linkReader: ({ text }) => fetchLinkedInvoice({ text, fetcher }),
     dextAddresses: { prospect: env.BOOKS_DEXT_PROSPECT, grove: env.BOOKS_DEXT_GROVE },
-    historyOf: async (store) => { try { return JSON.parse(await readFile(`${dataDir}/sales-deposits.json`, 'utf8'))[store]?.history ?? null; } catch { return null; } },
+    historyOf: async (store) => { try { const h = JSON.parse(await readFile(`${dataDir}/sales-deposits.json`, 'utf8'))[store]?.history ?? null; return h ? { ...h, abnChecks: await abnChecks.all() } : null; } catch { return null; } },
     loadInvoiceBooks: async () => { last.feedError = null; return loadInvoiceBooks(); } }) : null;
 
   // Till closes.
@@ -260,7 +263,12 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
       for (const site of SITES) closesBy[site] = closeStore ? (await closeStore.all(site)).map((c) => c.feed) : [];
       let pay = null;
       try { pay = JSON.parse(await readFile(`${dataDir}/payroll.json`, 'utf8')); } catch { /* no pay run checked yet */ }
-      return { today, closes: closesBy, invoiceResults: invoiceStore?.list(300) ?? [], payroll: pay, deposits: await deposits.all(), orders: weekOrders.orders, ordersAt: weekOrders.at };
+      // Each store's Xero history carries what the ABN register has said so far; anything still to look up is fetched behind this read.
+      const invoiceResults = invoiceStore?.list(300) ?? [], held = await deposits.all(), checks = await abnChecks.all();
+      const withChecks = Object.fromEntries(Object.entries(held ?? {}).map(([k, v]) => [k, v?.history ? { ...v, history: { ...v.history, abnChecks: checks } } : v]));
+      const pending = abnsToCheck(invoiceResults, Object.fromEntries(Object.entries(withChecks).map(([k, v]) => [k, v?.history ?? null]))).filter((a) => !checks[a]);
+      if (pending.length) abnChecks.ensure(pending);
+      return { today, closes: closesBy, invoiceResults, payroll: pay, deposits: withChecks, orders: weekOrders.orders, ordersAt: weekOrders.at };
     },
     /** After the confirmed payee list changes: invoices held only for that are read again on the next run. Returns how many. */
     payeesChanged: () => invoiceStore?.forgetWaitingOnPayees?.() ?? 0,
