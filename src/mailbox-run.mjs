@@ -66,7 +66,13 @@ export function openInvoiceStore(path = ':memory:') {
       catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     /** Newest first. */
-    list(limit = 200) { return rows.all(limit).map((r) => ({ id: r.id, at: r.at, ...JSON.parse(r.body) })); },
+    list(limit = 200) {
+      // An invoice that came as a link carries when its PDF was passed on to Dext (dextSent), read from the record of what was sent.
+      const when = db.prepare('SELECT at FROM mail_sent WHERE key = ?');
+      return rows.all(limit).map((r) => { const body = JSON.parse(r.body); const sentAt = body.kind === 'invoice' && body.viaLink && body.invoice?.number ? when.get(dextKey(body))?.at ?? null : null; return { id: r.id, at: r.at, ...body, ...(sentAt ? { dextSent: sentAt } : {}) }; });
+    },
+    /** How many emails of one kind have gone since a time ('dext|' or 'resend|'). */
+    sentSince: (prefix, since) => db.prepare('SELECT COUNT(*) AS n FROM mail_sent WHERE key LIKE ? AND at >= ?').get(`${prefix}%`, since).n,
     /** Invoices already entered, for catching copies, and the orders already taken by a ready bill. */
     known() {
       const knownInvoices = [], usedOrderIds = new Set(), lastPrices = {};
@@ -251,12 +257,7 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
       store.once?.('reread-bank-strays-2026-12-05', () => store.forgetEmails((r) => r.file && r.kind === 'invoice' && (r.check?.issues ?? []).some((i) => i.code === 'bank-details-changed'), 'invoices with a bank details alarm forgotten to be read twice', now()));
       // Bills held under rules mended the same day (a food line with no finer account, a known item added after the order) are read again once.
       store.once?.('reread-held-lines-2026-12-05', () => store.forgetEmails((r) => r.file && r.kind === 'invoice' && !r.freezeSupplier && !r.decision?.urgent && ((r.check?.issues ?? []).some((i) => i.code === 'not-ordered') || (r.bill?.lines ?? []).some((l) => l.account?.code && !(l.account.storeCodes ?? []).length)), 'invoices held on an unordered line or a missing account forgotten to be read again', now()));
-      const forgotten = (store.forgetRejectedReads?.() ?? 0) + (store.forgetSkippedStatements?.() ?? 0);
-      const { knownInvoices, usedOrderIds, lastPrices, readFiles } = store.known();
-      const since = new Date((forgotten ? 0 : Date.parse(store.lastRun()?.readFrom ?? '')) || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
-      const started = new Date(now()).toISOString();
-      // Each email's results are kept the moment it is handled (store.keep), not at the end of the run: a run can take
-      // many minutes, and a new release restarts the service in the middle of one.
+      // Before the look-back is worked out, so an email forgotten here is met again in this same run.
       // Invoices that came as a link are passed on to Dext with the PDF Books fetched, unless Xero already holds them.
       const dext = { forwarded: 0 }, history = {};
       for (const box of connected.filter((m) => !m.photos && m.store)) {
@@ -265,8 +266,17 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
         const on = mayWrite({ settings, store: box.store, kind: 'email', action: 'forward-to-dext' }).allowed;
         dext[box.store] = { address: where.address, from: where.from, on };
         // Link invoices read before this was switched on are read once more so the PDF is in hand. Only while a send can really happen.
-        if (on && where.address && linkReader && history[box.store]) store.forgetEmails((r) => r.store === box.store && r.kind === 'invoice' && r.viaLink && !r.freezeSupplier && r.invoice?.number && !store.sent.has(dextKey(r)) && !xeroHolds(r, history[box.store]), 'linked invoices read again to pass them on to Dext', now());
+        if (on && where.address && linkReader && history[box.store]) dext.reread = (dext.reread ?? 0) + store.forgetEmails((r) => r.store === box.store && r.kind === 'invoice' && r.viaLink && !r.freezeSupplier && r.invoice?.number && !store.sent.has(dextKey(r)) && !xeroHolds(r, history[box.store]), 'linked invoices read again to pass them on to Dext', now());
       }
+      // The first run with this switched on forgot Prospect's link invoices after the look-back was set, so they were never met again:
+      // one long look back brings them in (emails already seen cost nothing).
+      const lost = store.once?.('look-back-for-dext-2026-12-05', () => 1) ?? 0;
+      const forgotten = (store.forgetRejectedReads?.() ?? 0) + (store.forgetSkippedStatements?.() ?? 0) + (dext.reread ?? 0) + (Number(lost) || 0);
+      const { knownInvoices, usedOrderIds, lastPrices, readFiles } = store.known();
+      const since = new Date((forgotten ? 0 : Date.parse(store.lastRun()?.readFrom ?? '')) || now() - FIRST_LOOK_BACK_DAYS * 86400000).toISOString().replace(/\.\d+Z$/, 'Z');
+      const started = new Date(now()).toISOString();
+      // Each email's results are kept the moment it is handled (store.keep), not at the end of the run: a run can take
+      // many minutes, and a new release restarts the service in the middle of one.
       const onLinkFile = async ({ box, file, found }) => {
         const where = dext[box.store];
         for (const result of found.filter((r) => r.kind === 'invoice' && r.invoice?.number && !r.freezeSupplier)) {
@@ -317,8 +327,10 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
       const summary = { read: out.read, found: out.results.length, ready: out.results.filter((r) => r.bill?.status === 'ready').length,
         held: out.results.filter((r) => r.bill?.status === 'held' || r.kind === 'unreadable').length, forOwner: out.results.filter((r) => r.forOwner).length,
         supplierQueries: queries, sent, stopped: out.stopped, resendAsked,
+        // The same two counts over the last 24 hours, so a send in an earlier run still shows.
+        lastDay: { passedOn: store.sentSince?.('dext|', new Date(now() - 86400000).toISOString()) ?? 0, resendsAsked: store.sentSince?.('resend|', new Date(now() - 86400000).toISOString()) ?? 0 },
         // Where each store stands on passing link invoices to Dext. The address itself is never written here.
-        dext: { forwarded: dext.forwarded, ...Object.fromEntries(Object.entries(dext).filter(([k]) => k !== 'forwarded').map(([k, v]) => [k, { address: v.address ? 'yes' : 'no', from: v.from, on: v.on }])) },
+        dext: { forwarded: dext.forwarded, ...Object.fromEntries(Object.entries(dext).filter(([k]) => k !== 'forwarded' && k !== 'reread').map(([k, v]) => [k, { address: v.address ? 'yes' : 'no', from: v.from, on: v.on }])) },
         // A mailbox with more emails than one run lists: start the next run at the last one listed, so none is skipped.
         readFrom: out.stopped || out.waiting ? since : new Date(Math.min(now() - 86400000, Date.parse(out.more ?? '') || Infinity)).toISOString() };
       store.recordRun(summary, started);
