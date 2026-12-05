@@ -46,3 +46,9 @@ test('running COGS: over the target names the supplier furthest above its usual 
   assert.equal(runningCogs({ week: null }), null);
   assert.equal(supplierKey("Nice 'n' Fresh - South"), supplierKey('Nice n Fresh Pty Ltd'));
 });
+
+test('running COGS: a supplier paid now and then and not billed this week still puts its average week in what is to come', () => {
+  const out = runningCogs({ week, payees: [...payees, { who: 'Oneoff Sample', date: '2026-10-05', group: 'cos', netCents: 900000 }], payeesFrom: '2026-09-21', targetBp: 3500, invoices: [{ supplier: 'Meatco Sample', date: '2026-12-01', cents: 210000 }] });
+  // Bread every week ($300) and drinks every fourth week (three buys of $2,400 over ten weeks is $720 a week). The one-off buy is left out.
+  assert.deepEqual([out.expectedCents, out.expectedOccasionalCents], [30000 + 72000, 72000]);
+});

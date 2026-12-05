@@ -53,7 +53,12 @@ export function runningCogs({ week, invoices = [], orders = [], payees = [], pay
   const sum = (f) => suppliers.reduce((t, s) => t + f(s), 0);
   const invoicedCents = sum((s) => s.invoicedCents), onOrderCents = sum((s) => s.onOrderCents), stockCents = sum((s) => s.stockCents), countedCents = invoicedCents + onOrderCents - stockCents;
   // Suppliers bought from most weeks who have not shown up yet this week: their usual week is still to come.
-  const expectedCents = [...usual].filter(([k, u]) => !by.has(k) && weeks >= 4 && u.weeks.size / weeks >= 0.6).reduce((t, [k]) => t + usualOf(k), 0);
+  const regularCents = [...usual].filter(([k, u]) => !by.has(k) && weeks >= 4 && u.weeks.size / weeks >= 0.6).reduce((t, [k]) => t + usualOf(k), 0);
+  // Suppliers paid now and then (drinks by the fortnight, a monthly dry goods run) and not billed this week: the week still uses what they
+  // sold, so it carries their average week. Paid in at least two different weeks, so a one-off buy is not carried forward (owner, 5 Dec 2026:
+  // the week's profit "seems high"; the week was missing every goods supplier outside the weekly ones).
+  const occasionalCents = [...usual].filter(([k, u]) => !by.has(k) && weeks >= 4 && u.weeks.size >= 2 && u.weeks.size / weeks < 0.6).reduce((t, [k]) => t + usualOf(k), 0);
+  const expectedCents = regularCents + occasionalCents;
 
   const salesSoFarCents = week.days.reduce((t, d) => t + (d.closed ? d.salesCents ?? 0 : 0), 0);
   const open = week.days.filter((d) => !d.closed), headingCents = open.every((d) => Number.isInteger(d.forecastCents)) ? salesSoFarCents + open.reduce((t, d) => t + d.forecastCents, 0) : null;
@@ -61,7 +66,7 @@ export function runningCogs({ week, invoices = [], orders = [], payees = [], pay
   const roomCents = budgetCents === null ? null : budgetCents - countedCents;
   const state = budgetCents === null ? 'no-sales' : roomCents < 0 ? 'over' : roomCents < expectedCents ? 'tight' : 'ok';
   const over = suppliers.filter((s) => !s.stockCents && s.usualCents > 0).map((s) => ({ name: s.name, usualCents: s.usualCents, overUsualCents: s.invoicedCents + s.onOrderCents - s.usualCents })).sort((a, b) => b.overUsualCents - a.overUsualCents)[0];
-  return { targetBp, salesSoFarCents, headingCents, budgetCents, invoicedCents, onOrderCents, countedCents, stockCents, expectedCents, roomCents, state,
+  return { targetBp, salesSoFarCents, headingCents, budgetCents, invoicedCents, onOrderCents, countedCents, stockCents, expectedCents, expectedOccasionalCents: occasionalCents, roomCents, state,
     // A supplier a few dollars above its usual week is not a reason to trim: it has to be well over (15% and $150), seen live 4 Dec 2026.
     trim: state !== 'ok' && state !== 'no-sales' && over && over.overUsualCents >= 15000 && over.overUsualCents >= over.usualCents * 0.15 ? { name: over.name, overUsualCents: over.overUsualCents } : null, unpricedOrders,
     suppliers: suppliers.slice(0, 12).map(({ key, ...s }) => s) };
