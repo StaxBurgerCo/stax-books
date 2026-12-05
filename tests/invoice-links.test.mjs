@@ -2,7 +2,7 @@
 // All made up; nothing here touches the network.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allowedLink, invoiceLinks, fetchLinkedInvoice } from '../src/invoice-links.mjs';
+import { allowedLink, invoiceLinks, fetchLinkedInvoice, storedPdf } from '../src/invoice-links.mjs';
 
 const pdf = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(2000, 32)]);
 const answer = (status, body = '', headers = {}) => ({ status, ok: status >= 200 && status < 300, headers: { get: (k) => headers[k.toLowerCase()] ?? null }, arrayBuffer: async () => { const b = Buffer.from(body); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length); } });
@@ -83,4 +83,30 @@ test('a page that keeps its PDF on a storage host shows that address by shape: b
   assert.deepEqual([got.file, page.asked.length], [null, 1]); // the storage host is not allowed, so it is never opened
   assert.deepEqual(got.seen.all, ['s3.us-west-1.amazonaws.com/made-up-bucket/{id}/{id}.pdf?X-Amz-Signature&X-Amz-Expires']);
   assert.doesNotMatch(JSON.stringify(got.seen), /SECRET|MadeUp|9988/);
+});
+
+test('the PDF in Tradify\'s file store is read only from a tradehq invoice page, and nothing else on Amazon is', async () => {
+  const good = 'https://s3.us-west-1.amazonaws.com/attachments.tradehq.com/acct9988/Invoice-MadeUp-123.pdf?X-Amz-Signature=madeupsig&X-Amz-Expires=600';
+  assert.equal(storedPdf(good), true);
+  for (const bad of ['https://s3.us-west-1.amazonaws.com/made-up-bucket/a/b.pdf', 'https://s3.us-west-1.amazonaws.com/attachments.tradehq.com/a/b.html', 'https://s3.us-west-1.amazonaws.com/attachments.tradehq.com/../other/b.pdf', 'https://s3.us-west-1.amazonaws.com/attachments.tradehq.com/a/b.exe?x=.pdf', 'http://s3.us-west-1.amazonaws.com/attachments.tradehq.com/a/b.pdf', 'https://s3.us-east-1.amazonaws.com/attachments.tradehq.com/a/b.pdf', 'https://s3.us-west-1.amazonaws.com.evil.example/attachments.tradehq.com/a/b.pdf', 'https://attachments.tradehq.com/a/b.pdf'])
+    assert.equal(storedPdf(bad), false, bad);
+  assert.equal(allowedLink(good), false);
+  // From an email it is never opened.
+  const mail = web({ [good]: answer(200, pdf, { 'content-type': 'application/pdf' }) });
+  const fromMail = await fetchLinkedInvoice({ text: `Your invoice: ${good}`, fetcher: mail.fetcher });
+  assert.equal(fromMail.file, null); assert.deepEqual(mail.asked, []);
+  // From the invoice page it is, with its signed query untouched (written with &amp; or as JSON in the page).
+  for (const written of [good.replace(/&/g, '&amp;'), good.replace(/&/g, '\\u0026').replace(/\//g, '\\/')]) {
+    const site = web({ 'https://tradehq.com.au/invoice/Abc123456789xyz': answer(200, `<html><script>PDFObject.embed("${written}", "#v")</script><a href="https://s3.us-west-1.amazonaws.com/made-up-bucket/x.pdf">x</a></html>`, { 'content-type': 'text/html' }), [good]: answer(200, pdf, { 'content-type': 'application/pdf' }) });
+    const got = await fetchLinkedInvoice({ text: 'https://tradehq.com.au/invoice/Abc123456789xyz', fetcher: site.fetcher });
+    assert.deepEqual([got.file.kind, got.file.viaLink], ['pdf', 'tradehq.com.au']);
+    assert.deepEqual(site.asked, [['https://tradehq.com.au/invoice/Abc123456789xyz', 'GET', 'manual'], [good, 'GET', 'manual']]);
+  }
+  // A store address that is not a PDF inside, or that redirects out of the store, is dropped.
+  const html = web({ 'https://tradehq.com.au/invoice/Abc123456789xyz': answer(200, `<html>"${good}"</html>`, { 'content-type': 'text/html' }), [good]: answer(302, '', { location: 'https://evil.example/x.pdf' }), 'https://evil.example/x.pdf': answer(200, pdf) });
+  const out = await fetchLinkedInvoice({ text: 'https://tradehq.com.au/invoice/Abc123456789xyz', fetcher: html.fetcher });
+  assert.equal(out.file, null); assert.equal(html.asked.length, 2);
+  // The same address on a page of another allowed service is not opened.
+  const other = web({ 'https://app.tradifyhq.com/view/invoice/abc': answer(200, `<html>"${good}"</html>`, { 'content-type': 'text/html' }), [good]: answer(200, pdf) });
+  assert.equal((await fetchLinkedInvoice({ text: 'https://app.tradifyhq.com/view/invoice/abc', fetcher: other.fetcher })).file, null); assert.equal(other.asked.length, 1);
 });

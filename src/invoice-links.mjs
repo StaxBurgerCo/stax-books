@@ -10,6 +10,9 @@ const ALLOWED = ['tradifyhq.com', 'tradify.com', 'myob.com'];
 // Added by the owner's second yes (5 Dec 2026): where Tradify's invoice emails really point. Invoice pages only: nothing on this host is
 // opened unless its path starts with /invoice/.
 const INVOICE_PAGES_ONLY = ['tradehq.com.au'];
+// Added by the owner's third yes (5 Dec 2026): Tradify keeps the invoice PDF itself in one Amazon file store. Only that store, only a
+// PDF, and only when the address was found on a tradehq.com.au invoice page Books had already opened (never from an email).
+const FILE_STORE = { host: 's3.us-west-1.amazonaws.com', folder: '/attachments.tradehq.com/' };
 const MAX_BYTES = 8 * 1024 * 1024, MAX_HOPS = 4, MAX_LINKS = 5, TIMEOUT_MS = 20000;
 
 /** True for an https address on one of the invoicing services (the host itself or a sub-domain of it), with no sign-in details in it. */
@@ -20,6 +23,15 @@ export function allowedLink(address) {
   const host = url.hostname.toLowerCase(), on = (d) => host === d || host.endsWith(`.${d}`);
   return ALLOWED.some(on) || (INVOICE_PAGES_ONLY.some(on) && url.pathname.startsWith('/invoice/'));
 }
+
+/** True for a PDF in Tradify's own file store and nothing else on Amazon. The signed query is left as it is. */
+export function storedPdf(address) {
+  let url;
+  try { url = new URL(String(address)); } catch { return false; }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
+  return url.hostname.toLowerCase() === FILE_STORE.host && url.pathname.startsWith(FILE_STORE.folder) && /\.pdf$/i.test(url.pathname);
+}
+const onInvoicePage = (address) => { try { const u = new URL(address), h = u.hostname.toLowerCase(); return INVOICE_PAGES_ONLY.some((d) => h === d || h.endsWith(`.${d}`)) && u.pathname.startsWith('/invoice/'); } catch { return false; } };
 
 /** The allowed addresses in an email body or a web page, the likeliest invoice first. Text and HTML both work. */
 export function invoiceLinks(text) {
@@ -64,10 +76,10 @@ function pageShape(html, at) {
 const isPdf = (bytes) => bytes.length > 1000 && bytes.subarray(0, 5).toString('latin1') === '%PDF-';
 
 /** One address, following redirects by hand so every hop is checked. Returns { bytes, type } or { why }. */
-async function get(address, fetcher) {
+async function get(address, fetcher, allowed = allowedLink) {
   let at = address;
   for (let hop = 0; hop <= MAX_HOPS; hop += 1) {
-    if (!allowedLink(at)) return { why: 'the link led outside the invoicing service' };
+    if (!allowed(at)) return { why: 'the link led outside the invoicing service' };
     const response = await fetcher(at, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: 'application/pdf,text/html;q=0.8', 'user-agent': 'invoice-reader/1.0' } });
     if (response.status >= 300 && response.status < 400) {
       const next = response.headers.get('location');
@@ -110,6 +122,14 @@ export async function fetchLinkedInvoice({ text, fetcher = fetch }) {
       const inside = invoiceLinks(`${html} ${own.join(' ')}`).filter((a) => a !== link && a !== got.at && /pdf|download/i.test(a)).slice(0, 3);
       for (const next of inside) {
         try { const pdf = await get(next, fetcher); if (!pdf.why && isPdf(pdf.bytes)) return asFile(pdf); } catch { /* the next one is tried */ }
+      }
+      // A Tradify invoice page shows the PDF from Tradify's file store: that one file is fetched, and every hop must stay in the store.
+      if (onInvoicePage(got.at)) {
+        const plain = html.replace(/\\u0026/gi, '&').replace(/\\\//g, '/').replace(/&amp;/g, '&');
+        const stored = [...new Set([...plain.matchAll(/https:\/\/[^\s"'`<>)\\]+/gi)].map((m) => m[0]).filter(storedPdf))].slice(0, 2);
+        for (const next of stored) {
+          try { const pdf = await get(next, fetcher, storedPdf); if (!pdf.why && isPdf(pdf.bytes)) return { file: { ...asFile(pdf).file, name: 'linked-invoice-tradify.pdf', viaLink: new URL(got.at).hostname } }; } catch { /* the next one is tried */ }
+        }
       }
       why = 'the link opens a web page with no PDF to read (it may need a sign-in)';
       seen ??= pageShape(got.bytes.subarray(0, 400000).toString('utf8'), got.at);

@@ -218,6 +218,8 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
       if (linkReader) store.once?.('reread-linked-invoices-2026-12-05-tradehq', () => store.forgetEmails((r) => r.kind === 'ignored' && !r.file && (r.linkTried || noAttachment(r.message?.subject).linked === true), 'linked invoices read again through the invoice page', now()));
       // One more look at the invoice pages that held no PDF, keeping the shape of every address in the page.
       if (linkReader) store.once?.('reread-linked-invoices-2026-12-05-page-addresses', () => store.forgetEmails((r) => r.kind === 'ignored' && !r.file && r.linkTried && !r.linkSeen?.all, 'linked invoices looked at again for where the page keeps its PDF', now()));
+      // The owner allowed Tradify's file store (5 Dec 2026): invoice pages that held no PDF are opened once more.
+      if (linkReader) store.once?.('reread-linked-invoices-2026-12-05-file-store', () => store.forgetEmails((r) => r.kind === 'ignored' && !r.file && r.linkTried, 'linked invoices read again from the invoicing service\'s file store', now()));
       // Bank alarms raised on a single read are read again under the two-read rule: a real change is raised again, a misread digit is not.
       store.once?.('reread-bank-strays-2026-12-05', () => store.forgetEmails((r) => r.file && r.kind === 'invoice' && (r.check?.issues ?? []).some((i) => i.code === 'bank-details-changed'), 'invoices with a bank details alarm forgotten to be read twice', now()));
       // Bills held under rules mended the same day (a food line with no finer account, a known item added after the order) are read again once.
