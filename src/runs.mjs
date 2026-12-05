@@ -21,6 +21,7 @@ import { bankAllocation } from './bank-allocation.mjs';
 import { profitFromXero, profitPeriods, unreconciledSummary } from './xero-profit.mjs';
 import { xeroBillFor, contactFor, alreadyInXero } from './bill-entry.mjs';
 import { approvalKey } from './approvals.mjs';
+import { fetchLinkedInvoice } from './invoice-links.mjs';
 
 const SITES = ['prospect', 'grove'];
 const adelaideToday = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Adelaide' }).format(new Date(ms));
@@ -47,7 +48,7 @@ export function createRuns({ env = process.env, mail = null, xero = null, payees
     onError: (error) => { last.feedError = String(error?.message ?? error); } });
   const reader = createInvoiceReader({ apiKey: env.ANTHROPIC_API_KEY ?? '', fetcher });
   const invoiceStore = givenInvoiceStore ?? (mail ? openInvoiceStore(env.BOOKS_INVOICE_DB ?? `${dataDir}/invoices.sqlite`) : null);
-  const invoices = mail ? createInvoiceRun({ mailboxes: [...Object.values(mail), ...photoBoxes], reader, store: invoiceStore, audit, settings, fetcher, now,
+  const invoices = mail ? createInvoiceRun({ mailboxes: [...Object.values(mail), ...photoBoxes], reader, store: invoiceStore, audit, settings, fetcher, now, linkReader: ({ text }) => fetchLinkedInvoice({ text, fetcher }),
     loadInvoiceBooks: async () => { last.feedError = null; return loadInvoiceBooks(); } }) : null;
 
   // Till closes.

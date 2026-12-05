@@ -1166,3 +1166,19 @@ test('an email with nothing attached is told apart by its subject: an invoice be
   assert.equal(noAttachment('Sales Order Confirmation : SO1359532').noise, true);
   assert.deepEqual(noAttachment('Hello there'), { summary: 'No invoice attached.' });
 });
+
+test('inbox: an invoice sent as a link is read through the link reader; when the link gives nothing the row says why', async () => {
+  const box = (subject) => ({ mailbox: 'grove.accounts@stax.example', store: 'grove', listMessages: async () => [email({ id: 'L1', internetMessageId: '<l1@example>', from: 'no-reply@tradifyhq.example', subject, text: 'View it at https://app.tradifyhq.com/view/abc', hasAttachments: false })], attachments: async () => ({ files: [] }) });
+  const reader = { read: async () => cleanRead(greensRaw()) };
+  let asked = 0;
+  const viaLink = await readInbox({ mailbox: box('Invoice SG-1001 from Sample Greens'), reader, books: books(), seen: memorySeen(),
+    linkReader: async ({ text }) => { asked += 1; assert.match(text, /tradifyhq/); return { file: { name: 'linked-invoice.pdf', type: 'application/pdf', kind: 'pdf', data: Buffer.from('%PDF-1.7 made up').toString('base64'), viaLink: 'app.tradifyhq.com' } }; } });
+  assert.deepEqual([asked, viaLink.results[0].kind, viaLink.results[0].viaLink, viaLink.results[0].invoice.number], [1, 'invoice', 'app.tradifyhq.com', 'SG-1001']);
+  const nothing = await readInbox({ mailbox: box('Invoice SG-1001 from Sample Greens'), reader, books: books(), seen: memorySeen(), linkReader: async () => ({ file: null, why: 'the link opens a web page with no PDF to read (it may need a sign-in)' }) });
+  assert.deepEqual([nothing.results[0].kind, nothing.results[0].linked], ['ignored', true]);
+  assert.match(nothing.results[0].summary, /sent as a link, not read\. Books opened the link: the link opens a web page/);
+  // An email that is not an invoice by its subject never has its links opened.
+  let opened = 0;
+  await readInbox({ mailbox: box('Big summer promotion'), reader, books: books(), seen: memorySeen(), linkReader: async () => { opened += 1; return { file: null, why: 'x' }; } });
+  assert.equal(opened, 0);
+});

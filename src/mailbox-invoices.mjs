@@ -263,7 +263,7 @@ const setUpFault = (error) => error instanceof ReaderError && ['key', 'request',
  *          run must start from, so the rest are not skipped.
  * @returns {Promise<{ results: Array, read: number, stopped: string|null, more: string|null }>}
  */
-export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since, keep = null, limit = 1000, strikes = memoryStrikes(), now = () => Date.now() }) {
+export async function readInbox({ mailboxes, mailbox, reader, books, seen = memorySeen(), audit = null, settings = { mode: 'test' }, since, keep = null, limit = 1000, strikes = memoryStrikes(), now = () => Date.now(), linkReader = null }) {
   const results = [];
   let read = 0, stopped = null, more = null, readerWorked = false, waiting = 0;
   const suspects = [];
@@ -289,8 +289,18 @@ export async function readInbox({ mailboxes, mailbox, reader, books, seen = memo
       const struck = strikes.get(key);
       if (struck && now() - Date.parse(struck.lastAt) < Math.min(MAX_WAIT_MS, WAIT_MS * 2 ** (struck.count - 1)) - 60000) { waiting += 1; if (struck.count >= STRIKES) suspects.push({ key, message, box, struck }); continue; }
       try {
-        const { files } = message.hasAttachments ? await box.attachments(message.id) : { files: [] };
+        let { files } = message.hasAttachments ? await box.attachments(message.id) : { files: [] };
+        // An invoice sent as a link with nothing attached: the PDF behind the link is read as if it had been attached (see invoice-links.mjs).
+        let link = null;
+        if (!files.length && linkReader && !box.photos && noAttachment(message.subject).linked) {
+          link = await linkReader({ text: message.text });
+          audit?.record({ store: box.store ?? undefined, action: link.file ? 'read:invoice-link' : 'failed:invoice-link', mode: settings.mode, detail: { message: brief(message), host: link.file?.viaLink ?? null, why: link.why ?? null } });
+          if (link.passing) throw new Error(`The invoice link could not be opened yet: ${link.why}.`);
+          if (link.file) files = [link.file];
+        }
         const found = await processMessage({ message, files, reader, books });
+        if (link?.file) for (const r of found) r.viaLink = link.file.viaLink;
+        else if (link) for (const r of found) if (r.kind === 'ignored') { r.linkTried = link.why; r.summary = `${String(r.summary).replace(/ Books reads attachments only\.$/, '')} Books opened the link: ${link.why}.`; }
         if (keep) await keep({ key, found, message }); else seen.add(key);
         strikes.clear(key);
         if (found.some((r) => r.file && !r.notRead)) readerWorked = true;

@@ -1,0 +1,81 @@
+// An invoice sent as a link in place of an attachment (owner, 5 Dec 2026: "Yes, open Tradify and MYOB links"). Books opens the link and
+// reads the PDF behind it like any attached invoice. This is the only place Books follows an address found in an email, so it is narrow:
+//   - only for an email Books already classed as "an invoice sent as a link" from its subject (noAttachment in mailbox-invoices.mjs);
+//   - only https addresses on the two invoicing services below, and every hop of a redirect must stay on them;
+//   - GET only, no cookies, no sign-in, nothing sent but the address itself;
+//   - only a real PDF is kept (by its first bytes), up to the same size as an attachment. A web page is looked at once for a PDF link on
+//     the same services and is otherwise dropped. Whatever comes back is data: it goes to the same reader and checks as an attachment.
+
+const ALLOWED = ['tradifyhq.com', 'tradify.com', 'myob.com'];
+const MAX_BYTES = 8 * 1024 * 1024, MAX_HOPS = 4, MAX_LINKS = 5, TIMEOUT_MS = 20000;
+
+/** True for an https address on one of the invoicing services (the host itself or a sub-domain of it), with no sign-in details in it. */
+export function allowedLink(address) {
+  let url;
+  try { url = new URL(String(address)); } catch { return false; }
+  if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return false;
+  const host = url.hostname.toLowerCase();
+  return ALLOWED.some((d) => host === d || host.endsWith(`.${d}`));
+}
+
+/** The allowed addresses in an email body or a web page, the likeliest invoice first. Text and HTML both work. */
+export function invoiceLinks(text) {
+  const found = [];
+  for (const m of String(text ?? '').matchAll(/https:\/\/[^\s"'<>)\]\\]+/gi)) {
+    const address = m[0].replace(/&amp;/g, '&').replace(/[.,;]+$/, '');
+    if (allowedLink(address) && !found.includes(address)) found.push(address);
+  }
+  const score = (a) => (/\.pdf(\?|$)/i.test(a) ? 3 : 0) + (/pdf|download/i.test(a) ? 2 : 0) + (/invoice|view|document|share/i.test(a) ? 1 : 0) - (/unsubscribe|privacy|terms|help|support|facebook|twitter|linkedin|\.(png|jpe?g|gif|css|js)(\?|$)/i.test(a) ? 5 : 0);
+  return found.filter((a) => score(a) > -5).sort((a, b) => score(b) - score(a)).slice(0, MAX_LINKS);
+}
+
+const isPdf = (bytes) => bytes.length > 1000 && bytes.subarray(0, 5).toString('latin1') === '%PDF-';
+
+/** One address, following redirects by hand so every hop is checked. Returns { bytes, type } or { why }. */
+async function get(address, fetcher) {
+  let at = address;
+  for (let hop = 0; hop <= MAX_HOPS; hop += 1) {
+    if (!allowedLink(at)) return { why: 'the link led outside the invoicing service' };
+    const response = await fetcher(at, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: 'application/pdf,text/html;q=0.8', 'user-agent': 'invoice-reader/1.0' } });
+    if (response.status >= 300 && response.status < 400) {
+      const next = response.headers.get('location');
+      if (!next) return { why: 'the link redirected nowhere' };
+      try { at = new URL(next, at).href; } catch { return { why: 'the link redirected to a bad address' }; }
+      continue;
+    }
+    if (!response.ok) return { why: `the invoicing service answered ${response.status}` };
+    if (Number(response.headers.get('content-length') ?? 0) > MAX_BYTES) return { why: 'the file is too large' };
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > MAX_BYTES) return { why: 'the file is too large' };
+    return { bytes, type: String(response.headers.get('content-type') ?? '').toLowerCase(), at };
+  }
+  return { why: 'the link redirected too many times' };
+}
+
+/**
+ * The invoice PDF behind the links in one email.
+ * @param {object} o  { text: the email body, fetcher }
+ * @returns {Promise<{ file: { name, type, kind, data, viaLink } } | { file: null, why: string }>}  data is base64; viaLink is the host it came from
+ */
+export async function fetchLinkedInvoice({ text, fetcher = fetch }) {
+  const links = invoiceLinks(text);
+  if (!links.length) return { file: null, why: 'the email has no link to Tradify or MYOB' };
+  const asFile = (got) => ({ file: { name: `linked-invoice-${new URL(got.at).hostname}.pdf`, type: 'application/pdf', kind: 'pdf', data: got.bytes.toString('base64'), viaLink: new URL(got.at).hostname } });
+  let why = 'no PDF was found behind the link', passing = false;
+  for (const link of links) {
+    let got;
+    try { got = await get(link, fetcher); } catch (error) { why = error?.name === 'TimeoutError' ? 'the invoicing service did not answer in time' : 'the link could not be opened'; passing = true; continue; }
+    if (got.why) { why = got.why; if (/answered 5\d\d|answered 429/.test(got.why)) passing = true; continue; }
+    if (isPdf(got.bytes)) return asFile(got);
+    // A page about the invoice: one look inside it for a PDF on the same services, and no further.
+    if (got.type.includes('html') || got.bytes.subarray(0, 200).toString('latin1').includes('<')) {
+      const inside = invoiceLinks(got.bytes.subarray(0, 400000).toString('utf8')).filter((a) => a !== link && /pdf|download/i.test(a)).slice(0, 3);
+      for (const next of inside) {
+        try { const pdf = await get(next, fetcher); if (!pdf.why && isPdf(pdf.bytes)) return asFile(pdf); } catch { /* the next one is tried */ }
+      }
+      why = 'the link opens a web page with no PDF to read (it may need a sign-in)';
+    }
+  }
+  // passing: the service was down or slow, so the email is worth another try on a later run.
+  return { file: null, why, ...(passing ? { passing: true } : {}) };
+}
