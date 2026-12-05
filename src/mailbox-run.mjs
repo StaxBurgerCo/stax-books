@@ -212,6 +212,8 @@ export function createInvoiceRun({ mailboxes, reader, loadInvoiceBooks, store, a
       if (linkReader) store.once?.('reread-linked-invoices-2026-12-05', () => store.forgetEmails((r) => r.kind === 'ignored' && !r.file && noAttachment(r.message?.subject).linked === true, 'emails with an invoice behind a link forgotten to be read again', now()));
       // The first try met a page with no PDF and kept nothing about it; one more look, this time keeping the page's shape (hosts and paths only).
       if (linkReader) store.once?.('reread-linked-invoices-2026-12-05-shape', () => store.forgetEmails((r) => r.kind === 'ignored' && !r.file && r.linkTried && !r.linkSeen, 'linked invoices looked at again to see the page', now()));
+      // The first looks followed the advertising link in the footer; look again and keep the shape of every link in the email.
+      if (linkReader) store.once?.('reread-linked-invoices-2026-12-05-email-links', () => store.forgetEmails((r) => r.kind === 'ignored' && !r.file && r.linkTried && !r.linkSeen?.emailLinks, 'linked invoices looked at again for the right link', now()));
       // Bank alarms raised on a single read are read again under the two-read rule: a real change is raised again, a misread digit is not.
       store.once?.('reread-bank-strays-2026-12-05', () => store.forgetEmails((r) => r.file && r.kind === 'invoice' && (r.check?.issues ?? []).some((i) => i.code === 'bank-details-changed'), 'invoices with a bank details alarm forgotten to be read twice', now()));
       // Bills held under rules mended the same day (a food line with no finer account, a known item added after the order) are read again once.

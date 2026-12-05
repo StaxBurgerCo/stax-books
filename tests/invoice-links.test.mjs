@@ -50,3 +50,12 @@ test('a page with no PDF leaves only its shape: hosts and paths, with every toke
   assert.deepEqual([got.seen.page, got.seen.hosts, got.seen.paths], ['app.tradifyhq.com/i/{id}', ['cdn.tradifyhq.com'], ['app.tradifyhq.com/api/v2/invoices/{id}/pdf?key']]);
   assert.doesNotMatch(JSON.stringify(got.seen), /SECRET|AbC123|123/);
 });
+
+test('the advertising link in the footer is never followed, and every link in the email is kept by shape only', async () => {
+  const text = '<a href="https://click.mailer.example/ls/click?upn=SECRETtoken1234567890">View invoice</a> <a href="https://www.tradifyhq.com/?utm_source=invoice&utm_medium=email">Powered by Tradify</a>';
+  assert.deepEqual(invoiceLinks(text), []);
+  const none = web({});
+  const got = await fetchLinkedInvoice({ text, fetcher: none.fetcher });
+  assert.deepEqual([got.file, none.asked.length, got.seen.emailLinks], [null, 0, ['click.mailer.example/ls/click?upn', 'www.tradifyhq.com/?utm_source&utm_medium']]);
+  assert.doesNotMatch(JSON.stringify(got), /SECRET/);
+});

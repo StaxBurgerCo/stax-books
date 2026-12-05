@@ -26,7 +26,9 @@ export function invoiceLinks(text) {
     if (allowedLink(address) && !found.includes(address)) found.push(address);
   }
   const score = (a) => (/\.pdf(\?|$)/i.test(a) ? 3 : 0) + (/pdf|download/i.test(a) ? 2 : 0) + (/invoice|view|document|share/i.test(a) ? 1 : 0) - (/unsubscribe|privacy|terms|help|support|facebook|twitter|linkedin|\.(png|jpe?g|gif|css|js)(\?|$)/i.test(a) ? 5 : 0);
-  return found.filter((a) => score(a) > -5).sort((a, b) => score(b) - score(a)).slice(0, MAX_LINKS);
+  // A service's own front page or an advertising link (the "powered by" footer) is never the invoice.
+  const advert = (a) => { const u = new URL(a); return u.pathname === '/' || u.pathname === '' || [...u.searchParams.keys()].some((k) => k.toLowerCase().startsWith('utm_')); };
+  return found.filter((a) => score(a) > -5 && !advert(a)).sort((a, b) => score(b) - score(a)).slice(0, MAX_LINKS);
 }
 
 /** An address with everything that could identify the invoice taken out: the host, the path with long or mixed pieces as {id}, and the names of its query keys. */
@@ -74,7 +76,10 @@ async function get(address, fetcher) {
  */
 export async function fetchLinkedInvoice({ text, fetcher = fetch }) {
   const links = invoiceLinks(text);
-  if (!links.length) return { file: null, why: 'the email has no link to Tradify or MYOB' };
+  // Every link in the email by shape alone (host, path with tokens taken out, query key names). None of these is opened: it shows where the
+  // invoice button really points when it is not on an allowed host, so the owner can be asked before anything is added.
+  const emailLinks = [...new Set([...String(text ?? '').matchAll(/https:\/\/[^\s"'<>)\]\\]+/gi)].map((m) => linkShape(m[0].replace(/&amp;/g, '&'))).filter(Boolean))].slice(0, 12);
+  if (!links.length) return { file: null, why: 'the email has no invoice link on Tradify or MYOB', seen: { emailLinks } };
   const asFile = (got) => ({ file: { name: `linked-invoice-${new URL(got.at).hostname}.pdf`, type: 'application/pdf', kind: 'pdf', data: got.bytes.toString('base64'), viaLink: new URL(got.at).hostname } });
   let why = 'no PDF was found behind the link', passing = false, seen = null;
   for (const link of links) {
@@ -93,5 +98,5 @@ export async function fetchLinkedInvoice({ text, fetcher = fetch }) {
     }
   }
   // passing: the service was down or slow, so the email is worth another try on a later run.
-  return { file: null, why, ...(passing ? { passing: true } : {}), ...(seen ? { seen } : {}) };
+  return { file: null, why, ...(passing ? { passing: true } : {}), seen: { emailLinks, ...(seen ?? {}) } };
 }
