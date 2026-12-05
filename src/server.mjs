@@ -24,7 +24,7 @@ import { withLedger, ledgerHealth } from './xero-ledger.mjs';
 import { fetchWorkforceFeed, feedToBooks } from './workforce-feed.mjs';
 import { createRuns } from './runs.mjs';
 import { buildLiveSnapshot, invoicedPrices, rejudge } from './live-snapshot.mjs';
-import { settleFromHistory } from './xero-history.mjs';
+import { settleFromHistory, waitsOnPayee } from './xero-history.mjs';
 import { openApprovals } from './approvals.mjs';
 import { planPaymentsFromXero, forScreen } from './payments-from-xero.mjs';
 import { billFlow, billsToTrace } from './bill-flow.mjs';
@@ -779,7 +779,7 @@ const invoicesPage = (results, job, entered = [], history = {}) => {
     // The same answer the overview gives: a question the store's own Xero file settles is not asked here either.
     // A bill Xero already holds is settled whatever Books would have asked about it. A regular supplier's ordinary bill only settles a question to the owner.
     const settled = (r.kind === 'invoice' || r.kind === 'statement' || d?.action === 'ask-owner') && !d?.urgent && history[r.store] ? settleFromHistory(r, history[r.store]) : null;
-    const answered = Boolean(settled && (settled.state === 'in-xero' || ((d?.action === 'ask-owner' || r.kind === 'statement') && ['regular', 'statement-agrees'].includes(settled.state))));
+    const answered = Boolean(settled && (settled.state === 'in-xero' || ((d?.action === 'ask-owner' || r.kind === 'statement' || waitsOnPayee(d)) && ['regular', 'statement-agrees'].includes(settled.state))));
     if (answered) state.splice(0, 2, 'Settled from Xero', 'good');
     else if (r.kind === 'invoice' && d?.action === 'file') state.splice(0, 2, d.receipt === true ? `Receipt kept${Number.isInteger(d.gstCents) && d.gstCents > 0 ? ` · GST ${dollars(d.gstCents)}` : ''}` : 'Filed', d.receipt === true ? 'good' : '');
     else if (d?.ready === true && (d.action === 'enter-bill' || d.action === 'enter-service-bill') && r.kind === 'invoice') state.splice(0, 2, 'Ready', 'good');

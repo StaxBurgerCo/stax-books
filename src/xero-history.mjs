@@ -139,6 +139,9 @@ export function historyNote(result, history) {
   return s.paid ? `Xero has ${s.bills} bills and bank payments for them in the last year, the largest ${dollars(s.maxCents)}.` : `Xero has ${s.bills} approved bill${s.bills === 1 ? '' : 's'} from them in the last year, the largest ${dollars(s.maxCents)}.`;
 }
 
+/** True for a bill that is right and waits only on the supplier being on the confirmed payee list. That list guards payments, not bills. */
+export const waitsOnPayee = (decision) => decision?.ready === false && /payee list/.test(decision?.waitingOn ?? '') && (decision.action === 'enter-bill' || decision.action === 'enter-service-bill');
+
 export function settleFromHistory(result, history) {
   if (!history || !result) return null;
   if (result.kind === 'statement') { const found = suppliersFor(result, history); return found.length === 1 ? statementAgainstXero(result, found[0], history) : null; }
@@ -174,7 +177,7 @@ export function settleFromHistory(result, history) {
     return { state: 'in-xero', why: `Already in Xero, ${step}.` };
   }
   if (found.length !== 1) return null;
-  const s = found[0], reasons = result.decision?.reasons ?? null;
+  const s = found[0], reasons = result.decision?.reasons ?? (waitsOnPayee(result.decision) ? ['supplier-not-confirmed'] : null);
   if (!reasons?.length || !reasons.every((r) => SETTLED_BY_HISTORY.has(r)) || s.bills < REGULAR_BILLS || !Number.isInteger(total)) return null;
   const noun = s.paid ? 'bills and bank payments' : 'bills';
   if (total > s.maxCents) return { state: 'over-usual', why: `${dollars(total)} is more than any of their ${s.bills} ${noun} in Xero in the last year (the largest was ${dollars(s.maxCents)}).` };
