@@ -10,7 +10,7 @@ import { unreadable, ReaderError } from './invoice-reader.mjs';
 import { decide } from './invoice-reader-decide.mjs';
 import { readStatement, reconcileStatement } from './invoice-reader-statement.mjs';
 import { formatCents } from './money.mjs';
-import { placeBillLine, sharedLine, storeCodesFor } from './chart-of-accounts.mjs';
+import { placeBillLine, sharedLine, storeCodesFor, generalFoodAccount } from './chart-of-accounts.mjs';
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const brief = (m) => ({ id: m.internetMessageId ?? m.id, from: m.from, subject: m.subject, receivedAt: m.receivedAt, mailbox: m.mailbox ?? null, store: m.store ?? null });
@@ -68,10 +68,9 @@ export function checkReading({ reading, message, file, books }) {
   ] : changesSinceLastInvoice({ lines, supplier, basis: prepared.basis, last: books.lastPrices?.[supplier?.id] ?? {}, toleranceCents: books.limits?.priceToleranceCents ?? 0 });
   // The account for each line, from the shared account list: the item first, then the supplier, otherwise the bill is
   // held until a rule exists. GST is never taken from the account: it comes from the invoice.
-  // A food line whose own account this store's Xero does not have (cheese, say) goes to that store's one general food account, when it has
-  // exactly one. It is food either way, so the bill is not held for want of a finer account (owner, 5 Dec 2026: "all this needs a fix up").
-  const FOOD_LINE = /^30[1-7]\d$/, GENERAL_FOOD = '3190';
-  const codesIn = (st, code) => { const own = storeCodesFor(st, code); if (own.length || !FOOD_LINE.test(String(code))) return own; const general = storeCodesFor(st, GENERAL_FOOD); return general.length === 1 ? general : own; };
+  // A food line whose own account this store's Xero does not have (cheese, say) goes to that store's general food account (named per store in the account list). It is food either way, so the bill is not held for want of a finer account (owner, 5 Dec 2026: "all this needs a fix up").
+  const FOOD_LINE = /^30[1-7]\d$/;
+  const codesIn = (st, code) => { const own = storeCodesFor(st, code); if (own.length || !FOOD_LINE.test(String(code))) return own; const general = generalFoodAccount(st); return general ? [general] : own; };
   const coded = lines.map((l) => {
     const placed = placeBillLine({ supplier: supplier?.name ?? reading.supplierName ?? '', description: l.description, invoiceNumber: invoice.number ?? '' });
     return placed.code ? { code: placed.code, name: sharedLine(placed.code)?.name ?? null, by: placed.by, why: placed.why, storeCodes: store ? codesIn(store, placed.code) : [] } : { code: null, name: null, by: null, why: placed.why, storeCodes: [] };
